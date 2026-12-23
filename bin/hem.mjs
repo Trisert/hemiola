@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { run } from '../runtime/src/run.js';
 import { loadEngine, renderSong, writeWav, pcmStats, readWavPcm16, ENGINE_SR } from '../engine/host.mjs';
 import { rpc, ensureDaemon, isDaemonRunning, stopDaemon, socketPath } from '../daemon/client.mjs';
+import { guideFor } from '../lib/guide.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -174,6 +175,17 @@ async function cmdSession() {
   throw new Error('usage: sb session <list|status|script|events|render|source|reset|snapshot>');
 }
 
+async function cmdGuide() {
+  const topic = args.shift();
+  console.log(guideFor(topic));
+}
+
+async function cmdDescribe() {
+  const topic = args.shift();
+  if (!topic) throw new Error('usage: hem describe <command|topic> (e.g. render, session, song_script, scripting)');
+  console.log(guideFor(topic));
+}
+
 async function cmdMcp() {
   const child = spawn(process.execPath, [path.join(root, 'daemon/mcp.mjs')], { stdio: 'inherit', env: process.env });
   await new Promise((resolve) => child.on('exit', resolve));
@@ -188,6 +200,8 @@ function help() {
   hem analyze <file.wav>
   hem doctor
   hem serve [port]
+  hem guide [topic]          # in-tool guide: start|scripting|mini|patterns|cli|daemon|mcp|troubleshooting|examples
+  hem describe <command|topic>
 
 Warm daemon (Baku-style sessions, snapshots, rollback):
   hem daemon start|stop|status
@@ -214,6 +228,8 @@ try {
   else if (cmd === 'serve') await cmdServe();
   else if (cmd === 'daemon') await cmdDaemon();
   else if (cmd === 'session') await cmdSession();
+  else if (cmd === 'guide') await cmdGuide();
+  else if (cmd === 'describe') await cmdDescribe();
   else if (cmd === 'mcp') await cmdMcp();
   else if (cmd === 'help' || cmd === '--help' || cmd === '-h') help();
   else { help(); throw new Error('unknown command: ' + cmd); }

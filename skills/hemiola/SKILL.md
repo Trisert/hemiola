@@ -1,20 +1,25 @@
 ---
 name: hemiola
-description: Compose, render and iterate on songs with Hemiola, an agent-first Strudel-style pattern engine on PsychoScript + Blood. Use to write song scripts, produce WAV renders, preview in the browser workspace, or drive warm daemon sessions with snapshots, rollback and MCP tools.
+description: Compose, render and iterate on songs with Hemiola (the `hem` CLI), an agent-first Strudel-style pattern engine on PsychoScript + Blood. Use to write song scripts, produce WAV renders, preview in the browser workspace, or drive warm daemon sessions with snapshots, rollback and MCP tools.
 ---
 
 # Hemiola
 
 Hemiola turns a **PsychoScript** song script (Strudel patterns + mini-notation) into timed events, rendered by **Blood** (`pkg/audio` voices compiled to wasm32) at 48 kHz.
 
+**Learn it from the tool first:** `hem guide` (topics: `start`, `scripting`, `mini`, `patterns`, `cli`, `daemon`, `mcp`, `troubleshooting`, `examples`) and `hem describe <command|topic>`. Over MCP call `hemiola_guide {topic}`. Read `references/scripting.md`, `references/patterns.md`, `references/daemon-mcp.md` when going deeper.
+
 **Start from a scaffold, compile to check events, then render and analyze.** Never guess event counts or audio levels: return real numbers.
+
+## Setup check
+
+If `hem` is missing: `npm --prefix runtime install` (dependencies) and `npm link` from the repo root (or run `node <repo>/bin/hem.mjs`). Verify with `hem doctor`.
 
 ## Commands
 
-Repo/CLI: `hem` (alias `sb`); if not on PATH use `node /home/nicola/proj/strudel-blood/bin/hem.mjs`.
-
 ```sh
 hem doctor
+hem guide [topic]
 hem scaffold songs/track.js
 hem events songs/track.js --format summary
 hem render songs/track.js -o out/track.wav --json out/track.json
@@ -37,7 +42,7 @@ hem daemon stop
 
 - A failed `session script` leaves the session unchanged and returns `rolledBack: true`.
 - `session render` caches PCM per revision (`cached: true` on repeat).
-- MCP stdio server: `hem mcp` — tools `session_list`, `song_status`, `song_source`, `song_reset`, `song_script`, `song_events`, `song_render`, `song_snapshot_save`, `song_snapshot_list`, `song_snapshot_restore`.
+- MCP stdio server: `hem mcp` — tools `hemiola_guide`, `session_list`, `song_status`, `song_source`, `song_reset`, `song_script`, `song_events`, `song_render`, `song_snapshot_save`, `song_snapshot_list`, `song_snapshot_restore`.
 
 ## Song script contract
 
@@ -64,18 +69,20 @@ const tracks = [
 - `timbre`: `0` FM/sine lead, `1` pluck/bass, `2` kick, `3` hat.
 - `gain`: linear per-track multiplier (0..~1.5); per-event `.gain()` also multiplies.
 - One Strudel cycle = **4 beats** → cycles queried = `durationSec * tempo / 240`.
-- Mini-notation: `~` rest, `[..]` submode, `*n` repeat, `(p,s)` euclid, `?`/`!` etc.
+- Mini-notation: `~` rest, `[..]` submode, `*n` repeat, `(p,s)` euclid, etc.
 - Core combinators: `s`, `note`, `gain`, `sequence`, `slowcat`, `fastcat`, `stack`, `.fast`, `.slow`, `.every`, `.rev`, `.euclid`, `sine`, etc.
 - Rest tokens `-`, `~` and empty strings produce no event.
+- Repo examples: `examples/minimal.js`, `examples/ambient.js`, `examples/breakbeat.js`, `runtime/examples/demo-song.js`.
 
 ## Workflow
 
-1. Scaffold or edit the song script (start from `hem scaffold` or `runtime/examples/demo-song.js`).
+1. Read `hem guide start` and scaffold or edit a song script (`hem scaffold` or an `examples/*.js`).
 2. `hem events song.js` → check title, tempo, tracks/event counts, first events. Fix script errors before rendering.
 3. `hem render song.js -o out/song.wav` → inspect JSON report (events, frames, peak, rms, renderMs).
 4. `hem analyze out/song.wav` → peakDb, rmsDb, duration, silentPct.
-5. Iterate in small changes (one layer/pattern at a time), snapshotting takes in daemon mode.
-6. For visual review: `hem serve 8140` and open `http://127.0.0.1:8140/` (Play needs a click; Run script recompiles).
+5. Iterate in small changes (one layer/pattern at a time), snapshotting takes in daemon mode (`song_snapshot_save` / `restore`).
+6. Change one cause at a time; compare stats before/after (peak/RMS/silentPct) and keep the better take.
+7. For visual review: `hem serve 8140` and open `http://127.0.0.1:8140/` (Play needs a click; Run script recompiles).
 
 ## Pitfalls
 
@@ -85,5 +92,6 @@ const tracks = [
 - Scripts are recompiled whole on every Run — no REPL cell semantics.
 - Engine sample rate is fixed at **48000 Hz**; `audio.SR` voices require it.
 - No samples, effects, MIDI or live input yet; sound is 4 `pkg/audio` voices (FM, PluckVoice, CinemaDrum, ChipOsc hat).
+- Dependencies: `npm --prefix runtime install` (psychoscript + fraction.js). Blood 0.0.19+ and Bun are only needed to rebuild engine/browser bundle.
 
-More detail and examples: [references/scripting.md](references/scripting.md).
+More detail: [references/scripting.md](references/scripting.md) · [references/patterns.md](references/patterns.md) · [references/daemon-mcp.md](references/daemon-mcp.md)

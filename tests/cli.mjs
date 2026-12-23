@@ -16,6 +16,11 @@ fs.mkdirSync(scratch, { recursive: true });
 const doc = JSON.parse(run(['doctor']));
 if (!doc.ok) throw new Error('doctor not ok: ' + JSON.stringify(doc));
 console.log('doctor ok');
+const guide = run(['guide', 'start']);
+if (!guide.includes('Hemiola') || !guide.includes('hem render')) throw new Error('guide start bad');
+const desc = run(['describe', 'render']);
+if (!desc.includes('hem render')) throw new Error('describe render bad');
+console.log('guide/describe ok');
 
 const scaffold = run(['scaffold', path.join(scratch, 'song.js')]).trim();
 if (!fs.existsSync(scaffold)) throw new Error('scaffold missing');

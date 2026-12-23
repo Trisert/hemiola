@@ -107,12 +107,16 @@ try {
   mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   const tl = await call('tools/list');
   const names = tl.result.tools.map((t) => t.name);
-  for (const need of ['song_status', 'song_script', 'song_render', 'song_snapshot_save', 'song_snapshot_restore']) {
+  for (const need of ['hemiola_guide', 'song_status', 'song_script', 'song_render', 'song_snapshot_save', 'song_snapshot_restore']) {
     assert(names.includes(need), 'missing MCP tool ' + need);
   }
   console.log('MCP initialize/tools/list OK', { tools: names.length });
 
-  const mcpStatus = await call('tools/call', { name: 'song_status', arguments: {} });
+  const mcpGuide = await call('tools/call', { name: 'hemiola_guide', arguments: { topic: 'start' } });
+const mcpGuideInfo = JSON.parse(mcpGuide.result.content[0].text);
+assert(!mcpGuide.result.isError && mcpGuideInfo.guide.includes('Hemiola'), 'mcp hemiola_guide');
+
+const mcpStatus = await call('tools/call', { name: 'song_status', arguments: {} });
   const mcpSong = JSON.parse(mcpStatus.result.content[0].text);
   assert(mcpSong.tempo === 120 && mcpSong.events === 124, 'mcp song_status');
 

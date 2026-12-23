@@ -16,18 +16,18 @@ Warm Node daemon holding sessions, compiled songs, PCM render cache, and snapsho
 ## CLI
 
 ```sh
-sb daemon start|stop|status
-sb session status|list|source|reset|script <file|->|events [--format json]
+hem daemon start|stop|status
+hem session status|list|source|reset|script <file|->|events [--format json]
 sb session render <out.wav>
 sb session snapshot save [--label L] | list | restore <id|label>
-sb mcp
+hem mcp
 ```
 
 ## MCP stdio tools
 
 `hem mcp` speaks newline-delimited JSON-RPC 2.0 (MCP `initialize`, `tools/list`, `tools/call`). Tools:
 
-`session_list`, `song_status`, `song_source`, `song_reset`, `song_script`, `song_events`, `song_render`, `song_snapshot_save`, `song_snapshot_list`, `song_snapshot_restore`.
+`hemiola_guide`, `session_list`, `song_status`, `song_source`, `song_reset`, `song_script`, `song_events`, `song_render`, `song_snapshot_save`, `song_snapshot_list`, `song_snapshot_restore`. `hemiola_guide {topic?}` returns the same in-tool guide as `hem guide` without needing the daemon.
 
 Example OpenCode MCP entry (adjust path):
 

@@ -3,12 +3,22 @@
 // Proxies tools to the warm daemon (auto-started on first call).
 import readline from 'node:readline';
 import { rpc, ensureDaemon } from './client.mjs';
+import { guideFor } from '../lib/guide.mjs';
 
 const TOOLS = [
   {
     name: 'session_list',
     description: 'List warm Strudel-Blood sessions.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'hemiola_guide',
+    description: 'Read Hemiola guide topics before writing songs or using tools: start, scripting, mini, patterns, cli, daemon, mcp, troubleshooting, examples. Call with no topic for the topic list.',
+    inputSchema: {
+      type: 'object',
+      properties: { topic: { type: 'string', description: 'guide topic (default: overview)' } },
+      additionalProperties: false,
+    },
   },
   {
     name: 'song_status',
@@ -89,6 +99,7 @@ function send(obj) {
 
 async function callTool(name, args = {}) {
   const n = args.name;
+  if (name === 'hemiola_guide') return { topic: args.topic || 'overview', guide: guideFor(args.topic) };
   if (name === 'session_list') return rpc('session.list', {});
   if (name === 'song_status') return rpc('session.status', { name: n });
   if (name === 'song_source') return rpc('session.source', { name: n });
