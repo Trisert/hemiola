@@ -8,6 +8,7 @@
     "render": "node scripts/render.mjs",
     "test": "node tests/e2e.mjs",
     "test:cli": "node tests/cli.mjs",
-    "test:daemon": "node tests/daemon-mcp.mjs"
+    "test:daemon": "node tests/daemon-mcp.mjs",
+    "test:rust": "node tests/rust-host.mjs"
   }
 }

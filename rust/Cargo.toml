@@ -1,0 +1,13 @@
+[package]
+name = "hemiola"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "hem-rs"
+path = "src/main.rs"
+
+[dependencies]
+psychoscript = { version = "=0.10.3", default-features = false, features = ["compiler"] }
+serde_json = "1"
