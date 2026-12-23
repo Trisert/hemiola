@@ -10,7 +10,7 @@
 
 A **PsychoScript** song script using **Strudel** pattern combinators and real **mini-notation** → JSON events → **Blood** synth compiled to **wasm32** → mono PCM at 48 kHz → either:
 
-- **browser workspace** (minimal OpenCode-inspired dark UI): transport, arrangement/piano-roll timeline, editable script pane, waveform, level meter, AudioContext playback;
+- **browser workspace** (minimal dark UI): transport, arrangement/piano-roll timeline, editable script pane, waveform, level meter, AudioContext playback;
 - **headless CLI render** (`hem render`) → WAV + JSON report;
 - **warm daemon + MCP** (`hem daemon`, `hem session`, `hem mcp`): sessions, snapshots/rollback, cached PCM renders, agent tools.
 
@@ -18,7 +18,7 @@ A **PsychoScript** song script using **Strudel** pattern combinators and real **
 
 - `engine/` — Blood synth package (`engine.blood`) using `pkg/audio` voices (FM lead, PluckVoice bass, CinemaDrum kick, ChipOsc hat), built to `engine.wasm` (~38 KB, zero imports, 48 kHz), `test-wasm.mjs`, `ABI.md`
 - `runtime/` — PsychoScript + vendored Strudel (`@strudel/pattern`, patched `@strudel/mini`, `controls.mjs`), `src/run.js`, browser bundle `song-runtime.js`, `examples/demo-song.js`, `run-demo.mjs`
-- `web/` — static browser frontend (`index.html`, `style.css`, `app.js`), minimal OpenCode (Rune) inspired theme: warm monochrome dark palette, Inter + IBM Plex Mono (`web/assets/fonts/`), hairline borders, restrained semantic accents
+- `web/` — static browser frontend (`index.html`, `style.css`, `app.js`), minimal dark theme: warm monochrome palette, Inter + IBM Plex Mono (`web/assets/fonts/`), hairline borders, restrained semantic accents
 - `bin/hem.mjs` — agent-first CLI (`hem`, alias `sb`): `render|events|scaffold|analyze|doctor|serve|daemon|session|mcp`
 - `daemon/` — warm daemon (Unix socket NDJSON RPC, sessions, snapshots, rollback, PCM cache) + stdio MCP server; see `daemon/README.md`
 - `spikes/` — `mini-ps/` mini-notation PsychoScript patch + report; `audio-wasm/` Blood `pkg/audio` wasm32 spike
