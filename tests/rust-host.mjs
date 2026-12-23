@@ -57,6 +57,12 @@ try {
   const outWav = path.join(tmpDir, 'demo.wav');
   const report = parse(must(['render', demo, '-o', outWav, '--json', path.join(tmpDir, 'song.json')]));
   assert(report.sampleRate === 48000 && report.frames === 384000 && report.peak > 0.9 && fs.existsSync(outWav), 'bad render report');
+  const wavBytes = fs.readFileSync(outWav);
+  assert(wavBytes.readInt16LE(wavBytes.length - 2) === 0, 'rendered WAV should end at zero (10ms fade-out)');
+  const collideFile = path.join(tmpDir, 'collide.js');
+  fs.writeFileSync(collideFile, "const title = 'T'\nconst tempo = 120\nconst durationSec = 1\nconst signal = 1\nconst tracks = []\n");
+  const collided = exe(['events', collideFile]);
+  assert(collided.status !== 0 && collided.stderr.includes('rename the variable'), 'collision error should suggest renaming');
   const doc = parse(must(['doctor']));
   assert(doc.ok && doc.host === 'native' && doc.engine === 'blood-native' && doc.runtime === 'psychoscript-rust' && doc.demo.events === 124, 'bad doctor');
   assert(doc.files && doc.files.engine && doc.files.browserBundle && doc.files.frontend, 'doctor files');
@@ -192,6 +198,10 @@ try {
   console.log('daemon autostart race OK');
 
   // 5. Rust static HTTP serve
+  const serveSongName = `__serve_test_${process.pid}.js`;
+  const serveSongPath = path.join(root, 'songs', serveSongName);
+  fs.mkdirSync(path.join(root, 'songs'), { recursive: true });
+  fs.writeFileSync(serveSongPath, "const title = 'Serve Test'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\n");
   const port = 8147;
   const srv = spawn(bin, ['serve', String(port)], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   try {
@@ -209,6 +219,10 @@ try {
     assert(rt.ok && (await rt.text()).includes('StrudelSongRuntime'), 'serve runtime');
     const ex = await fetch(`http://127.0.0.1:${port}/runtime/examples/demo-song.js`);
     assert(ex.ok && (await ex.text()).includes('Blood on the Grid'), 'serve example');
+    const songRoute = await fetch(`http://127.0.0.1:${port}/songs/${serveSongName}`);
+    assert(songRoute.ok && (await songRoute.text()).includes('Serve Test'), 'serve songs route');
+    const songTrav = await fetch(`http://127.0.0.1:${port}/songs/..%2fREADME.md`);
+    assert(songTrav.status === 403 || songTrav.status === 404, 'serve songs traversal blocked');
     const tr = await fetch(`http://127.0.0.1:${port}/..%2f..%2fREADME.md`);
     assert(tr.status === 403 || tr.status === 404, 'serve traversal blocked');
     const font = await fetch(`http://127.0.0.1:${port}/assets/fonts/InterVariable.ttf`);
@@ -216,6 +230,7 @@ try {
     console.log('static serve OK');
   } finally {
     srv.kill('SIGTERM');
+    try { fs.unlinkSync(serveSongPath); } catch {}
   }
 
   // 6. Node static server hardening (path traversal + malformed URI)
@@ -232,6 +247,13 @@ try {
     assert(tr.status === 403 || tr.status === 404, 'node serve traversal blocked');
     const tr2 = await fetch(`http://127.0.0.1:${nodePort}/..%2f..%2fREADME.md`);
     assert(tr2.status === 403 || tr2.status === 404, 'node serve traversal blocked 2');
+    const nodeSongPath = path.join(root, 'songs', serveSongName);
+    fs.writeFileSync(nodeSongPath, "const title = 'Serve Test'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\n");
+    const nsong = await fetch(`http://127.0.0.1:${nodePort}/songs/${serveSongName}`);
+    assert(nsong.ok && (await nsong.text()).includes('Serve Test'), 'node serve songs route');
+    fs.unlinkSync(nodeSongPath);
+    const nsongTrav = await fetch(`http://127.0.0.1:${nodePort}/songs/..%2fREADME.md`);
+    assert(nsongTrav.status === 403 || nsongTrav.status === 404, 'node serve songs traversal blocked');
     const mal = await fetch(`http://127.0.0.1:${nodePort}/%E0%A4%A`);
     assert(mal.status === 400, 'node serve malformed URI should be 400');
     const alive = await fetch(`http://127.0.0.1:${nodePort}/health`);

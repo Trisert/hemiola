@@ -27,13 +27,14 @@ async function waitFor(fn, timeoutMs = 15000, label = 'condition') {
 }
 
 const server = spawn('node', ['scripts/serve.mjs', String(PORT)], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+const pageUrl = process.env.E2E_SONG ? `http://127.0.0.1:${PORT}/?song=${encodeURIComponent(process.env.E2E_SONG)}` : `http://127.0.0.1:${PORT}/`;
 const chrome = spawn('chromium', [
   '--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
   '--autoplay-policy=no-user-gesture-required', '--mute-audio',
   `--remote-debugging-port=${CDP_PORT}`,
   `--user-data-dir=${chromeProfile}`,
   '--window-size=1440,900',
-  `http://127.0.0.1:${PORT}/`,
+  pageUrl,
 ], { stdio: ['ignore', 'ignore', 'pipe'] });
 let chromeErr = '';
 chrome.stderr.on('data', (d) => { chromeErr += d.toString(); });

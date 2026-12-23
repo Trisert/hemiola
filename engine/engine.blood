@@ -142,6 +142,18 @@ pub fn render_events(events: [u8], mut out: [f32], sample_rate: u32) -> u32 {
         out[k] = y.clamp(-0.98, 0.98)
         k += 1
     }
+    // Short 10 ms fade-out so notes/release tails cut by durationSec end at zero (no click).
+    let fade: u64 = 480
+    if out_len < fade {
+        fade = out_len
+    }
+    let fi: u64 = 0
+    while fi < fade {
+        let idx: u64 = out_len - 1 - fi
+        let g: f32 = fi.to_f32() / fade.to_f32()
+        out[idx] = out[idx] * g
+        fi += 1
+    }
     0
 }
 

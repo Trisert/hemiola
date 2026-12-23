@@ -38356,6 +38356,46 @@ for (const __sb_tr of tracks) {
 __sb_events.sort((a, b) => a.start - b.start);
 return { title: __sb_title, tempo: __sb_tempo, durationSec: __sb_duration, events: __sb_events };
 `;
+  function mapRunError(err, source) {
+    const rawMsg = String(err && err.message ? err.message : "psychoscript execution failed");
+    const offset = (STRUDEL_LIB_SOURCE.match(/\n/g) || []).length + 1;
+    const lineCount = source.split(`
+`).length;
+    const mapLine = (n) => Number.isInteger(n) && n > offset && n <= offset + lineCount ? n - offset : null;
+    let location = null;
+    let rawLine = null;
+    let rawCol = 0;
+    if (err && err.location && typeof err.location.line === "number") {
+      rawLine = err.location.line;
+      rawCol = typeof err.location.column === "number" ? err.location.column : 0;
+    } else if (err && Array.isArray(err.location) && typeof err.location[0] === "number") {
+      rawLine = err.location[0];
+      rawCol = Number(err.location[1] || 0);
+    }
+    if (rawLine !== null) {
+      const ul = mapLine(rawLine);
+      if (ul !== null)
+        location = { line: ul, column: rawCol };
+    }
+    let message = rawMsg.replace(/<program>:(\d+):(\d+)/g, (all, l, c) => {
+      const ul = mapLine(Number(l));
+      return ul !== null ? `song.js:${ul}:${c}` : all;
+    });
+    message = message.split(`
+`).map((line) => {
+      const m = line.match(/^(\s*>?\s*)(\d+)( \|.*)$/);
+      if (!m)
+        return line;
+      const ul = mapLine(Number(m[2]));
+      return ul !== null ? `${m[1]}${ul}${m[3]}` : line;
+    }).join(`
+`);
+    if (rawMsg.includes("has already been declared")) {
+      message += `
+Hint: this identifier likely clashes with a Strudel export in the guest scope (e.g. signal); rename the variable.`;
+    }
+    return { message, location };
+  }
   function makeRuntime() {
     return make({
       globalObject: { name: "globalThis" },
@@ -38387,9 +38427,10 @@ return { title: __sb_title, tempo: __sb_tempo, durationSec: __sb_duration, event
     const out = await runtime.execute(program);
     if (!out || !out.ok) {
       const err = out && out.error ? out.error : { message: "psychoscript execution failed" };
-      const e = new Error(err.message || "psychoscript execution failed");
+      const mapped = mapRunError(err, source);
+      const e = new Error(mapped.message);
       e.kind = err.kind;
-      e.location = err.location;
+      e.location = mapped.location;
       throw e;
     }
     const song = out.value;

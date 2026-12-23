@@ -86,7 +86,7 @@ const tracks = [
 4. `hem analyze out/song.wav` → peakDb, rmsDb, duration, silentPct.
 5. Iterate in small changes (one layer/pattern at a time), snapshotting takes in daemon mode (`song_snapshot_save` / `restore`).
 6. Change one cause at a time; compare stats before/after (peak/RMS/silentPct) and keep the better take.
-7. For visual review: `hem serve 8140` and open `http://127.0.0.1:8140/` (Play needs a click; Run script recompiles).
+7. For visual review: `hem serve 8140` and open `http://127.0.0.1:8140/?song=songs/<name>.js` to load a saved song, or `http://127.0.0.1:8140/` for the demo and paste your script in the editor (Play needs a click; Run script recompiles).
 
 ## Pitfalls
 

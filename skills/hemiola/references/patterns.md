@@ -35,3 +35,11 @@ Only **timbre** (0..3), **freq/note** and **gain** are rendered by the PoC synth
 - `examples/breakbeat.js` — syncopated kick/snare/hats/bass/lead
 
 Try: `hem events examples/ambient.js`, `hem render examples/breakbeat.js -o out/breakbeat.wav`, `hem analyze out/breakbeat.wav`.
+
+## Arrangement & quality checks
+
+- Build an arc with sections, not one loop repeated unchanged: use `slowcat`, `arrange`, `rep`, `silence`, changing gains/patterns/timbres across intro, build, climax and outro. Check that per-section RMS actually moves.
+- Verify chord symbols against the literal notes (e.g. `Am9` = A C E G B; `Fmaj9` = F A C E G; `G6/9` = G B D E A). Label the voicing you actually wrote.
+- Endings: the engine applies a 10 ms fade-out so the last sample is zero; still leave room for final releases or use a held final chord.
+- Listen/iterate in the workspace: `hem serve 8140` then open `http://127.0.0.1:8140/?song=songs/<name>.js` (the script must live in the repo `songs/` folder), or paste it into the editor. Without `?song=` the workspace loads `runtime/examples/demo-song.js`.
+- If PsychoScript says `Identifier 'x' has already been declared`, rename `x`: common names such as `signal` clash with Strudel exports in the guest scope.

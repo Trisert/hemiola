@@ -151,6 +151,9 @@ function mapRunError(err, source) {
     const ul = mapLine(Number(m[2]));
     return ul !== null ? `${m[1]}${ul}${m[3]}` : line;
   }).join('\n');
+  if (rawMsg.includes('has already been declared')) {
+    message += '\nHint: this identifier likely clashes with a Strudel export in the guest scope (e.g. signal); rename the variable.';
+  }
   return { message, location };
 }
 

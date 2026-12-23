@@ -50,7 +50,7 @@ const tracks = [
   const el = {
     songTitle: $('songTitle'), tempoVal: $('tempoVal'), durVal: $('durVal'), eventVal: $('eventVal'),
     timeVal: $('timeVal'), engineChip: $('engineChip'), runtimeChip: $('runtimeChip'),
-    runBtn: $('runBtn'), playBtn: $('playBtn'), stopBtn: $('stopBtn'), loopBtn: $('loopBtn'),
+    runBtn: $('runBtn'), playBtn: $('playBtn'), stopBtn: $('stopBtn'), loopBtn: $('loopBtn'), scriptName: $('scriptName'),
     trackList: $('trackList'), trackCount: $('trackCount'), inspector: $('inspector'),
     editor: $('editor'), gutter: $('gutter'), scriptStatus: $('scriptStatus'), stats: $('stats'),
     timeline: $('timelineCanvas'), waveform: $('waveformCanvas'), timelineEmpty: $('timelineEmpty'),
@@ -731,6 +731,19 @@ const tracks = [
     return FALLBACK_SOURCE;
   }
 
+  async function loadInitialSource() {
+    const raw = new URLSearchParams(location.search).get('song');
+    if (!raw) return { text: await loadDemoSource(), name: 'demo-song.js' };
+    const clean = String(raw).replace(/^\/+/, '').replace(/^songs\//, '');
+    if (!clean || clean.includes('/') || clean.includes('\\') || clean === '..') {
+      throw new Error('invalid song name: ' + raw);
+    }
+    const res = await fetch('/songs/' + encodeURIComponent(clean));
+    if (!res.ok) throw new Error('song not found: ' + raw + ' (HTTP ' + res.status + ')');
+    const text = await res.text();
+    return { text, name: clean };
+  }
+
   async function loadRuntime() {
     await new Promise((resolve) => {
       if (window.StrudelSongRuntime && typeof window.StrudelSongRuntime.run === 'function') return resolve();
@@ -829,8 +842,13 @@ const tracks = [
       state.runtimeError = 'file:// cannot load song-runtime.js; serve over HTTP';
     }
     updateChips();
-    const [source] = await Promise.all([loadDemoSource(), loadEngine()]);
+    const [loaded] = await Promise.all([
+      loadInitialSource().catch((e) => { toast(String(e && e.message ? e.message : e), true); return loadDemoSource().then((text) => ({ text, name: 'demo-song.js' })); }),
+      loadEngine(),
+    ]);
+    const source = loaded.text;
     el.editor.value = source;
+    if (el.scriptName) el.scriptName.textContent = loaded.name;
     updateGutter();
     if (state.runtimeReady) {
       try {

@@ -168,6 +168,18 @@ fn resolve_route(root: &Path, raw_target: &str) -> Route {
             "runtime/song.json",
         );
     }
+    if let Some(name) = pathname.strip_prefix("/songs/") {
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\\')
+        {
+            return Route::Forbidden;
+        }
+        let path = root.join("songs").join(name);
+        return file_route(path, &format!("songs/{name}"));
+    }
 
     // `/` maps to web/index.html; everything else is under web/.
     let rel = if pathname == "/" {
@@ -404,6 +416,14 @@ mod tests {
                 label: "runtime/song.json".into(),
             }
         );
+        assert_eq!(
+            resolve_route(root, "/songs/my-track.js"),
+            Route::File {
+                path: PathBuf::from("/proj/songs/my-track.js"),
+                label: "songs/my-track.js".into(),
+            }
+        );
+        assert_eq!(resolve_route(root, "/songs/..%2fREADME.md"), Route::Forbidden);
         assert_eq!(
             resolve_route(root, "/assets/fonts/a%20b.ttf?x=1"),
             Route::File {

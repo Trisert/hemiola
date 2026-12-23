@@ -100,9 +100,13 @@ fn detailed_from_diag(d: &Diagnostic, source: &str) -> CompileError {
         .location
         .and_then(|(line, col)| map_line(line, offset, lines).map(|l| (l, col)));
     let raw = d.message_lossy();
+    let mut message = map_message(&raw, offset, lines);
+    if raw.contains("has already been declared") {
+        message.push_str("\nHint: this identifier likely clashes with a Strudel export in the guest scope (e.g. signal); rename the variable.");
+    }
     CompileError {
         kind: d.kind.to_string(),
-        message: map_message(&raw, offset, lines),
+        message,
         location,
     }
 }
@@ -154,6 +158,15 @@ mod tests {
         assert_eq!(err.location.map(|(l, _)| l), Some(5));
         assert!(!err.message.contains("<program>:780"));
         assert!(err.message.contains("song.js:5:"));
+    }
+
+    #[test]
+    fn collision_error_has_rename_hint() {
+        let src = "const title = 'T'\nconst tempo = 120\nconst durationSec = 1\nconst signal = 1\nconst tracks = []\n";
+        let err = compile_song_detailed(src).unwrap_err();
+        assert_eq!(err.kind, "ParseError");
+        assert!(err.message.contains("has already been declared"));
+        assert!(err.message.contains("rename the variable"));
     }
 
     #[test]

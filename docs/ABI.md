@@ -55,3 +55,7 @@ Files served from `web/` plus:
 - `/runtime/examples/demo-song.js` -> default PS source shown in editor
 
 Flow: editor source -> `StrudelSongRuntime.run(source)` -> Song -> timeline/pianoroll lanes -> convert events seconds->frames -> wasm `render_events` -> Float32Array -> AudioBuffer -> loop play with playhead; waveform + meters; transport play/pause/stop, tempo shown; dark FL-Studio-like layout (transport, browser, arrangement/timeline, script pane).
+
+## Render tail
+
+`render_events` applies a 10 ms linear fade-out over the final frames so a release tail clipped by `durationSec` ends at zero (no click at EOF). The fade is part of both the wasm and native engine builds.

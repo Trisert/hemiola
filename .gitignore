@@ -6,3 +6,4 @@ target/
 *.log
 engine/test-out.wav
 runtime/song.json
+songs/

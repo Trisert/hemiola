@@ -34,7 +34,7 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
    hemiola_guide {topic}. Also read skills/hemiola/SKILL.md and examples/*.js.
 6. Use it: hem scaffold songs/my-track.js, edit the PsychoScript song script
    (title, tempo, durationSec, tracks with timbre 0..3 and Strudel mini-notation patterns),
-   hem events -> hem render -> hem analyze; or hem serve 8140 for the browser workspace.
+   hem events -> hem render -> hem analyze; or hem serve 8140 and open /?song=songs/my-track.js for the browser workspace.
    For iterative takes use hem session script/snapshot/restore (or MCP song_script/song_snapshot_*).
    Node.js/npm are only needed for the optional Node reference host or rebuilding the browser bundle.
 ```
@@ -68,7 +68,7 @@ hem render songs/demo.js -o out/demo.wav --json out/demo.json
 hem analyze out/demo.wav
 
 # 5. browser workspace
-hem serve 8140                            # open http://127.0.0.1:8140/
+hem serve 8140                            # open http://127.0.0.1:8140/?song=songs/demo.js for a saved song, or / for the demo
 ```
 
 ### Optional: Node host (reference + browser-runtime build tool)
@@ -99,7 +99,7 @@ cd .. && node tests/cli.mjs && node tests/daemon-mcp.mjs && node tests/e2e.mjs &
 
 A **PsychoScript** song script using **Strudel** pattern combinators and real **mini-notation** → JSON events → **Blood** synth (native cdylib in the Rust host, wasm32 in the browser) → mono PCM at 48 kHz → either:
 
-- **browser workspace** (minimal dark UI): transport, arrangement/piano-roll timeline, editable script pane, waveform, level meter, AudioContext playback;
+- **browser workspace** (minimal dark UI): transport, arrangement/piano-roll timeline, editable script pane, waveform, level meter, AudioContext playback; open `/?song=songs/<name>.js` to load a saved song (the default `/` loads the demo; scripts can also be pasted into the editor);
 - **headless CLI render** (`hem render`) → WAV + JSON report;
 - **warm daemon + MCP** (`hem daemon`, `hem session`, `hem mcp`): sessions, snapshots/rollback, cached PCM renders, agent tools.
 
@@ -210,7 +210,7 @@ Full parity with the Node CLI: `events`, `render`, `analyze`, `scaffold`, `guide
 - `tests/e2e.mjs`: Chromium headless — `wasmReady=true`, `runtimeReady=true`, `engineMode=wasm`, mini-notation 124 events, editor rerun, Play advances transport, AudioContext running, meter active, error path clean.
 - `tests/cli.mjs`: doctor → scaffold → events → render → analyze — **CLI PASSED**.
 - `tests/daemon-mcp.mjs`: auto-start, warm session, apply, failed rollback, snapshot restore, cached render, MCP initialize/tools/list/tools/call — **DAEMON + MCP PASSED**.
-- `tests/rust-host.mjs`: Rust host full parity — 124 events identical to Node runtime, native render 384000 frames @ 48 kHz peak 0.9307, guide/describe/analyze/scaffold, daemon sessions/rollback/snapshot/cache, MCP 11 tools, static serve — **RUST HOST PASSED**; `cargo test --lib` 29 tests passed.
+- `tests/rust-host.mjs`: Rust host full parity — 124 events identical to Node runtime, native render 384000 frames @ 48 kHz peak 0.9307, 10 ms end fade, guide/describe/analyze/scaffold, guide text identical to Node, user-relative errors, sha256 sourceHash, silent-render failure, daemon start/stop shapes + autostart race, MCP 11 tools, static serve + `/songs/` route, Node serve hardening — **RUST HOST PASSED**; `cargo test --lib` 34 tests passed.
 - `spikes/mini-ps/run.mjs`: mini-notation in PsychoScript works.
 - `spikes/audio-wasm/test-wasm.mjs`: Blood `pkg/audio` compiles to wasm32 with zero imports.
 
