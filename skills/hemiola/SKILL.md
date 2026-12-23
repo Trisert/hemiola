@@ -1,0 +1,89 @@
+---
+name: hemiola
+description: Compose, render and iterate on songs with Hemiola, an agent-first Strudel-style pattern engine on PsychoScript + Blood. Use to write song scripts, produce WAV renders, preview in the browser workspace, or drive warm daemon sessions with snapshots, rollback and MCP tools.
+---
+
+# Hemiola
+
+Hemiola turns a **PsychoScript** song script (Strudel patterns + mini-notation) into timed events, rendered by **Blood** (`pkg/audio` voices compiled to wasm32) at 48 kHz.
+
+**Start from a scaffold, compile to check events, then render and analyze.** Never guess event counts or audio levels: return real numbers.
+
+## Commands
+
+Repo/CLI: `hem` (alias `sb`); if not on PATH use `node /home/nicola/proj/strudel-blood/bin/hem.mjs`.
+
+```sh
+hem doctor
+hem scaffold songs/track.js
+hem events songs/track.js --format summary
+hem render songs/track.js -o out/track.wav --json out/track.json
+hem analyze out/track.wav
+hem serve 8140                      # browser workspace at http://127.0.0.1:8140/
+```
+
+Warm daemon (Baku-style sessions; auto-starts on first session command):
+
+```sh
+hem session status
+hem session script songs/track.js    # "<file|->" reads stdin with -
+hem session events [--format json]
+hem session snapshot save --label take1
+hem session render out/taken.wav
+hem session snapshot restore take1   # id or label
+hem session list
+hem daemon stop
+```
+
+- A failed `session script` leaves the session unchanged and returns `rolledBack: true`.
+- `session render` caches PCM per revision (`cached: true` on repeat).
+- MCP stdio server: `hem mcp` — tools `session_list`, `song_status`, `song_source`, `song_reset`, `song_script`, `song_events`, `song_render`, `song_snapshot_save`, `song_snapshot_list`, `song_snapshot_restore`.
+
+## Song script contract
+
+The script must define four top-level `const`s: `title`, `tempo`, `durationSec`, `tracks`.
+
+```js
+const title = 'My Track'
+const tempo = 120
+const durationSec = 8
+
+const kick = s("bd ~ bd ~ bd ~ bd ~")
+const hat = s("hh hh ~ hh hh ~ hh hh")
+const bass = note("c2 c2 g2 c2 eb2 c2 f2 d2")
+const lead = note("c4 [e4 g4] c5 [g4 e4] c4 [e4 g4] [c5 e5] [d5 c5]").every(2, (x) => x.rev())
+
+const tracks = [
+  { name: 'kick', timbre: 2, gain: 0.95, pat: kick },
+  { name: 'hat', timbre: 3, gain: 0.35, pat: hat },
+  { name: 'bass', timbre: 1, gain: 0.55, pat: bass },
+  { name: 'lead', timbre: 0, gain: 0.38, pat: lead },
+]
+```
+
+- `timbre`: `0` FM/sine lead, `1` pluck/bass, `2` kick, `3` hat.
+- `gain`: linear per-track multiplier (0..~1.5); per-event `.gain()` also multiplies.
+- One Strudel cycle = **4 beats** → cycles queried = `durationSec * tempo / 240`.
+- Mini-notation: `~` rest, `[..]` submode, `*n` repeat, `(p,s)` euclid, `?`/`!` etc.
+- Core combinators: `s`, `note`, `gain`, `sequence`, `slowcat`, `fastcat`, `stack`, `.fast`, `.slow`, `.every`, `.rev`, `.euclid`, `sine`, etc.
+- Rest tokens `-`, `~` and empty strings produce no event.
+
+## Workflow
+
+1. Scaffold or edit the song script (start from `hem scaffold` or `runtime/examples/demo-song.js`).
+2. `hem events song.js` → check title, tempo, tracks/event counts, first events. Fix script errors before rendering.
+3. `hem render song.js -o out/song.wav` → inspect JSON report (events, frames, peak, rms, renderMs).
+4. `hem analyze out/song.wav` → peakDb, rmsDb, duration, silentPct.
+5. Iterate in small changes (one layer/pattern at a time), snapshotting takes in daemon mode.
+6. For visual review: `hem serve 8140` and open `http://127.0.0.1:8140/` (Play needs a click; Run script recompiles).
+
+## Pitfalls
+
+- `timbre` selects the instrument; drums ignore `freq`. `note()` values must be valid numbers or note names (`c4`, `eb2`, `f#3`).
+- `durationSec` clips events; bars longer than duration are cut at export.
+- PsychoScript is a strict JS subset: no `eval`/`new Function`, no `import`/`export`, no `new` on plain functions, no host timers; write plain JS with top-level `const` and return values via the song contract.
+- Scripts are recompiled whole on every Run — no REPL cell semantics.
+- Engine sample rate is fixed at **48000 Hz**; `audio.SR` voices require it.
+- No samples, effects, MIDI or live input yet; sound is 4 `pkg/audio` voices (FM, PluckVoice, CinemaDrum, ChipOsc hat).
+
+More detail and examples: [references/scripting.md](references/scripting.md).

@@ -1,0 +1,6 @@
+Package {
+    name: "audio_wasm_spike"
+    entry: "audio_wasm_spike.main"
+    deps: [Dep { name: "audio", source: .Blood, caps: [.Fs] }]
+    ffi: Ffi { symbols: ["render_audio_osc"] }
+}

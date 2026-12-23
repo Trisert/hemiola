@@ -1,0 +1,57 @@
+# Strudel-Blood PoC contracts
+
+## 1. Runtime (PsychoScript + Strudel) -> UI
+
+Browser global: `window.StrudelSongRuntime`
+`await StrudelSongRuntime.run(sourceText, opts?) -> Song`
+
+```json
+{
+  "title": "Demo Song",
+  "tempo": 120,
+  "durationSec": 8,
+  "events": [
+    { "start": 0.0, "dur": 0.25, "freq": 110.0, "gain": 0.8, "timbre": 2, "track": "kick" }
+  ]
+}
+```
+
+- `start`, `dur`: seconds, >= 0
+- `freq`: Hz
+- `gain`: 0..1 (linear)
+- `timbre`: integer 0=sine, 1=pluck, 2=kick, 3=hat/noise
+- `track`: short lane name used only by the UI
+
+Errors: throw Error with a readable message (UI shows it).
+
+## 2. Engine (Blood -> wasm32-unknown-unknown)
+
+Module: `engine/engine.wasm`, loaded with `WebAssembly.instantiateStreaming` or bytes.
+All exported functions use wasm32 C ABI.
+
+Exports required (implemented in `engine/ABI.md`):
+- `memory`
+- `render_events(eventsPtr, eventsBytes, outPtr, outSamples, sampleRate) -> u32` (wasm params: ptr, len, ptr, len, sr; 0 = ok; **sampleRate must be 48000** because pkg/audio voices use fixed 48 kHz)
+- allocator: standard Blood exports `blood_alloc(size, align) -> ptr` / `blood_free(ptr, size)`.
+
+Event binary record: 32 bytes little-endian
+- 0: `start_frame` u32
+- 4: `length_frames` u32 (>=1)
+- 8: `freq_hz` f32
+- 12: `gain` f32
+- 16: `timbre` u32 (0=sine,1=pluck,2=kick,3=hat)
+- 20: `pan` f32 (ignored, mono output; default 0)
+- 24: reserved u32 x2 = 0
+
+Output: mono f32 PCM, `outSamples` frames, peak below 1.0 (soft clip/limiter).
+Deterministic (seeded LCG for noise), no imports required beyond memory, no filesystem.
+`call __wasm_call_ctors()` once after instantiate if exported.
+
+## 3. Web app
+
+Files served from `web/` plus:
+- `/engine.wasm` -> `engine/engine.wasm` (optional: frontend has JS fallback synth if unavailable)
+- `/runtime/song-runtime.js` -> browser IIFE bundle exposing `window.StrudelSongRuntime`
+- `/runtime/examples/demo-song.js` -> default PS source shown in editor
+
+Flow: editor source -> `StrudelSongRuntime.run(source)` -> Song -> timeline/pianoroll lanes -> convert events seconds->frames -> wasm `render_events` -> Float32Array -> AudioBuffer -> loop play with playhead; waveform + meters; transport play/pause/stop, tempo shown; dark FL-Studio-like layout (transport, browser, arrangement/timeline, script pane).

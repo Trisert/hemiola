@@ -1,0 +1,16 @@
+namespace audio_wasm_spike
+
+@export("render_audio_osc")
+pub fn render_audio_osc(mut out: [f32], sample_rate: u32, freq_hz: f32) -> u32 {
+    if sample_rate == 0 { return 1 }
+    let osc: audio.PolyBlepOsc = audio.PolyBlepOsc.new(0.0)
+    let i: u64 = 0
+    while i < out.len() {
+        let s: f32 = osc.step(audio.OscShape.Saw, freq_hz, 0.5)
+        out[i] = s * 0.5
+        i += 1
+    }
+    0
+}
+
+pub fn main() -> u8 { 0 }

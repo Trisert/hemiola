@@ -1,0 +1,9 @@
+{
+  "name": "mini-ps-spike",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "fraction.js": "5.3.4",
+    "psychoscript": "0.21.0"
+  }
+}

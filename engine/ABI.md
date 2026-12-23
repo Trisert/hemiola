@@ -1,0 +1,34 @@
+# engine — Blood wasm ABI (implemented)
+
+Engine voices come from Blood `pkg/audio` (48 kHz):
+- timbre 0 (sine/lead): `audio.FmVoice` (`FmAlgo.TwoTwo`, release tail)
+- timbre 1 (pluck/bass): `audio.PluckVoice` (Karplus-Strong)
+- timbre 2 (kick): `audio.CinemaDrum`
+- timbre 3 (hat): `audio.ChipOsc.step_noise` + envelope
+
+Build:
+
+```sh
+cd engine
+blood check
+blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm
+node test-wasm.mjs
+```
+
+Result: `engine/engine.wasm` (~38 KB), **zero imports**, exports:
+
+- `memory`
+- `__wasm_call_ctors()` — call once after instantiate if present
+- `blood_alloc(size, align) -> ptr` (standard Blood wasm allocator; use align 16, 0 on failure)
+- `blood_free(ptr, size)`
+- `render_events(eventsPtr, eventsBytes, outPtr, outSamples, sampleRate) -> u32`
+
+`render_events` signature in wasm params is `(i32 ptr, i32 len, i32 ptr, i32 len, i32 sr)` because Blood slice params pass `(ptr, size_t)` pairs; return 0 = ok, 1 = invalid sample rate, 2 = eventsBytes not multiple of 32, 3 = sampleRate != 48000.
+
+**Sample rate is fixed at 48000 Hz** because `pkg/audio` voices (`PluckVoice`, `CinemaDrum`, `PolyBlepOsc`, …) use `audio.SR = 48000`.
+
+- Input: `eventsBytes` bytes of 32-byte little-endian event records (see `docs/ABI.md`).
+- Output: `outSamples` mono f32 frames at 48000 Hz, soft-limited to ±0.98.
+- Deterministic; no imports/filesystem/allocations in the render loop (PluckVoice allocates its ring once per event).
+
+Self-test `node test-wasm.mjs`: renders 2 s / 28 events at 48 kHz, peak ~0.80, deterministic across runs, finite samples, writes `engine/test-out.wav`.

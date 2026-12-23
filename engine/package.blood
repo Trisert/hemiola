@@ -1,0 +1,6 @@
+Package {
+    name: "engine"
+    entry: "engine.main"
+    ffi: Ffi { symbols: ["render_events"] }
+    deps: [Dep { name: "audio", source: .Blood, caps: [.Fs] }]
+}

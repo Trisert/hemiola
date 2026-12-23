@@ -1,0 +1,8 @@
+node_modules/
+.blood/
+out/
+target/
+.DS_Store
+*.log
+engine/test-out.wav
+runtime/song.json
