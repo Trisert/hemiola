@@ -97,7 +97,7 @@ A **PsychoScript** song script using **Strudel** pattern combinators and real **
 - `runtime/` — PsychoScript + vendored Strudel (`@strudel/pattern`, patched `@strudel/mini`, `controls.mjs`), `src/run.js`, browser bundle `song-runtime.js`, `examples/demo-song.js`, `run-demo.mjs`
 - `web/` — static browser frontend (`index.html`, `style.css`, `app.js`), minimal dark theme: warm monochrome palette, Inter + IBM Plex Mono (`web/assets/fonts/`), hairline borders, restrained semantic accents
 - `bin/hem.mjs` — agent-first CLI (`hem`, alias `sb`): `render|events|scaffold|analyze|doctor|serve|guide|describe|daemon|session|mcp`
-- `rust/` — **native Rust port (in progress)**: `hem-rs` embeds the Rust `psychoscript` crate (like Baku) and links the Blood native engine cdylib; `events`, `render`, `doctor` already work — see `rust/README.md`
+- `rust/` — **native Rust host**: `hem-rs` embeds the Rust `psychoscript` crate (like Baku) and links the Blood native engine cdylib; full CLI, daemon/sessions/snapshots, MCP stdio server and static serve — see `rust/README.md`
 - `lib/guide.mjs` — in-tool guide shared by `hem guide` and MCP `hemiola_guide`
 - `daemon/` — warm daemon (Unix socket NDJSON RPC, sessions, snapshots, rollback, PCM cache) + stdio MCP server; see `daemon/README.md`
 - `examples/` — extra song scripts (`minimal.js`, `ambient.js`, `breakbeat.js`)
@@ -171,9 +171,9 @@ Hemiola is built to be learned from the tool, not only from the README:
 4. **Examples** — `runtime/examples/demo-song.js` + `examples/*.js`; `hem scaffold` gives a working starting point.
 5. **Self-check loop** — `hem doctor` → `hem events` → `hem render` → `hem analyze`; daemon snapshots/rollback make iteration safe for agents.
 
-## Rust port (in progress)
+## Rust port (native host)
 
-`rust/` is the native host port following Baku's architecture — Rust binary + `psychoscript` crate + Blood native engine (no Node at runtime):
+`rust/` is the full native host port following Baku's architecture — Rust binary + `psychoscript` crate + Blood native engine (no Node at runtime):
 
 ```sh
 cd rust
@@ -181,10 +181,15 @@ cargo build --release          # needs Rust 1.99.1, Blood 0.0.19+ on PATH (build
 ./target/release/hem-rs doctor
 ./target/release/hem-rs events ../runtime/examples/demo-song.js --format summary
 ./target/release/hem-rs render ../runtime/examples/demo-song.js -o ../out/demo-rs.wav
-cd .. && node tests/rust-host.mjs   # parity check (uses debug binary)
+./target/release/hem-rs guide
+./target/release/hem-rs serve 8140
+# daemon/sessions/MCP have parity with the Node CLI:
+./target/release/hem-rs session status
+./target/release/hem-rs mcp
+cd .. && node tests/rust-host.mjs   # parity + daemon + MCP + serve E2E (uses debug binary)
 ```
 
-Ported in slice 1: `events`, `render`, `doctor`. Demo Song JSON matches the Node runtime exactly (124 events); native vs wasm PCM differs by at most 1 LSB on 98/384000 samples. Next: CLI extras, daemon/sessions/MCP in Rust; see `rust/README.md`.
+Ported: `events`, `render`, `analyze`, `scaffold`, `guide`, `describe`, `serve`, `doctor`, `daemon`, `session` (status/source/reset/events/script/render/snapshot), and `mcp` (11 tools). Demo Song JSON matches the Node runtime exactly (124 events); native vs wasm PCM differs by at most 1 LSB on 98/384000 samples. The Node CLI remains as reference/browser-runtime build tool; see `rust/README.md`.
 
 ## Verified
 
@@ -193,7 +198,7 @@ Ported in slice 1: `events`, `render`, `doctor`. Demo Song JSON matches the Node
 - `tests/e2e.mjs`: Chromium headless — `wasmReady=true`, `runtimeReady=true`, `engineMode=wasm`, mini-notation 124 events, editor rerun, Play advances transport, AudioContext running, meter active, error path clean.
 - `tests/cli.mjs`: doctor → scaffold → events → render → analyze — **CLI PASSED**.
 - `tests/daemon-mcp.mjs`: auto-start, warm session, apply, failed rollback, snapshot restore, cached render, MCP initialize/tools/list/tools/call — **DAEMON + MCP PASSED**.
-- `tests/rust-host.mjs`: Rust host parity — 124 events identical to Node runtime, native render 384000 frames @ 48 kHz, peak 0.9307, `doctor` ok — **RUST HOST PASSED**.
+- `tests/rust-host.mjs`: Rust host full parity — 124 events identical to Node runtime, native render 384000 frames @ 48 kHz peak 0.9307, guide/describe/analyze/scaffold, daemon sessions/rollback/snapshot/cache, MCP 11 tools, static serve — **RUST HOST PASSED**; `cargo test --lib` 29 tests passed.
 - `spikes/mini-ps/run.mjs`: mini-notation in PsychoScript works.
 - `spikes/audio-wasm/test-wasm.mjs`: Blood `pkg/audio` compiles to wasm32 with zero imports.
 

@@ -1,0 +1,9 @@
+//! Hemiola Rust host library: native PsychoScript + Strudel runtime, Blood engine, sessions, daemon, MCP.
+pub mod engine;
+pub mod song;
+pub mod sessions;
+pub mod daemon;
+pub mod mcp;
+pub mod guide;
+pub mod analyze;
+pub mod serve;

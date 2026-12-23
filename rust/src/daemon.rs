@@ -1,0 +1,382 @@
+//! Warm daemon: Unix-socket NDJSON RPC server + client (auto-start support).
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::sessions::Store;
+
+/// Default socket path: $SB_DAEMON_SOCK or $TMPDIR/hemiola-<uid>.sock.
+pub fn socket_path() -> String {
+    if let Ok(s) = std::env::var("SB_DAEMON_SOCK") {
+        if !s.trim().is_empty() {
+            return s;
+        }
+    }
+    let uid = fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0);
+    std::env::temp_dir()
+        .join(format!("hemiola-{uid}.sock"))
+        .display()
+        .to_string()
+}
+
+fn error_value(err: &str) -> Value {
+    if let Ok(Value::Object(mut m)) = serde_json::from_str::<Value>(err) {
+        m.entry("kind".to_string()).or_insert_with(|| json!("Error"));
+        if !m.contains_key("message") {
+            m.insert("message".into(), json!(err));
+        }
+        Value::Object(m)
+    } else {
+        json!({ "kind": "Error", "message": err })
+    }
+}
+
+fn dispatch(
+    store: &mut Store,
+    method: &str,
+    params: &Value,
+    demo_path: &Path,
+    started_wall_ms: u64,
+    started: Instant,
+) -> Result<Value, String> {
+    let name = params.get("name").and_then(Value::as_str).unwrap_or("default");
+    match method {
+        "ping" => Ok(json!({
+            "pong": true,
+            "pid": std::process::id(),
+            "startedAt": started_wall_ms,
+            "uptimeMs": started.elapsed().as_millis() as u64,
+            "sessions": store.sessions.keys().cloned().collect::<Vec<_>>(),
+        })),
+        "session.list" => Ok(store.list()),
+        "session.status" => store.status(name, demo_path),
+        "session.source" => store.source(name, demo_path),
+        "session.reset" => store.reset(name, demo_path),
+        "session.script" => {
+            let source = params
+                .get("source")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "source is required".to_string())?;
+            store.script(name, source, demo_path)
+        }
+        "session.events" => {
+            let format = params.get("format").and_then(Value::as_str).unwrap_or("summary");
+            store.events(name, format, demo_path)
+        }
+        "session.render" => {
+            let out = params
+                .get("out")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "out path is required".to_string())?;
+            store.render(name, out, demo_path)
+        }
+        "session.snapshot.save" => {
+            let label = params.get("label").and_then(Value::as_str).unwrap_or("");
+            store.snapshot_save(name, label, demo_path)
+        }
+        "session.snapshot.list" => store.snapshot_list(name, demo_path),
+        "session.snapshot.restore" => {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "snapshot id is required".to_string())?;
+            store.snapshot_restore(name, id, demo_path)
+        }
+        other => Err(format!("unknown method: {other}")),
+    }
+}
+
+fn handle_connection(
+    stream: UnixStream,
+    store: &mut Store,
+    demo_path: &Path,
+    started_wall_ms: u64,
+    started: Instant,
+) -> bool {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let Ok(reader_stream) = stream.try_clone() else {
+        return false;
+    };
+    let mut reader = BufReader::new(reader_stream);
+    let mut writer = stream;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+        let text = line.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(text) {
+            Ok(v) => v,
+            Err(_) => {
+                let resp = json!({"ok": false, "error": {"kind": "BadRequest", "message": "invalid JSON"}});
+                let _ = writeln!(writer, "{}", resp);
+                let _ = writer.flush();
+                continue;
+            }
+        };
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+        if method == "daemon.stop" {
+            let resp = json!({"id": id, "ok": true, "result": {"stopping": true}});
+            let _ = writeln!(writer, "{}", resp);
+            let _ = writer.flush();
+            return true;
+        }
+        let resp = match dispatch(store, method, &params, demo_path, started_wall_ms, started) {
+            Ok(result) => json!({"id": id, "ok": true, "result": result}),
+            Err(e) => json!({"id": id, "ok": false, "error": error_value(&e)}),
+        };
+        if writeln!(writer, "{}", resp).is_err() {
+            return false;
+        }
+        let _ = writer.flush();
+    }
+}
+
+/// Run the daemon server on `sock` until terminated. Holds a Store and loads demo path lazily.
+pub fn serve_daemon(sock: &Path, demo_path: &Path) -> Result<(), String> {
+    let sock = PathBuf::from(sock);
+    if let Some(parent) = sock.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create socket dir: {e}"))?;
+    }
+    let _ = fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock).map_err(|e| format!("bind {}: {e}", sock.display()))?;
+    let _ = fs::set_permissions(&sock, fs::Permissions::from_mode(0o600));
+    let pid_path = PathBuf::from(format!("{}.pid", sock.display()));
+    let _ = fs::write(&pid_path, std::process::id().to_string());
+
+    let mut store = Store::new();
+    let started = Instant::now();
+    let started_wall_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    // Warm default session like Baku's warm host.
+    let _ = store.ensure_session("default", demo_path);
+    let mut stop = false;
+    for incoming in listener.incoming() {
+        match incoming {
+            Ok(stream) => {
+                if handle_connection(stream, &mut store, demo_path, started_wall_ms, started) {
+                    stop = true;
+                }
+            }
+            Err(_) => continue,
+        }
+        if stop {
+            break;
+        }
+    }
+    let _ = fs::remove_file(&sock);
+    let _ = fs::remove_file(&pid_path);
+    Ok(())
+}
+
+/// True if a daemon answers ping on `sock`.
+pub fn is_running(sock: &Path) -> bool {
+    let Ok(mut stream) = UnixStream::connect(sock) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+    let req = json!({"id": 1, "method": "ping", "params": {}});
+    if writeln!(stream, "{}", req).is_err() {
+        return false;
+    }
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    if reader.read_line(&mut line).is_err() {
+        return false;
+    }
+    serde_json::from_str::<Value>(&line)
+        .ok()
+        .and_then(|v| v.get("result").and_then(|r| r.get("pong")).and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// Ensure a daemon is running on `sock`; spawns `<exe> daemon serve --sock <sock>` detached if needed.
+pub fn ensure_daemon(sock: &Path, _demo_path: &Path) -> Result<bool, String> {
+    if is_running(sock) {
+        return Ok(false);
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let log_path = PathBuf::from(format!("{}.log", sock.display()));
+    let log = fs::OpenOptions::new().create(true).append(true).open(&log_path).ok();
+    let mut cmd = Command::new(exe);
+    cmd.args(["daemon", "serve", "--sock"])
+        .arg(sock)
+        .stdin(Stdio::null());
+    match log {
+        Some(file) => {
+            let err = file.try_clone().ok();
+            cmd.stdout(Stdio::from(file));
+            match err {
+                Some(e) => {
+                    cmd.stderr(Stdio::from(e));
+                }
+                None => {
+                    cmd.stderr(Stdio::null());
+                }
+            }
+        }
+        None => {
+            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
+    cmd.spawn().map_err(|e| format!("spawn daemon: {e}"))?;
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(6) {
+        if is_running(sock) {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    Err(format!("daemon failed to start; see {}", log_path.display()))
+}
+
+/// Send one request over `sock`; returns result or error message.
+pub fn rpc(sock: &Path, method: &str, params: Value) -> Result<Value, String> {
+    let mut stream = UnixStream::connect(sock).map_err(|e| format!("daemon connection failed: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let req = json!({"id": 1, "method": method, "params": params});
+    writeln!(stream, "{}", req).map_err(|e| format!("daemon write failed: {e}"))?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("daemon read failed: {e}"))?;
+    let msg: Value = serde_json::from_str(line.trim()).map_err(|e| format!("bad daemon response: {e}"))?;
+    if msg.get("ok").and_then(Value::as_bool) == Some(true) {
+        Ok(msg.get("result").cloned().unwrap_or(Value::Null))
+    } else {
+        let err = msg.get("error").cloned().unwrap_or_else(|| json!({"kind": "Error", "message": "daemon error"}));
+        Err(err.to_string())
+    }
+}
+
+/// Convenience: ensure daemon and call rpc.
+pub fn call(sock: &Path, demo_path: &Path, method: &str, params: Value) -> Result<Value, String> {
+    if !is_running(sock) {
+        ensure_daemon(sock, demo_path)?;
+    }
+    rpc(sock, method, params)
+}
+
+/// Stop the daemon if running.
+pub fn stop_daemon(sock: &Path) -> Result<bool, String> {
+    if !is_running(sock) {
+        return Ok(false);
+    }
+    let _ = rpc(sock, "daemon.stop", json!({}));
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(2) {
+        if !is_running(sock) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_value_parses_json_error() {
+        let e = error_value(r#"{"kind":"ExecutionFailure","message":"boom","rolledBack":true}"#);
+        assert_eq!(e["kind"], "ExecutionFailure");
+        assert_eq!(e["rolledBack"], true);
+        let e2 = error_value("plain failure");
+        assert_eq!(e2["kind"], "Error");
+        assert_eq!(e2["message"], "plain failure");
+    }
+
+    #[test]
+    fn socket_path_respects_env() {
+        let old = std::env::var("SB_DAEMON_SOCK").ok();
+        // SAFETY: test-only mutation guarded by this single test; no other test reads this env var.
+        unsafe { std::env::set_var("SB_DAEMON_SOCK", "/tmp/hemiola-test-env.sock") };
+        assert_eq!(socket_path(), "/tmp/hemiola-test-env.sock");
+        // SAFETY: restore previous process environment for this test.
+        unsafe {
+            match old {
+                Some(v) => std::env::set_var("SB_DAEMON_SOCK", v),
+                None => std::env::remove_var("SB_DAEMON_SOCK"),
+            }
+        }
+    }
+
+    #[test]
+    fn daemon_roundtrip_and_stop() {
+        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../runtime/examples/demo-song.js");
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let sock = std::env::temp_dir().join(format!("hemiola-test-{}-{uniq}.sock", std::process::id()));
+        let _ = fs::remove_file(&sock);
+        let sock2 = sock.clone();
+        let demo2 = demo.clone();
+        let handle = std::thread::spawn(move || serve_daemon(&sock2, &demo2));
+
+        let mut up = false;
+        for _ in 0..60 {
+            if is_running(&sock) {
+                up = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(up, "daemon did not start on test socket");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        assert!(sock.with_extension("sock.pid").exists() || PathBuf::from(format!("{}.pid", sock.display())).exists());
+
+        let pong = rpc(&sock, "ping", json!({})).unwrap();
+        assert_eq!(pong["pong"], true);
+        assert!(pong["sessions"].as_array().unwrap().iter().any(|v| v == "default"));
+        assert!(pong["uptimeMs"].is_number());
+
+        let status = rpc(&sock, "session.status", json!({"name": "t"})).unwrap();
+        assert_eq!(status["name"], "t");
+        assert_eq!(status["rev"], 1);
+
+        let err = rpc(&sock, "session.script", json!({"name": "t", "source": "const x = "}))
+            .unwrap_err();
+        let err_json: Value = serde_json::from_str(&err).unwrap();
+        assert_eq!(err_json["rolledBack"], true);
+        assert_eq!(err_json["stateUnchanged"], true);
+
+        let bad = rpc(&sock, "session.script", json!({"name": "t", "source": ""})).unwrap_err();
+        assert!(bad.contains("source is required"));
+
+        let unknown = rpc(&sock, "nope.method", json!({})).unwrap_err();
+        let u: Value = serde_json::from_str(&unknown).unwrap();
+        assert_eq!(u["kind"], "Error");
+
+        let stop = rpc(&sock, "daemon.stop", json!({})).unwrap();
+        assert_eq!(stop["stopping"], true);
+        handle.join().unwrap().unwrap();
+        assert!(!sock.exists(), "socket should be unlinked on stop");
+        assert!(!PathBuf::from(format!("{}.pid", sock.display())).exists());
+    }
+}

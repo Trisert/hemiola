@@ -1,0 +1,360 @@
+//! In-tool guide (same topics/content as lib/guide.mjs).
+
+const TOPIC_ORDER: [&str; 9] = [
+    "start",
+    "scripting",
+    "mini",
+    "patterns",
+    "cli",
+    "daemon",
+    "mcp",
+    "troubleshooting",
+    "examples",
+];
+
+const GUIDE_START: &str = r##"# Hemiola — start
+
+Hemiola turns a PsychoScript song script (Strudel patterns + mini-notation) into timed events and renders them through Blood pkg/audio wasm at 48 kHz.
+
+## 60-second workflow
+1. hem-rs doctor
+2. hem-rs scaffold songs/my-track.js        # copies the demo song
+3. edit songs/my-track.js
+4. hem-rs events songs/my-track.js          # check title/tempo/tracks/event counts
+5. hem-rs render songs/my-track.js -o out/my-track.wav
+6. hem-rs analyze out/my-track.wav          # peakDb/rmsDb/duration/silentPct
+7. hem-rs serve 8140                        # browser workspace at http://127.0.0.1:8140/
+
+Before the first render, install runtime dependencies: npm --prefix runtime install
+
+## Song contract (required top-level consts)
+const title = 'My Track'
+const tempo = 120
+const durationSec = 8
+const tracks = [
+  { name: 'kick', timbre: 2, gain: 0.95, pat: s("bd ~ bd ~ bd ~ bd ~") },
+  { name: 'bass', timbre: 1, gain: 0.55, pat: note("c2 c2 g2 c2") },
+]
+
+timbre: 0 = FM/sine lead, 1 = pluck/bass, 2 = kick, 3 = hat.
+One Strudel cycle = 4 beats (cycles = durationSec * tempo / 240).
+Valid values: note names (c4, eb2, f#3), MIDI numbers, rest tokens (~ or -).
+
+## Learn more
+hem-rs guide scripting | mini | patterns | cli | daemon | mcp | troubleshooting | examples
+hem-rs describe render   (or events, session, song_script, ...)
+More docs: skills/hemiola/SKILL.md, skills/hemiola/references/scripting.md
+
+Note: hem-rs is the Rust host with CLI parity; the Node CLI (hem/sb) keeps the same commands."##;
+
+const GUIDE_SCRIPTING: &str = r##"# Scripting contract
+
+The runtime appends guest-side conversion code to your source. It reads top-level consts:
+
+- title: string
+- tempo: number > 0 (BPM)
+- durationSec: number > 0 (seconds; the exported WAV is exactly this long)
+- tracks: array of { name: string, timbre: 0..3, gain?: number, pat: Strudel Pattern }
+
+Each track pattern is queried with pat.queryArc(0, durationSec * tempo / 240).
+Events outside durationSec are clipped. gain multiplies per-event .gain() values.
+Drums use timbre 2/3 (freq ignored); pitched timbres 0/1 convert note names or MIDI to Hz.
+
+Available globals in the guest: every export of @strudel/pattern, @strudel/mini and
+@strudel/core/controls (s, sound, note, n, gain, sequence, slowcat, fastcat, stack,
+sine, fast, slow, every, rev, euclid, ...). Mini-notation is enabled for all strings.
+
+PsychoScript is a strict JS subset:
+- no eval / new Function / import / export / timers / DOM
+- no new on plain functions (classes only)
+- top-level await is available; the script runs to completion
+- scripts are recompiled whole on every Run (no REPL cells)"##;
+
+const GUIDE_MINI: &str = r##"# Mini-notation
+
+Strings passed to s(), note(), sound() etc. are parsed as Strudel mini-notation.
+
+  s("bd ~ bd ~ bd ~ bd ~")      rests with ~ (or -)
+  s("hh hh ~ hh hh ~ hh hh")    steps split the cycle evenly
+  note("c4 [e4 g4] c5 [g4 e4]") sub-sequences inside [ ]
+  s("bd*4")                     repeat in the cycle
+  s("bd(3,8)")                  euclidean rhythm (pulses, steps)
+  note("c3 e3 g3").fast(2)      speed up
+  stack(s("bd*4"), note("c3 e3")) layer patterns
+
+Notes: c4 = middle C (MIDI 60), eb2 = E-flat 2, f#3 = F-sharp 3.
+Rest tokens produce no event. One cycle = 4 beats."##;
+
+const GUIDE_PATTERNS: &str = r##"# Patterns & combinators
+
+Core functions/controls from Strudel:
+- pattern constructors: pure, silence, sequence, slowcat, fastcat, stack, cat, timecat, run
+- transforms: fast, slow, rev, every, when, sometimesBy, early, late, ply, palindrome, jux, superimpose, layer, chunk, fastGap
+- rhythm: euclid, euclidRot, struct, mask, segment, compress, zoom, range
+- signals: sine, cosine, saw, isaw, tri, square, rand, perlin
+- controls: s/sound, note/n, gain, velocity, pan, cut, orbit, room, delay, lpf, hpf, release, attack, sustain, decay, shape, distort, crush, coarse, ...
+
+Examples:
+  const kick = s("bd ~ bd ~")
+  const bass = note("c2 c2 g2 c2").slow(2)
+  const lead = note("c4 [e4 g4] c5 [g4 e4]").every(2, (x) => x.rev())
+  const poly = stack(note("c3 g3"), note("e4 b4").slow(2))
+  const cond = s("bd sd").sometimesBy(0.5, (p) => p.fast(2))
+
+Not every Strudel control affects the PoC synth: only timbre (0..3), freq/note, gain are
+heard; other controls are accepted and ignored until more voices/effects are added."##;
+
+const GUIDE_CLI: &str = r##"# CLI reference
+
+hem-rs render <song.js> [-o out.wav] [--json song.json] [--sr 48000] [--quiet]
+  Compiles the song, renders through engine.wasm, writes 16-bit mono WAV at 48 kHz.
+  Prints a JSON report: title, tempo, durationSec, events, tracks, sampleRate, frames,
+  compileMs, renderMs, peak, rms, peakDb, rmsDb, silentPct, wav, wavBytes.
+
+hem-rs events <song.js> [--format summary|json]
+  summary: title/tempo/durationSec/events/tracks counts/first 5 events.
+  json: full Song JSON.
+
+hem-rs scaffold <out.js>           Copy the demo song to <out.js>.
+hem-rs analyze <file.wav>          PCM16 WAV stats: channels, sampleRate, frames, durationSec, peak, rms, peakDb, rmsDb, silentPct.
+hem-rs doctor                      Check wasm engine, runtime, files, daemon status.
+hem-rs serve [port]                Static browser workspace (default 8140).
+hem-rs guide [topic]               This guide (topics: start, scripting, mini, patterns, cli, daemon, mcp, troubleshooting, examples).
+hem-rs describe <name>             Details for a command/topic (render, events, session, song_script, ...).
+hem-rs daemon start|stop|status
+hem-rs session status|source|reset|events|render|script|snapshot|list [--name default]
+hem-rs mcp                         Start the stdio MCP server (auto-starts the daemon).
+
+Aliases: hem and sb point to the same Node CLI; hem-rs is the Rust host with CLI parity."##;
+
+const GUIDE_DAEMON: &str = r##"# Daemon, sessions, snapshots
+
+The warm daemon holds sessions, compiled songs and cached PCM over a Unix socket.
+Socket path: $SB_DAEMON_SOCK or $TMPDIR/hemiola-<uid>.sock (0600). Auto-starts on first use.
+
+Session fields: name (default), title, tempo, durationSec, events, tracks, rev,
+sourceHash, sourceBytes, compileMs, updatedAt, snapshots.
+
+Commands:
+  hem-rs daemon start|stop|status
+  hem-rs session status [--name N]
+  hem-rs session source [--name N]
+  hem-rs session reset [--name N]
+  hem-rs session script <file|-> [--name N]     compile before commit; failure => rolledBack:true, session unchanged
+  hem-rs session events [--format summary|json] [--name N]
+  hem-rs session render <out.wav> [--name N]   uses PCM cache per revision (cached:true)
+  hem-rs session snapshot save [--label L] [--name N] -> id s1, s2, ...
+  hem-rs session snapshot list [--name N]
+  hem-rs session snapshot restore <id|label> [--name N]
+  hem-rs session list
+
+RPC methods mirror the CLI: session.status, session.script, session.events,
+session.render, session.snapshot.save/list/restore, session.source, session.reset, daemon.stop."##;
+
+const GUIDE_MCP: &str = r##"# MCP server
+
+Command: hem-rs mcp (stdio, newline-delimited JSON-RPC 2.0). The daemon auto-starts.
+
+Tools:
+- session_list {} -> warm sessions
+- song_status {name?} -> current song/session status + snapshots
+- song_source {name?} -> current PsychoScript source
+- song_reset {name?} -> reset session to demo song
+- song_script {source, name?} -> compile & apply script; failed compile returns isError with kind/message/location/rolledBack
+- song_events {name?, format?: "summary"|"json"} -> compiled events
+- song_render {out, name?} -> render current session to WAV (48 kHz) + stats
+- song_snapshot_save {label?, name?} -> save source+song snapshot, returns id
+- song_snapshot_list {name?}
+- song_snapshot_restore {id|label, name?}
+- hemiola_guide {topic?} -> this guide
+
+OpenCode config (~/.config/opencode/opencode.json, under mcp.servers):
+  "hemiola": { "type": "local", "command": ["hem-rs", "mcp"], "cwd": "~", "pool": true }
+
+Typical agent loop via MCP:
+  song_script {source} -> song_status -> song_render {out:"/abs/out/song.wav"} ->
+  check stats -> song_snapshot_save {label:"take1"} -> tweak -> song_script -> render -> restore if worse."##;
+
+const GUIDE_TROUBLESHOOTING: &str = r##"# Troubleshooting
+
+- Script error: check error.kind/message/location; in daemon mode the session is unchanged (rolledBack:true). Run hem-rs events file.js to see errors locally, or hem-rs doctor.
+- Silent or weak WAV: verify timbre (0..3), gain > 0, valid note names, events inside durationSec; check hem-rs analyze silentPct/peakDb.
+- "engine: js fallback" in browser: engine.wasm missing/failed; rebuild in engine/ (blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm).
+- Runtime offline in browser: /runtime/song-runtime.js missing; rebuild with bun build src/browser-entry.js --bundle --target browser --format iife --outfile song-runtime.js.
+- Sample rate errors: engine requires 48000 Hz.
+- CLI not found: node <repo>/bin/hem.mjs ..., or npm link from repo root, or symlink bin/hem.mjs to ~/.local/bin/hem; or use the Rust host binary hem-rs.
+- Daemon stale/socket: hem-rs daemon status; hem-rs daemon stop; retry.
+- Browser audio does not start: click Play (audio context requires user gesture)."##;
+
+const GUIDE_EXAMPLES: &str = r##"# Example song (runtime/examples/demo-song.js)
+
+const title = 'Blood on the Grid'
+const tempo = 120
+const durationSec = 8
+
+const kick = s("bd ~ bd ~ bd ~ bd ~")
+const hat = s("hh hh ~ hh hh ~ hh hh")
+const bass = note("c2 c2 g2 c2 eb2 c2 f2 d2")
+const lead = note("c4 [e4 g4] c5 [g4 e4] c4 [e4 g4] [c5 e5] [d5 c5]").every(2, (x) => x.rev())
+
+const tracks = [
+  { name: 'kick', timbre: 2, gain: 0.95, pat: kick },
+  { name: 'hat', timbre: 3, gain: 0.35, pat: hat },
+  { name: 'bass', timbre: 1, gain: 0.55, pat: bass },
+  { name: 'lead', timbre: 0, gain: 0.38, pat: lead },
+]
+
+More examples in examples/ (minimal.js, ambient.js, breakbeat.js).
+Test any example: hem-rs events examples/ambient.js && hem-rs render examples/ambient.js -o out/ambient.wav && hem-rs analyze out/ambient.wav"##;
+
+fn topic_text(key: &str) -> Option<&'static str> {
+    match key {
+        "start" => Some(GUIDE_START),
+        "scripting" => Some(GUIDE_SCRIPTING),
+        "mini" => Some(GUIDE_MINI),
+        "patterns" => Some(GUIDE_PATTERNS),
+        "cli" => Some(GUIDE_CLI),
+        "daemon" => Some(GUIDE_DAEMON),
+        "mcp" => Some(GUIDE_MCP),
+        "troubleshooting" => Some(GUIDE_TROUBLESHOOTING),
+        "examples" => Some(GUIDE_EXAMPLES),
+        _ => None,
+    }
+}
+
+fn alias_target(key: &str) -> Option<&'static str> {
+    match key {
+        "song" | "script" => Some("scripting"),
+        "notes" | "notation" => Some("mini"),
+        "pattern" => Some("patterns"),
+        "session" | "snapshots" | "snapshot" => Some("daemon"),
+        "tool" | "tools" => Some("mcp"),
+        "help" => Some("start"),
+        "render" | "events" | "analyze" | "scaffold" | "doctor" | "serve" => Some("cli"),
+        "song_script" | "song_render" | "song_status" | "song_events"
+        | "song_snapshot_save" | "song_snapshot_restore" | "song_snapshot_list"
+        | "session_list" => Some("mcp"),
+        _ => None,
+    }
+}
+
+fn guide_overview() -> String {
+    let lines = TOPIC_ORDER
+        .iter()
+        .map(|t| format!("  hem-rs guide {t}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "Hemiola in-tool guide. Topics:\n{lines}\n\nUse: hem-rs guide <topic>   or   hem-rs describe <command|topic>\nMCP: hemiola_guide {{topic?}}"
+    )
+}
+
+pub fn guide_for(topic: Option<&str>) -> String {
+    let Some(raw) = topic else {
+        return guide_overview();
+    };
+    if raw.is_empty() {
+        return guide_overview();
+    }
+    let key = raw.trim().to_lowercase();
+    if let Some(text) = topic_text(&key) {
+        return text.to_string();
+    }
+    if let Some(target) = alias_target(&key) {
+        if let Some(text) = topic_text(target) {
+            return text.to_string();
+        }
+    }
+    format!("Unknown topic: {raw}\n\n{}", guide_overview())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overview_lists_all_topics_and_usage() {
+        let overview = guide_for(None);
+        for t in TOPIC_ORDER {
+            assert!(
+                overview.contains(&format!("hem-rs guide {t}")),
+                "overview missing topic {t}"
+            );
+        }
+        assert!(overview.contains("hem-rs guide <topic>"));
+        assert!(overview.contains("hem-rs describe <command|topic>"));
+        assert!(overview.contains("MCP: hemiola_guide {topic?}"));
+        assert_eq!(guide_for(Some("")), overview);
+    }
+
+    #[test]
+    fn each_topic_has_heading() {
+        let cases = [
+            ("start", "# Hemiola — start"),
+            ("scripting", "# Scripting contract"),
+            ("mini", "# Mini-notation"),
+            ("patterns", "# Patterns & combinators"),
+            ("cli", "# CLI reference"),
+            ("daemon", "# Daemon, sessions, snapshots"),
+            ("mcp", "# MCP server"),
+            ("troubleshooting", "# Troubleshooting"),
+            ("examples", "# Example song"),
+        ];
+        for (topic, heading) in cases {
+            let text = guide_for(Some(topic));
+            assert!(text.starts_with(heading), "bad heading for {topic}: {text}");
+            assert_ne!(text, guide_for(None));
+        }
+        assert!(guide_for(Some("start")).contains("npm --prefix runtime install"));
+        let ex = guide_for(Some("examples"));
+        assert!(ex.contains("minimal.js"));
+        assert!(ex.contains("ambient.js"));
+        assert!(ex.contains("breakbeat.js"));
+    }
+
+    #[test]
+    fn aliases_resolve_like_node() {
+        let cases = [
+            ("song", "scripting"),
+            ("script", "scripting"),
+            ("notes", "mini"),
+            ("notation", "mini"),
+            ("pattern", "patterns"),
+            ("session", "daemon"),
+            ("snapshots", "daemon"),
+            ("snapshot", "daemon"),
+            ("tool", "mcp"),
+            ("tools", "mcp"),
+            ("help", "start"),
+            ("render", "cli"),
+            ("events", "cli"),
+            ("analyze", "cli"),
+            ("scaffold", "cli"),
+            ("doctor", "cli"),
+            ("serve", "cli"),
+            ("song_script", "mcp"),
+            ("song_render", "mcp"),
+            ("song_status", "mcp"),
+            ("song_events", "mcp"),
+            ("song_snapshot_save", "mcp"),
+            ("song_snapshot_restore", "mcp"),
+            ("song_snapshot_list", "mcp"),
+            ("session_list", "mcp"),
+        ];
+        for (alias, target) in cases {
+            assert_eq!(guide_for(Some(alias)), guide_for(Some(target)), "alias {alias}");
+        }
+        // trim + lowercase normalization
+        assert_eq!(guide_for(Some("  Scripting  ")), guide_for(Some("scripting")));
+        assert_eq!(guide_for(Some("SONG")), guide_for(Some("scripting")));
+    }
+
+    #[test]
+    fn unknown_topic_keeps_original_and_appends_overview() {
+        let out = guide_for(Some("bogus"));
+        assert_eq!(out, format!("Unknown topic: bogus\n\n{}", guide_for(None)));
+        // whitespace-only is non-empty in JS, so it is unknown with original text.
+        let blank = guide_for(Some("   "));
+        assert!(blank.starts_with("Unknown topic:    \n\n"));
+    }
+}

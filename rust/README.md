@@ -1,16 +1,21 @@
 # Hemiola Rust host (native port)
 
-Native Rust port of the Hemiola host, following Baku's architecture: **Rust binary + embedded `psychoscript` crate + Blood native engine**.
+Native Rust port of the Hemiola host, following Baku's architecture: **Rust binary + embedded `psychoscript` crate + Blood native engine**. No Node/Bun is required at runtime.
 
-## What is ported (slice 1)
+## Commands (parity with the Node `hem` CLI)
 
-`hem-rs` currently implements:
+`hem-rs` implements the full host surface:
 
 - `hem-rs doctor` — compiles and renders the demo song in-process
-- `hem-rs events <song.js> [--format summary|json]` — runs the PsychoScript + Strudel song script in the Rust PsychoScript VM (`psychoscript = "=0.10.3"`, `compiler` feature, same crate family as Baku) and returns the Song JSON
-- `hem-rs render <song.js> [-o out.wav] [--json song.json] [--quiet]` — renders through the **native Blood engine cdylib** (`blood build engine.main --emit cdylib`, pkg/audio voices at 48 kHz) and writes 16-bit mono WAV + stats
-
-No Node/Bun is needed at runtime: the Strudel guest bundle is embedded (`guest/strudel-guest.js`), the converter is embedded (`src/converter.js`), and `build.rs` builds and links `libhem_engine.so` from `../engine` with Blood.
+- `hem-rs events <song.js> [--format summary|json]`
+- `hem-rs render <song.js> [-o out.wav] [--json song.json] [--quiet]`
+- `hem-rs analyze <file.wav>`
+- `hem-rs scaffold <out.js>`
+- `hem-rs guide [topic]` / `hem-rs describe <command|topic>`
+- `hem-rs serve [port]` — static HTTP workspace (same routes as `scripts/serve.mjs`)
+- `hem-rs daemon start|stop|status` (hidden `daemon serve --sock PATH` used for auto-spawn)
+- `hem-rs session list|status|source|reset|events|script|render|snapshot save|list|restore [--name N]` — warm Unix-socket daemon with snapshots, rollback-on-failure and PCM cache
+- `hem-rs mcp` — stdio MCP server (`hemiola_guide`, `session_list`, `song_status`, `song_source`, `song_reset`, `song_script`, `song_events`, `song_render`, `song_snapshot_save/list/restore`)
 
 ## Build
 
@@ -22,26 +27,33 @@ cargo build --release
 ./target/release/hem-rs doctor
 ./target/release/hem-rs events ../runtime/examples/demo-song.js --format summary
 ./target/release/hem-rs render ../runtime/examples/demo-song.js -o ../out/demo-rs.wav
+./target/release/hem-rs serve 8140
 ```
 
-Regenerate the Rust guest bundle after changing the Strudel runtime (`runtime/src/guest-entry.js` / vendored Strudel):
+Regenerate generated Rust pieces after changing guides/runtime:
 
 ```sh
+# guide.rs from lib/guide.mjs
+node rust/scripts/gen-guide.mjs
+
+# guest/strudel-guest.js from runtime/build/strudel-guest.js
 cd runtime && node scripts/build-guest.mjs && cd ..
 node rust/scripts/build-guest.mjs
 ```
 
-`src/converter.js` is the guest-side hap→event converter (kept in sync with the `CONVERTER` string in `runtime/src/run.js`; note it is raw JS, not inside a template literal).
+`src/converter.js` is the guest-side hap→event converter (kept in sync with `CONVERTER` in `runtime/src/run.js`; raw JS, not a template literal).
 
-## Why this shape
+## Architecture
 
-- **PsychoScript**: the Rust crate is the same engine Baku embeds; it has no `globalObject` option, so `rust/guest/strudel-guest.js` prepends a guest `globalThis = {}` plus in-guest `performance`/`console` stubs and destructures all 883 Strudel exports into top-level bindings instead of relying on host globals.
-- **Engine**: Blood exports `render_events` with the C ABI `(events ptr, len, out ptr, len, sampleRate)`; Rust calls it directly via `extern "C"` (no wasmtime/wasm layer on native).
-- **Parity verified**: demo Song JSON is byte-for-byte equal to the Node runtime output (124 events, 4 tracks); native vs wasm PCM differs by at most 1 LSB on 98 of 384000 samples (floating-point libm vs wasm math), same peak 0.9307 / RMS 0.223.
+- **PsychoScript**: `psychoscript = "=0.10.3"` crate (`compiler` feature), same engine family Baku embeds. The Rust engine has no `globalObject` option, so `rust/guest/strudel-guest.js` prepends a guest `globalThis = {}` plus in-guest `performance`/`console` stubs and destructures all 883 Strudel exports into top-level bindings.
+- **Engine**: `build.rs` compiles `../engine` to a native cdylib (`libhem_engine.so`, pkg/audio voices at 48 kHz) and Rust calls `render_events` directly via `extern "C"` — no wasm runtime.
+- **Daemon**: `src/daemon.rs` Unix-socket NDJSON RPC (`$SB_DAEMON_SOCK` or `$TMPDIR/hemiola-<uid>.sock`, 0600) + auto-spawn; `src/sessions.rs` holds sessions/snapshots/PCM cache; `src/mcp.rs` speaks MCP stdio over that RPC; `src/serve.rs` is a small std-only HTTP server for the browser workspace.
+- **Parity**: demo Song JSON is byte-for-byte equal to the Node runtime (124 events, 4 tracks); native vs wasm PCM differs by at most 1 LSB on 98 of 384000 samples.
 
-## Next slices
+## Tests
 
-- Move `guide`/`describe`, `scaffold`, `analyze`, `serve` (or static file serving) to Rust.
-- Daemon (Unix socket NDJSON RPC), sessions, snapshots/rollback, PCM cache in Rust.
-- MCP stdio server in Rust (`hemiola_guide`, `song_*` tools).
-- Optional: replace the engine cdylib with a static link / direct Rust embedding once Blood exposes a staticlib path that links cleanly.
+```sh
+cd rust && cargo test --lib          # 29 unit tests (guide/analyze/sessions/daemon/mcp/serve)
+cd .. && node tests/rust-host.mjs    # full parity E2E: compile/render/doctor, guide/analyze/scaffold,
+                                     # daemon sessions/snapshots/rollback/cache, MCP, static HTTP serve
+```
