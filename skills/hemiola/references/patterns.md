@@ -39,7 +39,9 @@ Try: `hem events examples/ambient.js`, `hem render examples/breakbeat.js -o out/
 
 ## Groove & humanization
 
-Track options (deterministic, no ABI change): `swing: 0.33` delays odd eighth positions (triplet swing); `humanize: 0.006` jitters event starts ±6 ms; `humanizeGain: 0.2` varies gain ±20%. Use `.gain("0.9 0.5 0.7 ...")` for accents. Example: `examples/groove.js`.
+Track options (deterministic): `swing: 0.33` delays odd eighth positions (triplet swing); `humanize: 0.006` jitters event starts ±6 ms; `humanizeGain: 0.2` varies gain ±20%. Use `.gain("0.9 0.5 0.7 ...")` for accents.
+
+Engine/FX options per track: FM envelope `attack`, `decay`, `sustain`, `release` (timbre 0; defaults 0, 0.62, 0.42, 0.35) for slow pads/stabs; `cutoff` (Hz, 2-pole low-pass, 0=off) to darken pads/plucks; `delay` (seconds), `delayFeedback` (0..0.9), `delayMix` (0..1) for 4-tap mono echoes. Example: `pad` with `attack:0.35, release:0.9, cutoff:2100, delay:0.42, delayFeedback:0.3, delayMix:0.2` in `examples/groove.js`.
 
 ## Arrangement & quality checks
 

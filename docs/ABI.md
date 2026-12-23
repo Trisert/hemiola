@@ -34,14 +34,24 @@ Exports required (implemented in `engine/ABI.md`):
 - `render_events(eventsPtr, eventsBytes, outPtr, outSamples, sampleRate) -> u32` (wasm params: ptr, len, ptr, len, sr; 0 = ok; **sampleRate must be 48000** because pkg/audio voices use fixed 48 kHz)
 - allocator: standard Blood exports `blood_alloc(size, align) -> ptr` / `blood_free(ptr, size)`.
 
-Event binary record: 32 bytes little-endian
+Event binary record: 64 bytes little-endian
 - 0: `start_frame` u32
 - 4: `length_frames` u32 (>=1)
 - 8: `freq_hz` f32
 - 12: `gain` f32
 - 16: `timbre` u32 (0=sine,1=pluck,2=kick,3=hat)
-- 20: `pan` f32 (ignored, mono output; default 0)
-- 24: reserved u32 x2 = 0
+- 20: `seed` u32 (reserved = 0)
+- 24: `attack` f32 (FM timbre 0; default 0.0 s)
+- 28: `decay` f32 (FM; default 0.62)
+- 32: `sustain` f32 (FM; default 0.42)
+- 36: `release` f32 (FM; default 0.35 s)
+- 40: `cutoff` f32 (per-event 2-pole low-pass Hz; 0 = bypass)
+- 44: `delay_time` f32 (per-event echo seconds, 0 = bypass, max 2)
+- 48: `delay_feedback` f32 (0..0.9; default 0.35)
+- 52: `delay_mix` f32 (0..1 first echo level; default 0.3)
+- 56..63: reserved f32 x2 = 0
+
+`render_events` returns 2 if `eventsBytes` is not a multiple of 64, 3 if sample rate != 48000.
 
 Output: mono f32 PCM, `outSamples` frames, peak below 1.0 (soft clip/limiter).
 Deterministic (seeded LCG for noise), no imports required beyond memory, no filesystem.

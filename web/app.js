@@ -133,10 +133,13 @@ const tracks = [
   }
 
   function packEvents(events, sr) {
-    const buf = new ArrayBuffer(events.length * 32);
+    const REC = 64;
+    const buf = new ArrayBuffer(events.length * REC);
     const dv = new DataView(buf);
+    const num = (v, d) => (Number.isFinite(v) ? v : d);
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
     events.forEach((ev, i) => {
-      const o = i * 32;
+      const o = i * REC;
       const start = Math.max(0, Math.round(ev.start * sr));
       const len = Math.max(1, Math.round(ev.dur * sr));
       dv.setUint32(o + 0, start, true);
@@ -145,6 +148,16 @@ const tracks = [
       dv.setFloat32(o + 12, Number.isFinite(ev.gain) ? ev.gain : 0, true);
       dv.setUint32(o + 16, (ev.timbre | 0) & 3, true);
       dv.setFloat32(o + 20, 0, true);
+      dv.setFloat32(o + 24, clamp(num(ev.attack, 0), 0, 5), true);
+      dv.setFloat32(o + 28, clamp(num(ev.decay, 0.62), 0.01, 5), true);
+      dv.setFloat32(o + 32, clamp(num(ev.sustain, 0.42), 0, 1), true);
+      dv.setFloat32(o + 36, clamp(num(ev.release, 0.35), 0.01, 5), true);
+      dv.setFloat32(o + 40, clamp(num(ev.cutoff, 0), 0, 20000), true);
+      dv.setFloat32(o + 44, clamp(num(ev.delay, 0), 0, 2), true);
+      dv.setFloat32(o + 48, clamp(num(ev.delayFeedback, 0.35), 0, 0.9), true);
+      dv.setFloat32(o + 52, clamp(num(ev.delayMix, 0.3), 0, 1), true);
+      dv.setFloat32(o + 56, 0, true);
+      dv.setFloat32(o + 60, 0, true);
     });
     return new Uint8Array(buf);
   }
@@ -424,14 +437,20 @@ const tracks = [
     if (!(durationSec > 0)) throw new Error('song.durationSec must be > 0');
     const events = song.events
       .filter((e) => e && Number.isFinite(e.start) && Number.isFinite(e.dur) && e.dur > 0 && Number.isFinite(e.freq) && e.freq >= 0 && Number.isFinite(e.gain) && e.gain > 0)
-      .map((e) => ({
-        start: Math.max(0, Math.min(durationSec, e.start)),
-        dur: Math.min(e.dur, durationSec),
-        freq: e.freq,
-        gain: e.gain,
-        timbre: ((e.timbre | 0) % 4 + 4) % 4,
-        track: String(e.track || ('track-' + e.timbre)),
-      }))
+      .map((e) => {
+        const ev = {
+          start: Math.max(0, Math.min(durationSec, e.start)),
+          dur: Math.min(e.dur, durationSec),
+          freq: e.freq,
+          gain: e.gain,
+          timbre: ((e.timbre | 0) % 4 + 4) % 4,
+          track: String(e.track || ('track-' + e.timbre)),
+        };
+        for (const k of ['attack', 'decay', 'sustain', 'release', 'cutoff', 'delay', 'delayFeedback', 'delayMix']) {
+          if (Number.isFinite(e[k])) ev[k] = e[k];
+        }
+        return ev;
+      })
       .filter((e) => e.start < durationSec)
       .sort((a, b) => a.start - b.start);
     return { title: String(song.title || 'Untitled'), tempo, durationSec, events };

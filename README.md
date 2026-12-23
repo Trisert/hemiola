@@ -171,7 +171,8 @@ const tracks = [
 - One Strudel cycle = 4 beats (120 BPM = 2 s/cycle).
 - Mini-notation and Strudel core combinators/controls are supported.
 - Optional per-track groove (deterministic, part of the Song JSON): `swing` (0..0.5 fraction of an eighth step; 0.33 ≈ triplet swing), `humanize` (0..0.25 s timing jitter), `humanizeGain` (0..1 gain variation). Use `.gain("0.9 0.5 ...")` for per-event accents.
-- No samples/effects/MIDI yet; scripts are recompiled whole on every Run.
+- Optional per-track engine/FX: FM envelope `attack`, `decay`, `sustain`, `release`; `cutoff` (Hz 2-pole low-pass); mono echo `delay` (s), `delayFeedback` (0..0.9), `delayMix` (0..1). Engine ABI uses 64-byte records; browser/CLI/native share the same event JSON.
+- No samples/MIDI yet (synth voices + per-event envelope/filter/echo); scripts are recompiled whole on every Run.
 - More examples: `examples/minimal.js`, `examples/ambient.js`, `examples/breakbeat.js`, `examples/groove.js` (swing/humanize/accents + A/B sections).
 
 ## Teaching agents

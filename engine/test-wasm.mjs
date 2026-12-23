@@ -21,8 +21,8 @@ const sr = 48000;
 const durationSec = 2;
 const frames = Math.round(sr * durationSec);
 
-function packEvent({ start, dur, freq, gain, timbre }) {
-  const b = new ArrayBuffer(32);
+function packEvent({ start, dur, freq, gain, timbre, attack = 0, decay = 0.62, sustain = 0.42, release = 0.35, cutoff = 0, delay = 0, delayFeedback = 0.35, delayMix = 0.3 }) {
+  const b = new ArrayBuffer(64);
   const dv = new DataView(b);
   dv.setUint32(0, Math.round(start * sr), true);
   dv.setUint32(4, Math.max(1, Math.round(dur * sr)), true);
@@ -30,6 +30,14 @@ function packEvent({ start, dur, freq, gain, timbre }) {
   dv.setFloat32(12, gain, true);
   dv.setUint32(16, timbre, true);
   dv.setFloat32(20, 0, true);
+  dv.setFloat32(24, attack, true);
+  dv.setFloat32(28, decay, true);
+  dv.setFloat32(32, sustain, true);
+  dv.setFloat32(36, release, true);
+  dv.setFloat32(40, cutoff, true);
+  dv.setFloat32(44, delay, true);
+  dv.setFloat32(48, delayFeedback, true);
+  dv.setFloat32(52, delayMix, true);
   return new Uint8Array(b);
 }
 
@@ -44,8 +52,8 @@ for (let i = 0; i < 8; i++) {
 }
 [220, 261.63, 329.63, 392].forEach((f, i) => evs.push({ start: 0.5 + i * 0.25, dur: 0.22, freq: f, gain: 0.3, timbre: 0 }));
 
-const packed = new Uint8Array(evs.length * 32);
-evs.forEach((ev, i) => packed.set(packEvent(ev), i * 32));
+const packed = new Uint8Array(evs.length * 64);
+evs.forEach((ev, i) => packed.set(packEvent(ev), i * 64));
 
 function render() {
   const evPtr = e.blood_alloc(packed.length, 16);
@@ -74,8 +82,8 @@ for (let i = 0; i < frames; i++) {
   if (a > 1e-5) nonzero++;
   maxDiff = Math.max(maxDiff, Math.abs(v - pcm2[i]));
 }
-console.log(JSON.stringify({ events: evs.length, frames, peak, nonzero, finite, deterministic: maxDiff === 0 }));
-if (!finite || peak > 1.0 || nonzero < frames * 0.05 || maxDiff !== 0) {
+console.log(JSON.stringify({ events: evs.length, frames, peak, nonzero, finite, deterministic: maxDiff === 0, lastSample: pcm[frames - 1] }));
+if (!finite || peak > 1.0 || nonzero < frames * 0.05 || maxDiff !== 0 || pcm[frames - 1] !== 0) {
   console.error('engine self-test FAILED');
   process.exit(1);
 }

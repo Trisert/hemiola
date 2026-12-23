@@ -16,17 +16,31 @@ export function loadEngine(wasmPath = path.join(here, 'engine.wasm')) {
   return inst.exports;
 }
 
+export const EVENT_RECORD_BYTES = 64;
+
 export function packEvents(events, sr) {
-  const packed = new Uint8Array(events.length * 32);
+  const packed = new Uint8Array(events.length * EVENT_RECORD_BYTES);
   const dv = new DataView(packed.buffer);
+  const num = (v, d) => (Number.isFinite(v) ? v : d);
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   events.forEach((ev, i) => {
-    const o = i * 32;
+    const o = i * EVENT_RECORD_BYTES;
     dv.setUint32(o + 0, Math.max(0, Math.round(ev.start * sr)), true);
     dv.setUint32(o + 4, Math.max(1, Math.round(ev.dur * sr)), true);
     dv.setFloat32(o + 8, Number.isFinite(ev.freq) ? ev.freq : 0, true);
     dv.setFloat32(o + 12, Number.isFinite(ev.gain) ? ev.gain : 0, true);
     dv.setUint32(o + 16, (ev.timbre | 0) & 3, true);
     dv.setFloat32(o + 20, 0, true);
+    dv.setFloat32(o + 24, clamp(num(ev.attack, 0), 0, 5), true);
+    dv.setFloat32(o + 28, clamp(num(ev.decay, 0.62), 0.01, 5), true);
+    dv.setFloat32(o + 32, clamp(num(ev.sustain, 0.42), 0, 1), true);
+    dv.setFloat32(o + 36, clamp(num(ev.release, 0.35), 0.01, 5), true);
+    dv.setFloat32(o + 40, clamp(num(ev.cutoff, 0), 0, 20000), true);
+    dv.setFloat32(o + 44, clamp(num(ev.delay, 0), 0, 2), true);
+    dv.setFloat32(o + 48, clamp(num(ev.delayFeedback, 0.35), 0, 0.9), true);
+    dv.setFloat32(o + 52, clamp(num(ev.delayMix, 0.3), 0, 1), true);
+    dv.setFloat32(o + 56, 0, true);
+    dv.setFloat32(o + 60, 0, true);
   });
   return packed;
 }

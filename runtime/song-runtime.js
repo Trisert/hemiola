@@ -38257,6 +38257,12 @@ const __sb_trackSeed = (text) => {
   for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) % 2147483647;
   return h;
 };
+const __sb_opt = (v, lo, hi) => {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+};
 const __sb_notes = { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 };
 const __sb_num = (x) => {
   if (typeof x === 'number') return x;
@@ -38309,6 +38315,15 @@ for (const __sb_tr of tracks) {
   let __sb_humanizeGain = typeof __sb_tr.humanizeGain === 'number' && Number.isFinite(__sb_tr.humanizeGain) ? __sb_tr.humanizeGain : 0;
   if (__sb_humanizeGain < 0) __sb_humanizeGain = 0;
   if (__sb_humanizeGain > 1) __sb_humanizeGain = 1;
+  const __sb_attack = __sb_opt(__sb_tr.attack, 0, 5);
+  const __sb_decay = __sb_opt(__sb_tr.decay, 0.01, 5);
+  const __sb_sustain = __sb_opt(__sb_tr.sustain, 0, 1);
+  const __sb_release = __sb_opt(__sb_tr.release, 0.01, 5);
+  let __sb_cutoff = __sb_opt(__sb_tr.cutoff, 0, 20000);
+  if (__sb_cutoff !== null && __sb_cutoff > 0 && __sb_cutoff < 20) __sb_cutoff = 20;
+  const __sb_delay = __sb_opt(__sb_tr.delay, 0, 2);
+  const __sb_delayFeedback = __sb_opt(__sb_tr.delayFeedback, 0, 0.9);
+  const __sb_delayMix = __sb_opt(__sb_tr.delayMix, 0, 1);
   const __sb_seed = __sb_trackSeed(__sb_name);
   let __sb_idx = 0;
   const __sb_pitched = __sb_timbre === 0 || __sb_timbre === 1;
@@ -38381,14 +38396,23 @@ for (const __sb_tr of tracks) {
     }
     __sb_idx = __sb_idx + 1;
     if (__sb_start_v >= __sb_duration) continue;
-    __sb_events.push({
+    const __sb_ev = {
       start: __sb_start_v,
       dur: __sb_dur_v,
       freq: __sb_freq_v,
       gain: __sb_gain_v,
       timbre: __sb_timbre_ev,
       track: __sb_name,
-    });
+    };
+    if (__sb_attack !== null) __sb_ev.attack = __sb_attack;
+    if (__sb_decay !== null) __sb_ev.decay = __sb_decay;
+    if (__sb_sustain !== null) __sb_ev.sustain = __sb_sustain;
+    if (__sb_release !== null) __sb_ev.release = __sb_release;
+    if (__sb_cutoff !== null) __sb_ev.cutoff = __sb_cutoff;
+    if (__sb_delay !== null) __sb_ev.delay = __sb_delay;
+    if (__sb_delayFeedback !== null) __sb_ev.delayFeedback = __sb_delayFeedback;
+    if (__sb_delayMix !== null) __sb_ev.delayMix = __sb_delayMix;
+    __sb_events.push(__sb_ev);
   }
 }
 __sb_events.sort((a, b) => a.start - b.start);

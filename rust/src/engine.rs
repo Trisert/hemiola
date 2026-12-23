@@ -30,7 +30,9 @@ pub fn song_f64(song: &Value, key: &str) -> Result<f64, String> {
 pub fn pack_events(song: &Value, sr: u32) -> Result<Vec<u8>, String> {
     let events = song.get("events").and_then(Value::as_array)
         .ok_or_else(|| "song.events must be an array".to_string())?;
-    let mut packed = Vec::with_capacity(events.len() * 32);
+    let num = |ev: &Value, key: &str, def: f64| ev.get(key).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(def);
+    let clamp = |v: f64, lo: f64, hi: f64| v.max(lo).min(hi) as f32;
+    let mut packed = Vec::with_capacity(events.len() * 64);
     for ev in events {
         let start = ev.get("start").and_then(Value::as_f64).unwrap_or(0.0);
         let dur = ev.get("dur").and_then(Value::as_f64).unwrap_or(0.0);
@@ -45,7 +47,16 @@ pub fn pack_events(song: &Value, sr: u32) -> Result<Vec<u8>, String> {
         packed.extend_from_slice(&gain.to_le_bytes());
         packed.extend_from_slice(&timbre.to_le_bytes());
         packed.extend_from_slice(&0f32.to_le_bytes());
-        packed.extend_from_slice(&[0u8; 8]);
+        packed.extend_from_slice(&clamp(num(ev, "attack", 0.0), 0.0, 5.0).to_le_bytes());
+        packed.extend_from_slice(&clamp(num(ev, "decay", 0.62), 0.01, 5.0).to_le_bytes());
+        packed.extend_from_slice(&clamp(num(ev, "sustain", 0.42), 0.0, 1.0).to_le_bytes());
+        packed.extend_from_slice(&clamp(num(ev, "release", 0.35), 0.01, 5.0).to_le_bytes());
+        packed.extend_from_slice(&clamp(num(ev, "cutoff", 0.0), 0.0, 20000.0).to_le_bytes());
+        packed.extend_from_slice(&clamp(num(ev, "delay", 0.0), 0.0, 2.0).to_le_bytes());
+        packed.extend_from_slice(&clamp(num(ev, "delayFeedback", 0.35), 0.0, 0.9).to_le_bytes());
+        packed.extend_from_slice(&clamp(num(ev, "delayMix", 0.3), 0.0, 1.0).to_le_bytes());
+        packed.extend_from_slice(&0f32.to_le_bytes());
+        packed.extend_from_slice(&0f32.to_le_bytes());
     }
     Ok(packed)
 }

@@ -1,4 +1,4 @@
-// Groove sketch: swung hats, deterministic humanization, gain accents and two sections.
+// Groove sketch: swing/humanize, gain accents, FM envelope + low-pass + echo, two sections.
 const title = 'Orbital Shuffle'
 const tempo = 96
 const durationSec = 20
@@ -53,9 +53,9 @@ const leadB = [
 const lead = slowcat(leadA[0], leadA[1], leadA[2], leadA[3], leadB[0], leadB[1], leadB[2], leadB[3])
 
 const tracks = [
-  { name: 'kick', timbre: 2, gain: 0.62, humanize: 0.004, humanizeGain: 0.12, pat: kick },
+  { name: 'kick', timbre: 2, gain: 0.62, humanize: 0.004, humanizeGain: 0.12, cutoff: 3500, pat: kick },
   { name: 'hat', timbre: 3, gain: 0.26, swing: 0.33, humanize: 0.007, humanizeGain: 0.28, pat: hat },
-  { name: 'bass', timbre: 1, gain: 0.55, swing: 0.08, humanize: 0.004, humanizeGain: 0.14, pat: bass },
-  { name: 'pad', timbre: 0, gain: 0.18, pat: pad },
-  { name: 'lead', timbre: 0, gain: 0.30, swing: 0.2, humanize: 0.006, humanizeGain: 0.16, pat: lead },
+  { name: 'bass', timbre: 1, gain: 0.55, swing: 0.08, humanize: 0.004, humanizeGain: 0.14, cutoff: 1400, pat: bass },
+  { name: 'pad', timbre: 0, gain: 0.18, attack: 0.35, decay: 0.7, sustain: 0.5, release: 0.9, cutoff: 2100, delay: 0.42, delayFeedback: 0.3, delayMix: 0.2, pat: pad },
+  { name: 'lead', timbre: 0, gain: 0.30, attack: 0.01, release: 0.45, cutoff: 4200, delay: 0.375, delayFeedback: 0.35, delayMix: 0.26, swing: 0.2, humanize: 0.006, humanizeGain: 0.16, pat: lead },
 ]

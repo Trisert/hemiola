@@ -22,7 +22,7 @@ fn edge_env(local: f32, dur_s: f32) -> f32 {
     if att < rel { att } else { rel }
 }
 
-// Render events (32-byte LE records) into mono f32 PCM using Blood pkg/audio voices.
+// Render events (64-byte LE records) into mono f32 PCM using Blood pkg/audio voices.
 // All pkg/audio voices used here are tuned for 48000 Hz (audio.SR).
 // Export ABI in wasm: render_events(eventsPtr, eventsBytes, outPtr, outSamples, sampleRate) -> u32
 @export("render_events")
@@ -30,7 +30,7 @@ pub fn render_events(events: [u8], mut out: [f32], sample_rate: u32) -> u32 {
     if sample_rate != 48000 {
         return 3
     }
-    if events.len() % 32 != 0 {
+    if events.len() % 64 != 0 {
         return 2
     }
     let out_len: u64 = out.len()
@@ -40,19 +40,47 @@ pub fn render_events(events: [u8], mut out: [f32], sample_rate: u32) -> u32 {
         i += 1
     }
     let sr: f32 = 48000.0
-    let count: u64 = events.len() / 32
+    let count: u64 = events.len() / 64
     let ei: u64 = 0
     while ei < count {
-        let off: u64 = ei * 32
+        let off: u64 = ei * 64
         let start: u64 = read_u32(events, off).to_u64()
         let length: u64 = read_u32(events, off + 4).to_u64()
         let freq: f32 = read_f32(events, off + 8)
         let gain: f32 = read_f32(events, off + 12)
         let timbre: u32 = read_u32(events, off + 16)
+        let attack: f32 = read_f32(events, off + 24)
+        let decay: f32 = read_f32(events, off + 28)
+        let sustain: f32 = read_f32(events, off + 32)
+        let release: f32 = read_f32(events, off + 36)
+        let cutoff: f32 = read_f32(events, off + 40)
+        let delay_s: f32 = read_f32(events, off + 44)
+        let delay_fb: f32 = read_f32(events, off + 48)
+        let delay_mix: f32 = read_f32(events, off + 52)
         let seed: u64 = (ei + 1) * 2654435761
         if start < out_len && length > 0 && gain > 0.0 {
             let vel: f32 = gain.clamp(0.01, 1.25)
             let dur_frames: u64 = if start + length > out_len { out_len - start } else { length }
+            // Per-event 2-pole low-pass (0 = bypass).
+            let lp_alpha: f32 = if cutoff > 0.0 {
+                let fc: f32 = if cutoff > 20000.0 { 20000.0 } else { cutoff }
+                1.0 - (-6.283185307 * fc / sr).exp()
+            } else {
+                0.0
+            }
+            let lp1: f32 = 0.0
+            let lp2: f32 = 0.0
+            // Per-event multi-tap feedback echo (4 taps; 0 = bypass).
+            let del_frames: u64 = if delay_s > 0.005 && delay_mix > 0.0 {
+                let dt: f32 = if delay_s > 2.0 { 2.0 } else { delay_s }
+                let frames_f: f32 = dt * sr
+                let df: u64 = frames_f.to_u64()
+                if df < 1 { 1 } else { df }
+            } else {
+                0
+            }
+            let d_mix: f32 = if delay_mix > 1.0 { 1.0 } else if delay_mix < 0.0 { 0.0 } else { delay_mix }
+            let d_fb: f32 = if delay_fb > 0.9 { 0.9 } else if delay_fb < 0.0 { 0.0 } else { delay_fb }
             if timbre == 1 {
                 // Bass/pluck: Karplus-Strong PluckVoice (48 kHz fixed).
                 let voice: audio.PluckVoice = audio.PluckVoice.new()
@@ -65,7 +93,25 @@ pub fn render_events(events: [u8], mut out: [f32], sample_rate: u32) -> u32 {
                 while f_i < stop {
                     let (l, r) = voice.step()
                     let m: f32 = (l + r) * 0.5
-                    out[f_i] = out[f_i] + m
+                    if lp_alpha > 0.0 {
+                        lp1 = lp1 + lp_alpha * (m - lp1)
+                        lp2 = lp2 + lp_alpha * (lp1 - lp2)
+                    }
+                    let y: f32 = if lp_alpha > 0.0 { lp2 } else { m }
+                    out[f_i] = out[f_i] + y
+                    if del_frames > 0 {
+                        let d1: u64 = f_i + del_frames
+                        if d1 < out_len { out[d1] = out[d1] + y * d_mix }
+                        let g2: f32 = d_mix * d_fb
+                        let d2: u64 = d1 + del_frames
+                        if d2 < out_len && g2 > 0.001 { out[d2] = out[d2] + y * g2 }
+                        let g3: f32 = g2 * d_fb
+                        let d3: u64 = d2 + del_frames
+                        if d3 < out_len && g3 > 0.001 { out[d3] = out[d3] + y * g3 }
+                        let g4: f32 = g3 * d_fb
+                        let d4: u64 = d3 + del_frames
+                        if d4 < out_len && g4 > 0.001 { out[d4] = out[d4] + y * g4 }
+                    }
                     if f_i >= start + dur_frames && m.abs() < 0.00005 {
                         silent += 1
                         if silent > 256 { break }
@@ -75,10 +121,10 @@ pub fn render_events(events: [u8], mut out: [f32], sample_rate: u32) -> u32 {
                     f_i += 1
                 }
             } else if timbre == 0 {
-                // Lead/sine: FM voice with release tail.
+                // Lead/pad: FM voice with per-event ADSR and release tail.
                 let voice: audio.FmVoice = audio.FmVoice.new_with_rate(sr)
                 let f: f32 = if freq > 0.0 { freq } else { 440.0 }
-                voice.trigger(audio.FmAlgo.TwoTwo, f, vel, 0.0, 0.62, 0.42, 0.35)
+                voice.trigger(audio.FmAlgo.TwoTwo, f, vel, attack, decay, sustain, release)
                 let max_frames: u64 = dur_frames + 14000
                 let stop: u64 = if start + max_frames < out_len { start + max_frames } else { out_len }
                 let f_i: u64 = start
@@ -92,7 +138,26 @@ pub fn render_events(events: [u8], mut out: [f32], sample_rate: u32) -> u32 {
                         break
                     }
                     let (l, r) = voice.step()
-                    out[f_i] = out[f_i] + (l + r) * 0.5
+                    let m: f32 = (l + r) * 0.5
+                    if lp_alpha > 0.0 {
+                        lp1 = lp1 + lp_alpha * (m - lp1)
+                        lp2 = lp2 + lp_alpha * (lp1 - lp2)
+                    }
+                    let y: f32 = if lp_alpha > 0.0 { lp2 } else { m }
+                    out[f_i] = out[f_i] + y
+                    if del_frames > 0 {
+                        let d1: u64 = f_i + del_frames
+                        if d1 < out_len { out[d1] = out[d1] + y * d_mix }
+                        let g2: f32 = d_mix * d_fb
+                        let d2: u64 = d1 + del_frames
+                        if d2 < out_len && g2 > 0.001 { out[d2] = out[d2] + y * g2 }
+                        let g3: f32 = g2 * d_fb
+                        let d3: u64 = d2 + del_frames
+                        if d3 < out_len && g3 > 0.001 { out[d3] = out[d3] + y * g3 }
+                        let g4: f32 = g3 * d_fb
+                        let d4: u64 = d3 + del_frames
+                        if d4 < out_len && g4 > 0.001 { out[d4] = out[d4] + y * g4 }
+                    }
                     f_i += 1
                 }
             } else if timbre == 2 {
@@ -107,7 +172,25 @@ pub fn render_events(events: [u8], mut out: [f32], sample_rate: u32) -> u32 {
                 while f_i < stop {
                     let (l, r, _sub, _hall) = drum.step(false)
                     let m: f32 = (l + r) * 0.5
-                    out[f_i] = out[f_i] + m
+                    if lp_alpha > 0.0 {
+                        lp1 = lp1 + lp_alpha * (m - lp1)
+                        lp2 = lp2 + lp_alpha * (lp1 - lp2)
+                    }
+                    let y: f32 = if lp_alpha > 0.0 { lp2 } else { m }
+                    out[f_i] = out[f_i] + y
+                    if del_frames > 0 {
+                        let d1: u64 = f_i + del_frames
+                        if d1 < out_len { out[d1] = out[d1] + y * d_mix }
+                        let g2: f32 = d_mix * d_fb
+                        let d2: u64 = d1 + del_frames
+                        if d2 < out_len && g2 > 0.001 { out[d2] = out[d2] + y * g2 }
+                        let g3: f32 = g2 * d_fb
+                        let d3: u64 = d2 + del_frames
+                        if d3 < out_len && g3 > 0.001 { out[d3] = out[d3] + y * g3 }
+                        let g4: f32 = g3 * d_fb
+                        let d4: u64 = d3 + del_frames
+                        if d4 < out_len && g4 > 0.001 { out[d4] = out[d4] + y * g4 }
+                    }
                     if m.abs() < 0.00005 {
                         silent += 1
                         if silent > 512 { break }
@@ -126,7 +209,26 @@ pub fn render_events(events: [u8], mut out: [f32], sample_rate: u32) -> u32 {
                     let local: f32 = (f_i - start).to_f32() / sr
                     let env: f32 = edge_env(local, dur_s) * (-local * 36.0).exp()
                     let n: f32 = chip.step_noise(9000.0, false)
-                    out[f_i] = out[f_i] + n * env * vel * 0.55
+                    let m: f32 = n * env * vel * 0.55
+                    if lp_alpha > 0.0 {
+                        lp1 = lp1 + lp_alpha * (m - lp1)
+                        lp2 = lp2 + lp_alpha * (lp1 - lp2)
+                    }
+                    let y: f32 = if lp_alpha > 0.0 { lp2 } else { m }
+                    out[f_i] = out[f_i] + y
+                    if del_frames > 0 {
+                        let d1: u64 = f_i + del_frames
+                        if d1 < out_len { out[d1] = out[d1] + y * d_mix }
+                        let g2: f32 = d_mix * d_fb
+                        let d2: u64 = d1 + del_frames
+                        if d2 < out_len && g2 > 0.001 { out[d2] = out[d2] + y * g2 }
+                        let g3: f32 = g2 * d_fb
+                        let d3: u64 = d2 + del_frames
+                        if d3 < out_len && g3 > 0.001 { out[d3] = out[d3] + y * g3 }
+                        let g4: f32 = g3 * d_fb
+                        let d4: u64 = d3 + del_frames
+                        if d4 < out_len && g4 > 0.001 { out[d4] = out[d4] + y * g4 }
+                    }
                     f_i += 1
                 }
             }
