@@ -26,22 +26,69 @@ A **PsychoScript** song script using **Strudel** pattern combinators and real **
 - `tests/` — browser E2E (`e2e.mjs`), CLI E2E (`cli.mjs`), daemon+MCP E2E (`daemon-mcp.mjs`), screenshot, demo WAV
 - `docs/ABI.md` — contracts between runtime, engine and UI
 
-## Quick start
+## Manual install
+
+Requirements: **Node.js ≥ 24**, **npm**, a browser (Chrome/Chromium/Firefox/Safari for the workspace). **Blood 0.0.19+** and **Bun** are only needed to rebuild the engine/wasm and browser bundle from source (`engine.wasm`, `song-runtime.js` and the vendored runtime are committed).
+
+```sh
+git clone https://github.com/Trisert/hemiola.git
+cd hemiola
+
+# 1. runtime dependencies (psychoscript + fraction.js)
+npm --prefix runtime install
+
+# 2. put the `hem` CLI on PATH (either one)
+npm link                                  # from repo root -> `hem` (and `sb`)
+# or: ln -s "$PWD/bin/hem.mjs" ~/.local/bin/hem
+
+# 3. install the agent skill (OpenCode)
+mkdir -p ~/.config/opencode/skills
+cp -r skills/hemiola ~/.config/opencode/skills/hemiola
+
+# 4. verify + first render
+hem doctor
+hem scaffold songs/demo.js
+hem events songs/demo.js --format summary
+hem render songs/demo.js -o out/demo.wav --json out/demo.json
+hem analyze out/demo.wav
+
+# 5. browser workspace
+hem serve 8140                            # open http://127.0.0.1:8140/
+```
+
+Rebuild from source / run the test suite (needs Blood 0.0.19+ and Bun):
 
 ```sh
 cd engine && blood check && blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm && node test-wasm.mjs
-cd ../runtime && npm install && node run-demo.mjs   # + rebuild browser bundle (see runtime/README.md)
-cd .. && node scripts/serve.mjs 8140                # open http://127.0.0.1:8140/
-node tests/e2e.mjs
-node tests/cli.mjs
-node tests/daemon-mcp.mjs
+cd ../runtime && node scripts/build-guest.mjs && node run-demo.mjs && bun build src/browser-entry.js --bundle --target browser --format iife --outfile song-runtime.js
+cd .. && node tests/cli.mjs && node tests/daemon-mcp.mjs && node tests/e2e.mjs
 ```
 
-Install the CLI on your PATH (optional):
+## Set up your agent
 
-```sh
-npm link            # from the repo root -> `hem` (and `sb`)
-# or: ln -s "$PWD/bin/hem.mjs" ~/.local/bin/hem
+Paste this to your agent:
+
+```text
+Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strudel-style music engine on PsychoScript + Blood:
+1. Clone it and install the runtime + CLI:
+   git clone https://github.com/Trisert/hemiola.git && cd hemiola
+   npm --prefix runtime install
+   npm link    # or: ln -s "$PWD/bin/hem.mjs" ~/.local/bin/hem
+2. Add the skill: copy skills/hemiola into your agent's skills folder (OpenCode: ~/.config/opencode/skills/hemiola)
+   and confirm "hemiola" is listed in the available skills. Read skills/hemiola/SKILL.md and
+   skills/hemiola/references/scripting.md before writing songs.
+3. Connect the MCP server (OpenCode ~/.config/opencode/opencode.json, under mcp.servers):
+   "hemiola": { "type": "local", "command": ["node", "<repo>/bin/hem.mjs", "mcp"], "pool": true }
+   Tools: song_script, song_status, song_events, song_render, song_snapshot_save/list/restore, session_list.
+   The warm daemon starts automatically on first use.
+4. Check it: hem doctor, then
+   hem events runtime/examples/demo-song.js --format summary,
+   hem render runtime/examples/demo-song.js -o out/demo.wav,
+   hem analyze out/demo.wav.
+5. Use it: scaffold a song (hem scaffold songs/my-track.js), edit the PsychoScript script
+   (title, tempo, durationSec, tracks with timbre 0..3 and Strudel mini-notation patterns),
+   check events, render to WAV, analyze; or run hem serve 8140 for the browser workspace.
+   Use hem session script / snapshot / restore for iterative takes, and song_render via MCP.
 ```
 
 ## Agent CLI
