@@ -12,16 +12,42 @@ use serde_json::{json, Value};
 
 use hemiola::{analyze, daemon, engine, guide, mcp, serve, song};
 
+fn has_repo_marker(p: &Path) -> bool {
+    p.join("runtime/examples/demo-song.js").is_file() && p.join("web/index.html").is_file()
+}
+
 fn repo_root() -> PathBuf {
     if let Ok(r) = env::var("HEMIOLA_ROOT") {
         if !r.trim().is_empty() {
             return PathBuf::from(r);
         }
     }
+    if let Ok(exe) = env::current_exe() {
+        for anc in exe.ancestors().skip(1) {
+            if has_repo_marker(anc) {
+                return anc.canonicalize().unwrap_or_else(|_| anc.to_path_buf());
+            }
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        for anc in cwd.ancestors() {
+            if has_repo_marker(anc) {
+                return anc.canonicalize().unwrap_or_else(|_| anc.to_path_buf());
+            }
+        }
+    }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .canonicalize()
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."))
+}
+
+fn abs_path(p: &Path) -> PathBuf {
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        env::current_dir().map(|d| d.join(p)).unwrap_or_else(|_| p.to_path_buf())
+    }
 }
 
 fn demo_path() -> PathBuf {
@@ -126,9 +152,9 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let src = source_path.ok_or("usage: hem render <song.js> [-o out.wav] [--json song.json]")?;
     let default_out = {
         let stem = Path::new(&src).file_stem().and_then(|s| s.to_str()).unwrap_or("song");
-        PathBuf::from("out").join(format!("{stem}.wav"))
+        repo_root().join("out").join(format!("{stem}.wav"))
     };
-    let out_path = out_wav.map(PathBuf::from).unwrap_or(default_out);
+    let out_path = abs_path(&out_wav.map(PathBuf::from).unwrap_or(default_out));
     let source = read_source(&src)?;
     let t0 = Instant::now();
     let song = song::compile_song(&source)?;
@@ -143,8 +169,9 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
         fs::write(&p, serde_json::to_string_pretty(&song).unwrap())
             .map_err(|e| format!("write {}: {e}", p.display()))?;
     }
+    let out_abs = fs::canonicalize(&out_path).unwrap_or_else(|_| out_path.clone());
     if quiet {
-        println!("{}", out_path.display());
+        println!("{}", out_abs.display());
     } else {
         let tracks: Vec<String> = song["events"]
             .as_array()
@@ -173,10 +200,13 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             "peakDb": rendered.peak_db.map(engine::round2),
             "rmsDb": rendered.rms_db.map(engine::round2),
             "silentPct": engine::round2(rendered.silent_pct),
-            "wav": fs::canonicalize(&out_path).unwrap_or_else(|_| out_path.clone()).display().to_string(),
+            "wav": out_abs.display().to_string(),
             "wavBytes": fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0),
         });
         print_json(&report);
+    }
+    if !(engine::round4(rendered.peak) > 0.01) {
+        return Err("rendered audio is silent".into());
     }
     Ok(())
 }
@@ -188,14 +218,24 @@ fn cmd_doctor() -> Result<(), String> {
     let song = song::compile_song(&source)?;
     let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let rendered = engine::render_song(&song)?;
+    let root = repo_root();
+    let files = json!({
+        "engine": Path::new(env!("CARGO_MANIFEST_DIR")).join("target/engine-native/libhem_engine.so").is_file(),
+        "browserBundle": root.join("runtime/song-runtime.js").is_file(),
+        "frontend": root.join("web/index.html").is_file(),
+    });
+    let ok = files.as_object().map(|m| m.values().all(|v| v.as_bool() == Some(true))).unwrap_or(false);
     print_json(&json!({
-        "ok": true,
+        "ok": ok,
+        "host": "native",
         "engine": "blood-native",
         "runtime": "psychoscript-rust",
-        "psychoscript": "0.10.3",
-        "root": repo_root().display().to_string(),
+        "root": root.display().to_string(),
+        "files": files,
+        "daemon": {"running": daemon::is_running(&PathBuf::from(daemon::socket_path())), "socket": daemon::socket_path()},
         "demo": {
             "title": song["title"],
+            "tempo": song["tempo"],
             "events": song["events"].as_array().map(Vec::len).unwrap_or(0),
             "frames": rendered.frames,
             "sampleRate": rendered.sr,
@@ -205,6 +245,9 @@ fn cmd_doctor() -> Result<(), String> {
             "renderMs": engine::round2(rendered.render_ms),
         }
     }));
+    if !ok {
+        return Err("doctor checks failed".into());
+    }
     Ok(())
 }
 
@@ -257,12 +300,25 @@ fn cmd_daemon(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str).unwrap_or("status") {
         "start" => {
             let started = daemon::ensure_daemon(&sock, &demo)?;
-            print_json(&json!({"started": started, "sock": sock.display().to_string()}));
+            let mut out = json!({"started": started, "sock": sock.display().to_string()});
+            if started {
+                if let Ok(pid_txt) = fs::read_to_string(format!("{}.pid", sock.display())) {
+                    if let Ok(pid) = pid_txt.trim().parse::<u32>() {
+                        out["pid"] = json!(pid);
+                    }
+                }
+            }
+            print_json(&out);
             Ok(())
         }
         "stop" => {
-            let stopped = daemon::stop_daemon(&sock)?;
-            print_json(&json!({"stopped": stopped}));
+            let was_running = daemon::is_running(&sock);
+            let _ = daemon::stop_daemon(&sock)?;
+            if was_running {
+                print_json(&json!({"stopped": true}));
+            } else {
+                print_json(&json!({"wasRunning": false}));
+            }
             Ok(())
         }
         "status" => {

@@ -89,24 +89,40 @@ async function cmdServe() {
 }
 
 async function cmdDoctor() {
-  const checks = {};
-  checks.node = process.version;
+  let engineOk = false;
+  let demo = null;
+  let renderError = null;
   try {
     const e = loadEngine();
-    checks.engineWasm = { ok: !!e.render_events, exports: Object.keys(e).sort() };
-  } catch (err) { checks.engineWasm = { ok: false, error: String(err.message || err) }; }
-  try {
-    const song = await run(fs.readFileSync(path.join(root, 'runtime/examples/demo-song.js'), 'utf8'));
-    checks.runtime = { ok: song.events.length > 0, events: song.events.length };
-  } catch (err) { checks.runtime = { ok: false, error: String(err.message || err) }; }
-  checks.files = {
-    wasm: fs.existsSync(path.join(root, 'engine/engine.wasm')),
+    engineOk = !!e.render_events;
+    const source = fs.readFileSync(path.join(root, 'runtime/examples/demo-song.js'), 'utf8');
+    const t0 = performance.now();
+    const song = await run(source);
+    const compileMs = performance.now() - t0;
+    const t1 = performance.now();
+    const pcm = renderSong(song, e, ENGINE_SR);
+    const renderMs = performance.now() - t1;
+    const stats = pcmStats(pcm);
+    demo = {
+      title: song.title, tempo: song.tempo, events: song.events.length,
+      frames: pcm.length, sampleRate: ENGINE_SR,
+      peak: stats.peak, rms: stats.rms,
+      compileMs: +compileMs.toFixed(2), renderMs: +renderMs.toFixed(2),
+    };
+  } catch (err) { renderError = String(err.message || err); }
+  const files = {
+    engine: fs.existsSync(path.join(root, 'engine/engine.wasm')),
     browserBundle: fs.existsSync(path.join(root, 'runtime/song-runtime.js')),
     frontend: fs.existsSync(path.join(root, 'web/index.html')),
   };
-  checks.daemon = { running: await isDaemonRunning(), socket: socketPath() };
-  const ok = checks.engineWasm.ok && checks.runtime.ok && Object.values(checks.files).every(Boolean);
-  out({ ok, checks });
+  const daemon = { running: await isDaemonRunning(), socket: socketPath() };
+  const ok = engineOk && !!demo && Object.values(files).every(Boolean);
+  const report = {
+    ok, host: 'node', engine: 'blood-wasm', runtime: 'psychoscript-node', root,
+    files, daemon, demo,
+  };
+  if (renderError) report.error = renderError;
+  out(report);
   if (!ok) process.exitCode = 1;
 }
 
@@ -157,9 +173,9 @@ async function cmdSession() {
     return;
   }
   if (sub === 'render') {
-    const outArg = flag('-o', args.shift());
-    if (!outArg) throw new Error('usage: sb session render <out.wav> [--name default]');
-    return out(await rpc('session.render', { name, out: path.resolve(outArg) }));
+    const outArg = flag('-o') ?? args.shift();
+    if (!outArg) throw new Error('usage: hem session render <out.wav> [--name default]');
+    return out(await rpc('session.render', { name, out: path.resolve(String(outArg)) }));
   }
   if (sub === 'snapshot' || sub === 'snapshots') {
     const action = args.shift() || 'list';

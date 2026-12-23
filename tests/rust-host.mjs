@@ -3,15 +3,18 @@
 // daemon sessions/snapshots/rollback, MCP stdio server, and static HTTP workspace.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { run } from '../runtime/src/run.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const bin = path.join(root, 'rust/target/debug/hem');
-if (!fs.existsSync(bin)) {
-  console.error('missing ' + bin + ' — run `cargo build` in rust/ first');
+const debugBin = path.join(root, 'rust/target/debug/hem');
+const releaseBin = path.join(root, 'rust/target/release/hem');
+const bin = process.env.HEM_BIN || (fs.existsSync(debugBin) ? debugBin : (fs.existsSync(releaseBin) ? releaseBin : ''));
+if (!bin) {
+  console.error('missing rust/target/{debug,release}/hem — run `cargo build` or `cargo build --release` in rust/ first');
   process.exit(1);
 }
 const sock = `/tmp/opencode/hem-rust-host-${process.pid}.sock`;
@@ -33,6 +36,15 @@ function must(args, opts) {
 function parse(s) { return JSON.parse(s); }
 function assert(cond, msg) { if (!cond) throw new Error('ASSERT: ' + msg); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function exeAsync(args, opts = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(bin, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+}
 
 try {
   // 1. parity: events/render/doctor with Node runtime
@@ -46,7 +58,12 @@ try {
   const report = parse(must(['render', demo, '-o', outWav, '--json', path.join(tmpDir, 'song.json')]));
   assert(report.sampleRate === 48000 && report.frames === 384000 && report.peak > 0.9 && fs.existsSync(outWav), 'bad render report');
   const doc = parse(must(['doctor']));
-  assert(doc.ok && doc.engine === 'blood-native' && doc.runtime === 'psychoscript-rust' && doc.demo.events === 124, 'bad doctor');
+  assert(doc.ok && doc.host === 'native' && doc.engine === 'blood-native' && doc.runtime === 'psychoscript-rust' && doc.demo.events === 124, 'bad doctor');
+  assert(doc.files && doc.files.engine && doc.files.browserBundle && doc.files.frontend, 'doctor files');
+  const silentFile = path.join(tmpDir, 'silent.js');
+  fs.writeFileSync(silentFile, "const title = 'Silent'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\n");
+  const silent = exe(['render', silentFile, '-o', path.join(tmpDir, 'silent.wav')]);
+  assert(silent.status !== 0 && silent.stderr.includes('rendered audio is silent'), 'silent render should fail like Node');
   console.log('compile/render/doctor parity OK', { events: rustSong.events.length, peak: report.peak, frames: report.frames });
 
   // 2. guide/describe/analyze/scaffold
@@ -54,6 +71,12 @@ try {
   assert(g.includes('Hemiola') && g.includes('hem render'), 'guide start');
   const desc = must(['describe', 'render']);
   assert(desc.includes('hem render'), 'describe render');
+  for (const t of ['start', 'scripting', 'mini', 'patterns', 'cli', 'daemon', 'mcp', 'troubleshooting', 'examples']) {
+    const rustGuide = must(['guide', t]);
+    const nodeGuide = spawnSync(process.execPath, [path.join(root, 'bin/hem.mjs'), 'guide', t], { cwd: root, encoding: 'utf8', timeout: 15000 }).stdout;
+    assert(rustGuide === nodeGuide, 'guide differs between hosts for topic ' + t);
+  }
+  assert(must(['guide']) === spawnSync(process.execPath, [path.join(root, 'bin/hem.mjs'), 'guide'], { cwd: root, encoding: 'utf8', timeout: 15000 }).stdout, 'guide overview differs between hosts');
   const an = parse(must(['analyze', outWav]));
   assert(an.channels === 1 && an.sampleRate === 48000 && an.durationSec === 8 && an.peak > 0.9, 'analyze');
   const scaffoldPath = path.join(tmpDir, 'scaffold.js');
@@ -64,6 +87,9 @@ try {
   // 3. daemon + sessions + snapshots + rollback + cached render
   const st0 = parse(must(['session', 'status']));
   assert(st0.title === 'Blood on the Grid' && st0.events === 124 && st0.rev === 1, 'initial rust session');
+  const demoTextForHash = fs.readFileSync(demo, 'utf8');
+  const expectHash = crypto.createHash('sha256').update(demoTextForHash).digest('hex').slice(0, 12);
+  assert(st0.sourceHash === expectHash, 'rust sourceHash should match sha256[:12]');
   const snap = parse(must(['session', 'snapshot', 'save', '--label', 'base']));
   assert(snap.saved && snap.snapshot.id === 's1', 'snapshot save');
   const demoText = fs.readFileSync(demo, 'utf8');
@@ -75,6 +101,13 @@ try {
   assert(rBad.status === 1, 'bad script exit 1');
   const badJson = parse(rBad.stdout);
   assert(badJson.ok === false && badJson.error.rolledBack === true && badJson.error.message.includes('boom-rs-check'), 'rollback error payload');
+  assert(badJson.error.kind === 'ExecutionFailure' && badJson.error.location && badJson.error.location.line === 5, 'runtime error user location');
+  assert(badJson.error.message.includes('song.js:5:') && !badJson.error.message.includes('<program>'), 'runtime error message mapping');
+  const synSrc = `const title = 'bad'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\nthis is not valid\n`;
+  const rSyn = exe(['session', 'script', '-'], { input: synSrc });
+  assert(rSyn.status === 1, 'syntax error exit 1');
+  const synJson = parse(rSyn.stdout);
+  assert(synJson.error.kind === 'ParseError' && synJson.error.location && synJson.error.location.line === 5 && typeof synJson.error.location.column === 'number', 'syntax error contract');
   const afterBad = parse(must(['session', 'status']));
   assert(afterBad.tempo === 100 && afterBad.rev === 2, 'failed script mutated session');
   const restored = parse(must(['session', 'snapshot', 'restore', 'base']));
@@ -133,9 +166,30 @@ try {
   if (mcpErr.trim()) console.error('mcp stderr:', mcpErr.slice(0, 300));
   console.log('MCP tools OK', { tools: names.length, renderFrames: mcpRender.frames });
 
-  must(['daemon', 'stop']);
+  const stopOut = parse(must(['daemon', 'stop']));
+  assert(stopOut.stopped === true, 'daemon stop shape');
   assert(parse(must(['daemon', 'status'])).running === false, 'daemon stopped');
-  console.log('daemon stop OK');
+  assert(parse(must(['daemon', 'stop'])).wasRunning === false, 'daemon stop when idle shape');
+  const startOut = parse(must(['daemon', 'start']));
+  assert(startOut.started === true && startOut.sock && Number.isInteger(startOut.pid), 'daemon start shape');
+  must(['daemon', 'stop']);
+  console.log('daemon start/stop shapes OK');
+
+  // concurrent first calls on a fresh socket must start exactly one daemon
+  const raceSock = `/tmp/opencode/hem-race-${process.pid}.sock`;
+  for (const f of [raceSock, raceSock + '.pid', raceSock + '.log', raceSock + '.lock']) { try { fs.unlinkSync(f); } catch {} }
+  const raceEnv = { ...env, SB_DAEMON_SOCK: raceSock };
+  const results = await Promise.all(Array.from({ length: 6 }, () => exeAsync(['session', 'status'], { env: raceEnv })));
+  assert(results.every((r) => r.status === 0), 'parallel status calls failed: ' + results.map((r) => r.stderr).join(' | ').slice(0, 300));
+  const psOut = spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout;
+  const countDaemons = (sockPath) => psOut.split('\n').filter((l) => l.includes('daemon serve --sock') && l.includes(sockPath)).length;
+  assert(countDaemons(raceSock) === 1, 'expected exactly 1 daemon after parallel autostart, got ' + countDaemons(raceSock));
+  spawnSync(bin, ['daemon', 'stop'], { cwd: root, env: raceEnv, encoding: 'utf8', timeout: 15000 });
+  await sleep(300);
+  const psAfter = spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout;
+  assert(psAfter.split('\n').filter((l) => l.includes('daemon serve --sock') && l.includes(raceSock)).length === 0, 'orphan daemons after stop');
+  for (const f of [raceSock, raceSock + '.pid', raceSock + '.log', raceSock + '.lock']) { try { fs.unlinkSync(f); } catch {} }
+  console.log('daemon autostart race OK');
 
   // 5. Rust static HTTP serve
   const port = 8147;
@@ -162,6 +216,29 @@ try {
     console.log('static serve OK');
   } finally {
     srv.kill('SIGTERM');
+  }
+
+  // 6. Node static server hardening (path traversal + malformed URI)
+  const nodePort = 8148;
+  const nodeSrv = spawn(process.execPath, [path.join(root, 'scripts/serve.mjs'), String(nodePort)], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    let up = false;
+    for (let i = 0; i < 40; i++) {
+      try { const r = await fetch(`http://127.0.0.1:${nodePort}/health`); if (r.ok && (await r.text()) === 'ok') { up = true; break; } } catch {}
+      await sleep(100);
+    }
+    assert(up, 'node serve did not start');
+    const tr = await fetch(`http://127.0.0.1:${nodePort}/runtime/examples/..%2f..%2fREADME.md`);
+    assert(tr.status === 403 || tr.status === 404, 'node serve traversal blocked');
+    const tr2 = await fetch(`http://127.0.0.1:${nodePort}/..%2f..%2fREADME.md`);
+    assert(tr2.status === 403 || tr2.status === 404, 'node serve traversal blocked 2');
+    const mal = await fetch(`http://127.0.0.1:${nodePort}/%E0%A4%A`);
+    assert(mal.status === 400, 'node serve malformed URI should be 400');
+    const alive = await fetch(`http://127.0.0.1:${nodePort}/health`);
+    assert(alive.ok && (await alive.text()) === 'ok', 'node serve should survive malformed URI');
+    console.log('node static serve hardening OK');
+  } finally {
+    nodeSrv.kill('SIGTERM');
   }
 
   console.log('RUST HOST PASSED');

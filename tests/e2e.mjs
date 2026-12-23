@@ -13,7 +13,7 @@ const CDP_PORT = 9225;
 const chromeProfile = '/tmp/opencode/strudel-blood-chrome-' + process.pid;
 fs.rmSync(chromeProfile, { recursive: true, force: true });
 fs.mkdirSync(chromeProfile, { recursive: true });
-const shotPath = path.join(root, 'tests', 'screenshot.png');
+const shotPath = process.env.UPDATE_SCREENSHOT === '1' ? path.join(root, 'tests', 'screenshot.png') : `/tmp/opencode/hemiola-e2e-${process.pid}.png`;
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 async function waitFor(fn, timeoutMs = 15000, label = 'condition') {
@@ -29,7 +29,7 @@ async function waitFor(fn, timeoutMs = 15000, label = 'condition') {
 const server = spawn('node', ['scripts/serve.mjs', String(PORT)], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
 const chrome = spawn('chromium', [
   '--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
-  '--autoplay-policy=no-user-gesture-required',
+  '--autoplay-policy=no-user-gesture-required', '--mute-audio',
   `--remote-debugging-port=${CDP_PORT}`,
   `--user-data-dir=${chromeProfile}`,
   '--window-size=1440,900',
@@ -169,4 +169,5 @@ try {
   try { chrome.kill('SIGKILL'); } catch {}
   try { server.kill('SIGTERM'); } catch {}
   try { fs.rmSync(chromeProfile, { recursive: true, force: true }); } catch {}
+  if (process.env.UPDATE_SCREENSHOT !== '1') { try { fs.rmSync(shotPath, { force: true }); } catch {} }
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Daemon + session + snapshot + MCP stdio test (isolated socket).
 import { spawnSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -32,6 +33,8 @@ try {
   // First session call auto-starts the daemon and warms default session with demo.
   const st0 = j(cli(['session', 'status']));
   assert(st0.title === 'Blood on the Grid' && st0.events === 124 && st0.tempo === 120, 'initial session status');
+  const expectHash = crypto.createHash('sha256').update(fs.readFileSync(path.join(root, 'runtime/examples/demo-song.js'), 'utf8')).digest('hex').slice(0, 12);
+  assert(st0.sourceHash === expectHash, 'sourceHash should be sha256[:12]');
   assert(j(cli(['daemon', 'status'])).running === true, 'daemon should be running');
   console.log('daemon auto-start + warm default session OK', { events: st0.events, rev: st0.rev });
 
@@ -54,6 +57,13 @@ try {
   assert(rBad.status === 1, 'bad script should exit 1');
   const badJson = j(rBad);
   assert(badJson.ok === false && badJson.error.rolledBack === true && badJson.error.message.includes('boom-rollback-check'), 'bad script error payload');
+  assert(badJson.error.kind === 'ExecutionFailure' && badJson.error.location && badJson.error.location.line === 5, 'error location should be user line 5');
+  assert(badJson.error.message.includes('song.js:5:') && !badJson.error.message.includes('<program>'), 'error message should map to user line');
+  const syn = `const title = 'bad'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\nthis is not valid\n`;
+  const rSyn = cli(['session', 'script', '-'], syn);
+  assert(rSyn.status === 1, 'syntax error should exit 1');
+  const synJson = j(rSyn);
+  assert(synJson.error.kind === 'ParseError' && synJson.error.location && synJson.error.location.line === 5 && typeof synJson.error.location.column === 'number', 'syntax error contract');
   const stAfterBad = j(cli(['session', 'status']));
   assert(stAfterBad.tempo === 100 && stAfterBad.rev === st1.rev, 'failed script must not mutate session');
   console.log('rollback-on-failure OK', { rev: stAfterBad.rev, kind: badJson.error.kind });
@@ -65,7 +75,7 @@ try {
 
   // Render session + cache hit on second render
   const wav = path.join(outDir, 'session.wav');
-  const rep1 = j(cli(['session', 'render', wav]));
+  const rep1 = j(cli(['session', 'render', '-o', wav]));
   assert(rep1.sampleRate === 48000 && rep1.frames === 384000 && rep1.peak > 0.05 && fs.existsSync(wav), 'session render report');
   const rep2 = j(cli(['session', 'render', wav]));
   assert(rep2.cached === true, 'second render should hit daemon PCM cache');

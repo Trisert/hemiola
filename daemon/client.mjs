@@ -69,20 +69,46 @@ export async function ensureDaemon() {
   const sock = socketPath();
   fs.mkdirSync(path.dirname(sock), { recursive: true });
   const logPath = sock + '.log';
-  const out = fs.openSync(logPath, 'a');
-  const child = spawn(process.execPath, [path.join(here, 'server.mjs')], {
-    cwd: root,
-    detached: true,
-    stdio: ['ignore', out, out],
-    env: { ...process.env, SB_DAEMON_SOCK: sock },
-  });
-  child.unref();
+  const lockPath = sock + '.lock';
+  let lockAcquired = false;
   const t0 = Date.now();
   while (Date.now() - t0 < 6000) {
-    if (await isDaemonRunning()) return { started: true, sock, pid: child.pid };
-    await new Promise((r) => setTimeout(r, 80));
+    try {
+      const fd = fs.openSync(lockPath, 'wx');
+      fs.writeSync(fd, String(process.pid));
+      fs.closeSync(fd);
+      lockAcquired = true;
+      break;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try {
+        const st = fs.statSync(lockPath);
+        if (Date.now() - st.mtimeMs > 8000) { try { fs.unlinkSync(lockPath); } catch {} continue; }
+      } catch {}
+      if (await isDaemonRunning()) return { started: false, sock };
+      await new Promise((r) => setTimeout(r, 60));
+    }
   }
-  throw new Error('daemon failed to start; see ' + logPath);
+  if (!lockAcquired) throw new Error('daemon failed to start (lock timeout); see ' + logPath);
+  try {
+    if (await isDaemonRunning()) return { started: false, sock };
+    const out = fs.openSync(logPath, 'a');
+    const child = spawn(process.execPath, [path.join(here, 'server.mjs')], {
+      cwd: root,
+      detached: true,
+      stdio: ['ignore', out, out],
+      env: { ...process.env, SB_DAEMON_SOCK: sock },
+    });
+    child.unref();
+    const start = Date.now();
+    while (Date.now() - start < 6000) {
+      if (await isDaemonRunning()) return { started: true, sock, pid: child.pid };
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    throw new Error('daemon failed to start; see ' + logPath);
+  } finally {
+    try { fs.unlinkSync(lockPath); } catch {}
+  }
 }
 
 export async function rpc(method, params = {}, opts = {}) {

@@ -59,7 +59,7 @@ const TOOLS = [
   },
   {
     name: 'song_render',
-    description: 'Render the current session song through Blood pkg/audio wasm (48 kHz) to a WAV file and return stats.',
+    description: 'Render the current session song through the Blood pkg/audio engine (48 kHz) to a WAV file and return stats.',
     inputSchema: {
       type: 'object',
       properties: { name: { type: 'string' }, out: { type: 'string', description: 'output WAV path' } },

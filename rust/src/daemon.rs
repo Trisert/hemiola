@@ -1,7 +1,7 @@
 //! Warm daemon: Unix-socket NDJSON RPC server + client (auto-start support).
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -10,6 +10,26 @@ use std::time::{Duration, Instant};
 
 use crate::sessions::Store;
 
+fn current_uid() -> String {
+    if let Ok(m) = fs::metadata("/proc/self") {
+        return m.uid().to_string();
+    }
+    if let Ok(uid) = std::env::var("UID") {
+        if !uid.trim().is_empty() {
+            return uid.trim().to_string();
+        }
+    }
+    if let Ok(out) = Command::new("id").arg("-u").output() {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    "0".to_string()
+}
+
 /// Default socket path: $SB_DAEMON_SOCK or $TMPDIR/hemiola-<uid>.sock.
 pub fn socket_path() -> String {
     if let Ok(s) = std::env::var("SB_DAEMON_SOCK") {
@@ -17,7 +37,7 @@ pub fn socket_path() -> String {
             return s;
         }
     }
-    let uid = fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0);
+    let uid = current_uid();
     std::env::temp_dir()
         .join(format!("hemiola-{uid}.sock"))
         .display()
@@ -207,8 +227,64 @@ pub fn is_running(sock: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn lock_path(sock: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.lock", sock.display()))
+}
+
+struct DaemonLock(PathBuf);
+
+impl Drop for DaemonLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn lock_is_stale(path: &Path) -> bool {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|age| age > Duration::from_secs(8))
+        .unwrap_or(false)
+}
+
+/// Acquire the auto-start lock. Returns `None` if another process finished starting the daemon.
+fn acquire_start_lock(sock: &Path, lock: &Path) -> Result<Option<DaemonLock>, String> {
+    let t0 = Instant::now();
+    loop {
+        match fs::OpenOptions::new().write(true).create_new(true).open(lock) {
+            Ok(mut f) => {
+                let _ = write!(f, "{}", std::process::id());
+                return Ok(Some(DaemonLock(lock.to_path_buf())));
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                if lock_is_stale(lock) {
+                    let _ = fs::remove_file(lock);
+                    continue;
+                }
+                if is_running(sock) {
+                    return Ok(None);
+                }
+                if t0.elapsed() > Duration::from_secs(6) {
+                    return Err(format!("daemon start lock timeout: {}", lock.display()));
+                }
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            Err(e) => return Err(format!("daemon start lock {}: {e}", lock.display())),
+        }
+    }
+}
+
 /// Ensure a daemon is running on `sock`; spawns `<exe> daemon serve --sock <sock>` detached if needed.
+/// Returns true if this call spawned the daemon, false if it was already running/started by another caller.
 pub fn ensure_daemon(sock: &Path, _demo_path: &Path) -> Result<bool, String> {
+    if is_running(sock) {
+        return Ok(false);
+    }
+    let lock = lock_path(sock);
+    let Some(_guard) = acquire_start_lock(sock, &lock)? else {
+        return Ok(false);
+    };
     if is_running(sock) {
         return Ok(false);
     }

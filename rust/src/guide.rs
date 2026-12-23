@@ -1,4 +1,4 @@
-//! In-tool guide (same topics/content as lib/guide.mjs).
+//! In-tool guide (generated from lib/guide.mjs; do not edit by hand).
 
 const TOPIC_ORDER: [&str; 9] = [
     "start",
@@ -14,7 +14,7 @@ const TOPIC_ORDER: [&str; 9] = [
 
 const GUIDE_START: &str = r##"# Hemiola — start
 
-Hemiola turns a PsychoScript song script (Strudel patterns + mini-notation) into timed events and renders them through Blood pkg/audio (native engine) at 48 kHz.
+Hemiola turns a PsychoScript song script (Strudel patterns + mini-notation) into timed events and renders them through the Blood pkg/audio engine at 48 kHz.
 
 ## 60-second workflow
 1. hem doctor
@@ -45,7 +45,7 @@ hem guide scripting | mini | patterns | cli | daemon | mcp | troubleshooting | e
 hem describe render   (or events, session, song_script, ...)
 More docs: skills/hemiola/SKILL.md, skills/hemiola/references/scripting.md
 
-Note: this is the native Rust host, also named `hem` with identical commands; the Node host (hem/sb) remains available as reference."##;
+Hemiola ships two hosts with identical commands: the native Rust host (default, binary `hem`, no Node runtime) and the Node reference host (`bin/hem.mjs`, alias `sb`)."##;
 
 const GUIDE_SCRIPTING: &str = r##"# Scripting contract
 
@@ -107,7 +107,7 @@ heard; other controls are accepted and ignored until more voices/effects are add
 const GUIDE_CLI: &str = r##"# CLI reference
 
 hem render <song.js> [-o out.wav] [--json song.json] [--sr 48000] [--quiet]
-  Compiles the song, renders through the native Blood engine, writes 16-bit mono WAV at 48 kHz.
+  Compiles the song, renders through the Blood engine (native or wasm per host), writes 16-bit mono WAV at 48 kHz.
   Prints a JSON report: title, tempo, durationSec, events, tracks, sampleRate, frames,
   compileMs, renderMs, peak, rms, peakDb, rmsDb, silentPct, wav, wavBytes.
 
@@ -224,16 +224,31 @@ fn topic_text(key: &str) -> Option<&'static str> {
 
 fn alias_target(key: &str) -> Option<&'static str> {
     match key {
-        "song" | "script" => Some("scripting"),
-        "notes" | "notation" => Some("mini"),
+        "song" => Some("scripting"),
+        "script" => Some("scripting"),
+        "notes" => Some("mini"),
+        "notation" => Some("mini"),
         "pattern" => Some("patterns"),
-        "session" | "snapshots" | "snapshot" => Some("daemon"),
-        "tool" | "tools" => Some("mcp"),
+        "session" => Some("daemon"),
+        "snapshots" => Some("daemon"),
+        "snapshot" => Some("daemon"),
+        "tool" => Some("mcp"),
+        "tools" => Some("mcp"),
         "help" => Some("start"),
-        "render" | "events" | "analyze" | "scaffold" | "doctor" | "serve" => Some("cli"),
-        "song_script" | "song_render" | "song_status" | "song_events"
-        | "song_snapshot_save" | "song_snapshot_restore" | "song_snapshot_list"
-        | "session_list" => Some("mcp"),
+        "render" => Some("cli"),
+        "events" => Some("cli"),
+        "analyze" => Some("cli"),
+        "scaffold" => Some("cli"),
+        "doctor" => Some("cli"),
+        "serve" => Some("cli"),
+        "song_script" => Some("mcp"),
+        "song_render" => Some("mcp"),
+        "song_status" => Some("mcp"),
+        "song_events" => Some("mcp"),
+        "song_snapshot_save" => Some("mcp"),
+        "song_snapshot_restore" => Some("mcp"),
+        "song_snapshot_list" => Some("mcp"),
+        "session_list" => Some("mcp"),
         _ => None,
     }
 }
@@ -344,7 +359,6 @@ mod tests {
         for (alias, target) in cases {
             assert_eq!(guide_for(Some(alias)), guide_for(Some(target)), "alias {alias}");
         }
-        // trim + lowercase normalization
         assert_eq!(guide_for(Some("  Scripting  ")), guide_for(Some("scripting")));
         assert_eq!(guide_for(Some("SONG")), guide_for(Some("scripting")));
     }
@@ -353,7 +367,6 @@ mod tests {
     fn unknown_topic_keeps_original_and_appends_overview() {
         let out = guide_for(Some("bogus"));
         assert_eq!(out, format!("Unknown topic: bogus\n\n{}", guide_for(None)));
-        // whitespace-only is non-empty in JS, so it is unknown with original text.
         let blank = guide_for(Some("   "));
         assert!(blank.starts_with("Unknown topic:    \n\n"));
     }

@@ -123,7 +123,13 @@ async function handle(method, params = {}) {
     return { ...sessionStatus(s), reset: true };
   }
   if (method === 'session.script') {
-    if (typeof params.source !== 'string' || !params.source.trim()) throw new Error('source is required');
+    if (typeof params.source !== 'string' || !params.source.trim()) {
+      throw Object.assign(new Error('source is required'), {
+        kind: 'ExecutionFailure',
+        location: null,
+        details: { rolledBack: true, stateUnchanged: true },
+      });
+    }
     const existing = sessions.get(name);
     const t0 = performance.now();
     let compiled;

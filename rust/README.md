@@ -19,7 +19,7 @@ Native Rust implementation of the Hemiola host, following Baku's architecture: *
 
 ## Build
 
-Needs Rust 1.99.1 (`rust-toolchain.toml`), Blood 0.0.19+ on PATH and the locked Blood `audio` package (`blood pkg fetch` in `../engine`, done automatically by `build.rs`).
+Needs Rust 1.99.1 (`rust-toolchain.toml`, also at repo root), Blood 0.0.19+ on PATH and the locked Blood `audio` package (`blood pkg fetch` in `../engine`, done automatically by `build.rs`). The binary finds the repo root from its executable path; set `HEMIOLA_ROOT=/abs/path/to/hemiola` to override (e.g. if the binary is copied elsewhere).
 
 ```sh
 cd rust
@@ -49,13 +49,13 @@ node rust/scripts/build-guest.mjs
 
 - **PsychoScript**: `psychoscript = "=0.10.3"` crate (`compiler` feature), same engine family Baku embeds. The Rust engine has no `globalObject` option, so `rust/guest/strudel-guest.js` prepends a guest `globalThis = {}` plus in-guest `performance`/`console` stubs and destructures all 883 Strudel exports into top-level bindings.
 - **Engine**: `build.rs` compiles `../engine` to a native cdylib (`libhem_engine.so`, pkg/audio voices at 48 kHz) and Rust calls `render_events` directly via `extern "C"` — no wasm runtime.
-- **Daemon**: `src/daemon.rs` Unix-socket NDJSON RPC (`$SB_DAEMON_SOCK` or `$TMPDIR/hemiola-<uid>.sock`, 0600) + auto-spawn; `src/sessions.rs` holds sessions/snapshots/PCM cache; `src/mcp.rs` speaks MCP stdio over that RPC; `src/serve.rs` is a small std-only HTTP server for the browser workspace.
-- **Parity**: demo Song JSON is byte-for-byte equal to the Node runtime (124 events, 4 tracks); native vs wasm PCM differs by at most 1 LSB on 98 of 384000 samples.
+- **Daemon**: `src/daemon.rs` Unix-socket NDJSON RPC (`$SB_DAEMON_SOCK` or `$TMPDIR/hemiola-<uid>.sock`, 0600) + auto-spawn serialized by `<socket>.lock`; `src/sessions.rs` holds sessions/snapshots/PCM cache with sha256 `sourceHash` and user-relative error locations (`{line,column}`); `src/mcp.rs` speaks MCP stdio over that RPC; `src/serve.rs` is a small std-only HTTP server for the browser workspace.
+- **Parity**: demo Song JSON is byte-for-byte equal to the Node runtime (124 events, 4 tracks); native vs wasm PCM differs by at most 1 LSB on 98 of 384000 samples; CLI JSON shapes (doctor, daemon start/stop, session errors/sourceHash, render paths) and guide text match the Node host (`tests/rust-host.mjs` enforces guide equality).
 
 ## Tests
 
 ```sh
-cd rust && cargo test --lib          # 29 unit tests (guide/analyze/sessions/daemon/mcp/serve)
+cd rust && cargo test --lib          # 33 unit tests (guide/analyze/song/sessions/daemon/mcp/serve)
 cd .. && node tests/rust-host.mjs    # full parity E2E: compile/render/doctor, guide/analyze/scaffold,
                                      # daemon sessions/snapshots/rollback/cache, MCP, static HTTP serve
 ```

@@ -1,16 +1,152 @@
 // Regenerate rust/src/guide.rs from ../../lib/guide.mjs: node rust/scripts/gen-guide.mjs
 import fs from 'node:fs';
-import { GUIDE_TOPICS, GUIDE_ORDER } from '../../lib/guide.mjs';
-const aliases = { song:'scripting',script:'scripting',notes:'mini',notation:'mini',pattern:'patterns',session:'daemon',snapshots:'daemon',snapshot:'daemon',tool:'mcp',tools:'mcp',help:'start',render:'cli',events:'cli',analyze:'cli',scaffold:'cli',doctor:'cli',serve:'cli','song_script':'mcp','song_render':'mcp','song_status':'mcp','song_events':'mcp','song_snapshot_save':'mcp','song_snapshot_restore':'mcp','song_snapshot_list':'mcp','session_list':'mcp' };
-function rawStr(s) { let h = '#'; while (s.includes('"' + h)) h += '#'; return 'r' + h + '"' + s + '"' + h; }
-let out = '// generated from lib/guide.mjs — run node rust/scripts/gen-guide.mjs after editing guide topics\n';
-out += 'pub const GUIDE_ORDER: &[&str] = &[' + GUIDE_ORDER.map((k) => JSON.stringify(k)).join(', ') + '];\n';
-out += 'pub fn topic(key: &str) -> Option<&\'static str> {\n    match key {\n';
-for (const k of GUIDE_ORDER) out += `        ${JSON.stringify(k)} => Some(${rawStr(GUIDE_TOPICS[k])}),\n`;
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GUIDE_TOPICS, GUIDE_ORDER, GUIDE_ALIASES } from '../../lib/guide.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const outPath = path.resolve(here, '../src/guide.rs');
+
+function rawStr(s) {
+  let h = '##';
+  while (s.includes('"' + h)) h += '#';
+  return 'r' + h + '"' + s + '"' + h;
+}
+function rustStr(s) {
+  return JSON.stringify(s);
+}
+
+let out = '//! In-tool guide (generated from lib/guide.mjs; do not edit by hand).\n\n';
+out += `const TOPIC_ORDER: [&str; ${GUIDE_ORDER.length}] = [\n`;
+for (const k of GUIDE_ORDER) out += `    ${rustStr(k)},\n`;
+out += '];\n\n';
+for (const k of GUIDE_ORDER) {
+  out += `const GUIDE_${k.toUpperCase()}: &str = ${rawStr(GUIDE_TOPICS[k])};\n\n`;
+}
+out += 'fn topic_text(key: &str) -> Option<&\'static str> {\n    match key {\n';
+for (const k of GUIDE_ORDER) out += `        ${rustStr(k)} => Some(GUIDE_${k.toUpperCase()}),\n`;
 out += '        _ => None,\n    }\n}\n\n';
-out += 'pub fn guide_for(topic: Option<&str>) -> String {\n    let Some(topic) = topic else { return guide_overview(); };\n    let key = topic.trim().to_lowercase();\n    if let Some(s) = self::topic(&key) { return s.to_string(); }\n    let alias = match key.as_str() {\n';
-for (const [a, t] of Object.entries(aliases)) out += `        ${JSON.stringify(a)} => Some(${JSON.stringify(t)}),\n`;
-out += '        _ => None,\n    };\n    if let Some(t) = alias { if let Some(s) = self::topic(t) { return s.to_string(); } }\n    format!("Unknown topic: {topic}\\n\\n{}", guide_overview())\n}\n\n';
-out += 'pub fn guide_overview() -> String {\n    let mut s = String::from("Hemiola in-tool guide. Topics:\\n");\n    for t in GUIDE_ORDER { s.push_str(&format!("  hem guide {t}\\n")); }\n    s.push_str("\\nUse: hem guide <topic>   or   hem describe <command|topic>\\nMCP: hemiola_guide {topic?}\\n");\n    s\n}\n';
-fs.writeFileSync('rust/src/guide.rs', out);
+out += 'fn alias_target(key: &str) -> Option<&\'static str> {\n    match key {\n';
+for (const [a, t] of Object.entries(GUIDE_ALIASES)) out += `        ${rustStr(a)} => Some(${rustStr(t)}),\n`;
+out += '        _ => None,\n    }\n}\n\n';
+out += `fn guide_overview() -> String {
+    let lines = TOPIC_ORDER
+        .iter()
+        .map(|t| format!("  hem guide {t}"))
+        .collect::<Vec<_>>()
+        .join("\\n");
+    format!(
+        "Hemiola in-tool guide. Topics:\\n{lines}\\n\\nUse: hem guide <topic>   or   hem describe <command|topic>\\nMCP: hemiola_guide {{topic?}}"
+    )
+}
+
+pub fn guide_for(topic: Option<&str>) -> String {
+    let Some(raw) = topic else {
+        return guide_overview();
+    };
+    if raw.is_empty() {
+        return guide_overview();
+    }
+    let key = raw.trim().to_lowercase();
+    if let Some(text) = topic_text(&key) {
+        return text.to_string();
+    }
+    if let Some(target) = alias_target(&key) {
+        if let Some(text) = topic_text(target) {
+            return text.to_string();
+        }
+    }
+    format!("Unknown topic: {raw}\\n\\n{}", guide_overview())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overview_lists_all_topics_and_usage() {
+        let overview = guide_for(None);
+        for t in TOPIC_ORDER {
+            assert!(
+                overview.contains(&format!("hem guide {t}")),
+                "overview missing topic {t}"
+            );
+        }
+        assert!(overview.contains("hem guide <topic>"));
+        assert!(overview.contains("hem describe <command|topic>"));
+        assert!(overview.contains("MCP: hemiola_guide {topic?}"));
+        assert_eq!(guide_for(Some("")), overview);
+    }
+
+    #[test]
+    fn each_topic_has_heading() {
+        let cases = [
+            ("start", "# Hemiola — start"),
+            ("scripting", "# Scripting contract"),
+            ("mini", "# Mini-notation"),
+            ("patterns", "# Patterns & combinators"),
+            ("cli", "# CLI reference"),
+            ("daemon", "# Daemon, sessions, snapshots"),
+            ("mcp", "# MCP server"),
+            ("troubleshooting", "# Troubleshooting"),
+            ("examples", "# Example song"),
+        ];
+        for (topic, heading) in cases {
+            let text = guide_for(Some(topic));
+            assert!(text.starts_with(heading), "bad heading for {topic}: {text}");
+            assert_ne!(text, guide_for(None));
+        }
+        assert!(guide_for(Some("start")).contains("native Rust host"));
+        let ex = guide_for(Some("examples"));
+        assert!(ex.contains("minimal.js"));
+        assert!(ex.contains("ambient.js"));
+        assert!(ex.contains("breakbeat.js"));
+    }
+
+    #[test]
+    fn aliases_resolve_like_node() {
+        let cases = [
+            ("song", "scripting"),
+            ("script", "scripting"),
+            ("notes", "mini"),
+            ("notation", "mini"),
+            ("pattern", "patterns"),
+            ("session", "daemon"),
+            ("snapshots", "daemon"),
+            ("snapshot", "daemon"),
+            ("tool", "mcp"),
+            ("tools", "mcp"),
+            ("help", "start"),
+            ("render", "cli"),
+            ("events", "cli"),
+            ("analyze", "cli"),
+            ("scaffold", "cli"),
+            ("doctor", "cli"),
+            ("serve", "cli"),
+            ("song_script", "mcp"),
+            ("song_render", "mcp"),
+            ("song_status", "mcp"),
+            ("song_events", "mcp"),
+            ("song_snapshot_save", "mcp"),
+            ("song_snapshot_restore", "mcp"),
+            ("song_snapshot_list", "mcp"),
+            ("session_list", "mcp"),
+        ];
+        for (alias, target) in cases {
+            assert_eq!(guide_for(Some(alias)), guide_for(Some(target)), "alias {alias}");
+        }
+        assert_eq!(guide_for(Some("  Scripting  ")), guide_for(Some("scripting")));
+        assert_eq!(guide_for(Some("SONG")), guide_for(Some("scripting")));
+    }
+
+    #[test]
+    fn unknown_topic_keeps_original_and_appends_overview() {
+        let out = guide_for(Some("bogus"));
+        assert_eq!(out, format!("Unknown topic: bogus\\n\\n{}", guide_for(None)));
+        let blank = guide_for(Some("   "));
+        assert!(blank.starts_with("Unknown topic:    \\n\\n"));
+    }
+}
+`;
+fs.writeFileSync(outPath, out);
 console.log('guide.rs', out.length, 'topics', GUIDE_ORDER.length);

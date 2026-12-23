@@ -23,6 +23,8 @@ hem session list
   and leaves the session untouched.
 - `session render` caches PCM per revision (`cached:true` on recompute-free repeats).
 - Snapshot restore reverts source + compiled song and increments `rev`.
+- Failed script error: `{kind:'ParseError'|'ExecutionFailure', message, location:{line,column}|null, rolledBack:true, stateUnchanged:true}`; lines refer to your song script.
+- `sourceHash` is `sha256(source)[:12]`.
 
 ## MCP tools (`hem mcp`, stdio JSON-RPC; Node and native Rust hosts)
 
