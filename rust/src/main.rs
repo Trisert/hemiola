@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-use hemiola::{analyze, daemon, engine, guide, mcp, serve, song};
+use hemiola::{analyze, daemon, engine, guide, ir, mcp, serve, song};
 
 fn has_repo_marker(p: &Path) -> bool {
     p.join("runtime/examples/demo-song.js").is_file() && p.join("web/index.html").is_file()
@@ -263,6 +263,102 @@ fn cmd_describe(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn v1_summary(song: &Value) -> Value {
+    let events = song["events"].as_array().cloned().unwrap_or_default();
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for ev in &events {
+        let track = ev.get("track").and_then(Value::as_str).unwrap_or("track");
+        *counts.entry(track.to_string()).or_default() += 1;
+    }
+    let mut tracks = serde_json::Map::new();
+    for (k, v) in counts {
+        tracks.insert(k, json!(v));
+    }
+    json!({
+        "format": "v1",
+        "title": song["title"],
+        "tempo": song["tempo"],
+        "durationSec": song["durationSec"],
+        "events": events.len(),
+        "tracks": tracks,
+    })
+}
+
+fn compile_error_json(e: &song::CompileError) -> Value {
+    let location = match e.location {
+        Some((line, column)) => json!({"line": line, "column": column}),
+        None => Value::Null,
+    };
+    json!({"kind": e.kind, "message": e.message, "location": location})
+}
+
+fn cmd_plan(args: &[String]) -> Result<(), String> {
+    let file = args.first().ok_or("usage: hem plan <song.js>")?;
+    let source = read_source(file)?;
+    if song::is_v2_source(&source) {
+        let ir_value = song::compile_ir_detailed(&source).map_err(|e| format!("{}: {}", e.kind, e.message))?;
+        let plan = ir::plan_summary(&ir_value)
+            .map_err(|issues| issues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
+        print_json(&plan);
+    } else {
+        let compiled = song::compile_song(&source)?;
+        print_json(&v1_summary(&compiled));
+    }
+    Ok(())
+}
+
+fn cmd_check(args: &[String]) -> Result<(), String> {
+    let file = args.first().ok_or("usage: hem check <song.js>")?;
+    let source = match read_source(file) {
+        Ok(s) => s,
+        Err(e) => {
+            print_json(&json!({"ok": false, "errors": [{"kind": "IOError", "message": e}]}));
+            return Err(String::new());
+        }
+    };
+    if song::is_v2_source(&source) {
+        let raw = match song::compile_project_ir(&source) {
+            Ok(v) => v,
+            Err(e) => {
+                print_json(&json!({"ok": false, "format": "v2", "errors": [compile_error_json(&e)]}));
+                return Err(String::new());
+            }
+        };
+        match ir::validate(&raw) {
+            Ok(()) => {
+                let summary = ir::plan_summary(&raw)
+                    .map_err(|issues| issues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
+                let mut out = json!({"ok": true, "format": "v2"});
+                if let (Some(dst), Some(src)) = (out.as_object_mut(), summary.as_object()) {
+                    for (k, v) in src { dst.insert(k.clone(), v.clone()); }
+                }
+                print_json(&out);
+                Ok(())
+            }
+            Err(issues) => {
+                let errors: Vec<Value> = issues.iter().map(|i| json!({"kind": "ValidationError", "path": i.path, "message": i.message})).collect();
+                print_json(&json!({"ok": false, "format": "v2", "errors": errors}));
+                Err(String::new())
+            }
+        }
+    } else {
+        match song::compile_song_detailed(&source) {
+            Ok(compiled) => {
+                let mut summary = v1_summary(&compiled);
+                if let Some(obj) = summary.as_object_mut() {
+                    obj.insert("ok".into(), json!(true));
+                }
+                print_json(&summary);
+                Ok(())
+            }
+            Err(e) => {
+                print_json(&json!({"ok": false, "format": "v1", "errors": [compile_error_json(&e)]}));
+                Err(String::new())
+            }
+        }
+    }
+}
+
 fn cmd_analyze(args: &[String]) -> Result<(), String> {
     let file = args.first().ok_or("usage: hem analyze <file.wav>")?;
     let v = analyze::analyze_wav(Path::new(file))?;
@@ -447,6 +543,8 @@ fn help() {
     println!(
         "hem — Hemiola native Rust host\n\n\
   hem events <song.js> [--format summary|json]\n\
+  hem plan <song.js>\n\
+  hem check <song.js>\n\
   hem render <song.js> [-o out.wav] [--json song.json] [--quiet]\n\
   hem analyze <file.wav>\n\
   hem scaffold <out.js>\n\
@@ -468,6 +566,8 @@ fn run() -> Result<(), String> {
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
     match cmd {
         "events" => cmd_events(rest),
+        "plan" => cmd_plan(rest),
+        "check" => cmd_check(rest),
         "render" => cmd_render(rest),
         "analyze" => cmd_analyze(rest),
         "scaffold" => cmd_scaffold(rest),

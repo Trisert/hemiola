@@ -4,6 +4,15 @@ use serde_json::Value;
 
 pub const GUEST_LIB: &str = include_str!("../guest/strudel-guest.js");
 pub const CONVERTER: &str = include_str!("converter.js");
+pub const DAW_GUEST: &str = include_str!("../guest/daw-guest.js");
+pub const DAW_LIB: &str = include_str!("../../shared/daw.js");
+
+const DAW_EPILOGUE: &str = "if (!daw.hasProject()) { throw new Error('v2 project script must call daw.project(...)'); }\nreturn daw.toIR();";
+
+/// v2 scripts opt in with a `// @hemiola 2` directive or by using `daw.project(...)`.
+pub fn is_v2_source(source: &str) -> bool {
+    source.lines().any(|l| l.trim() == "// @hemiola 2") || source.contains("daw.project(")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileError {
@@ -11,11 +20,6 @@ pub struct CompileError {
     pub message: String,
     /// User-script location as (line, column), 1-based; None when outside the user source.
     pub location: Option<(u32, u32)>,
-}
-
-/// Number of source lines prepended before the user's script (guest lib + separator newline).
-fn user_line_offset() -> u32 {
-    GUEST_LIB.matches('\n').count() as u32 + 1
 }
 
 fn user_line_count(source: &str) -> u32 {
@@ -93,8 +97,7 @@ fn map_message(raw: &str, offset: u32, line_count: u32) -> String {
     result
 }
 
-fn detailed_from_diag(d: &Diagnostic, source: &str) -> CompileError {
-    let offset = user_line_offset();
+fn detailed_from_diag(d: &Diagnostic, source: &str, offset: u32, v2: bool) -> CompileError {
     let lines = user_line_count(source);
     let location = d
         .location
@@ -102,13 +105,68 @@ fn detailed_from_diag(d: &Diagnostic, source: &str) -> CompileError {
     let raw = d.message_lossy();
     let mut message = map_message(&raw, offset, lines);
     if raw.contains("has already been declared") {
-        message.push_str("\nHint: this identifier likely clashes with a Strudel export in the guest scope (e.g. signal); rename the variable.");
+        if v2 {
+            message.push_str("\nHint: this identifier is already declared (in v2 only daw/strudel/music are reserved globals; check earlier top-level declarations).");
+        } else {
+            message.push_str("\nHint: this identifier likely clashes with a Strudel export in the guest scope (e.g. signal); rename the variable.");
+        }
     }
     CompileError {
         kind: d.kind.to_string(),
         message,
         location,
     }
+}
+
+fn run_guest(prefix: &str, source: &str, epilogue: &str, v2: bool) -> Result<Value, CompileError> {
+    let offset = prefix.matches('\n').count() as u32;
+    let program = format!("{prefix}{source}\n{epilogue}");
+    let runtime = Runtime::make().limits(Limits {
+        timeout_ms: Some(8000),
+        max_output_bytes: Some(4_000_000),
+        max_source_bytes: Some(4_000_000),
+        ..Default::default()
+    });
+    let outcome = runtime.execute(program.as_str());
+    outcome.json().map_err(|d| detailed_from_diag(&d, source, offset, v2))
+}
+
+fn v2_prefix() -> String {
+    format!("{DAW_GUEST}\n{DAW_LIB}\nconst daw = createDaw();\n")
+}
+
+/// Execute a v2 DAW script and return its raw ProjectIR JSON (no Rust-side validation yet).
+pub fn compile_project_ir(source: &str) -> Result<Value, CompileError> {
+    if source.trim().is_empty() {
+        return Err(CompileError { kind: "ExecutionFailure".into(), message: "empty project script".into(), location: None });
+    }
+    if !is_v2_source(source) {
+        return Err(CompileError {
+            kind: "ExecutionFailure".into(),
+            message: "not a v2 ProjectIR script (missing daw.project(...) or // @hemiola 2)".into(),
+            location: None,
+        });
+    }
+    let prefix = v2_prefix();
+    let value = run_guest(&prefix, source, DAW_EPILOGUE, true)?;
+    if !value.is_object() {
+        return Err(CompileError {
+            kind: "ExecutionFailure".into(),
+            message: "v2 script did not return a ProjectIR object (call daw.project(...))".into(),
+            location: None,
+        });
+    }
+    Ok(value)
+}
+
+/// Execute and validate a v2 DAW script, returning ProjectIR v1.
+pub fn compile_ir_detailed(source: &str) -> Result<Value, CompileError> {
+    let value = compile_project_ir(source)?;
+    if let Err(issues) = crate::ir::validate(&value) {
+        let message = issues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+        return Err(CompileError { kind: "ValidationError".into(), message, location: None });
+    }
+    Ok(value)
 }
 
 pub fn compile_song_detailed(source: &str) -> Result<Value, CompileError> {
@@ -119,18 +177,16 @@ pub fn compile_song_detailed(source: &str) -> Result<Value, CompileError> {
             location: None,
         });
     }
-    let program = format!("{GUEST_LIB}\n{source}\n{CONVERTER}");
-    let runtime = Runtime::make().limits(Limits {
-        timeout_ms: Some(8000),
-        max_output_bytes: Some(2_000_000),
-        max_source_bytes: Some(4_000_000),
-        ..Default::default()
-    });
-    let outcome = runtime.execute(program.as_str());
-    let value = match outcome.json() {
-        Ok(v) => v,
-        Err(d) => return Err(detailed_from_diag(&d, source)),
-    };
+    if is_v2_source(source) {
+        let ir = compile_ir_detailed(source)?;
+        return crate::bridge::ir_to_song(&ir).map_err(|e| CompileError {
+            kind: "BridgeError".into(),
+            message: e,
+            location: None,
+        });
+    }
+    let prefix = format!("{GUEST_LIB}\n");
+    let value = run_guest(&prefix, source, CONVERTER, false)?;
     if value.get("events").and_then(Value::as_array).is_none() {
         return Err(CompileError {
             kind: "ExecutionFailure".into(),
@@ -167,6 +223,73 @@ mod tests {
         assert_eq!(err.kind, "ParseError");
         assert!(err.message.contains("has already been declared"));
         assert!(err.message.contains("rename the variable"));
+    }
+
+    #[test]
+    fn v2_daw_script_compiles_to_ir_and_song() {
+        let src = r#"
+// @hemiola 2
+const signal = 42
+const stack = 'no collision'
+const proj = daw.project({ title: 'V2 Test', tempo: 120, bars: 2 })
+proj.send('echo', { type: 'delay', timeBeats: 0.75, feedback: 0.3 })
+proj.channel('bass', { synth: 'pluck', gainDb: -6, cutoff: 1200, groove: { swing: 0.2, humanize: 0.004 } })
+proj.channel('kick', { synth: 'kick', gainDb: -3 })
+const beats = proj.pattern('beats', { bars: 1 })
+  .steps('kick', 'x...x...x...x...')
+const line = proj.pattern('line', { bars: 1 })
+  .notes('bass', [
+    { beat: 0, dur: 0.5, note: 'c2', vel: 0.9 },
+    { beat: 1, dur: 0.5, note: 'eb2', vel: 0.7 },
+  ])
+const arp = proj.pattern('arp', { bars: 1 })
+  .fromStrudel('bass', strudel.note('c4 e4 g4').gain(0.5))
+proj.clip(beats, { bar: 0, repeat: 2 })
+proj.clip(line, { bar: 0, repeat: 2 })
+proj.clip(arp, { bar: 1, repeat: 1, transpose: 12 })
+proj.automate('bass.cutoff', [{ bar: 1, val: 3000, curve: 'exp' }])
+"#;
+        let ir = compile_ir_detailed(src).unwrap();
+        assert_eq!(ir["irVersion"], 1);
+        assert_eq!(ir["meta"]["title"], "V2 Test");
+        assert_eq!(ir["patterns"]["beats"]["notes"].as_array().unwrap().len(), 4);
+        assert_eq!(ir["patterns"]["arp"]["notes"].as_array().unwrap().len(), 3);
+        let song = compile_song_detailed(src).unwrap();
+        assert_eq!(song["title"], "V2 Test");
+        assert_eq!(song["tempo"], 120.0);
+        let events = song["events"].as_array().unwrap();
+        // 2 bars: beats 4*2=8, line 2*2=4, arp 3 = 15
+        assert_eq!(events.len(), 15, "events: {events:?}");
+        assert!(events.iter().any(|e| e["track"] == "bass" && e["cutoff"] == 1200.0));
+        assert!(events.iter().all(|e| e["start"].as_f64().unwrap() < 4.0));
+    }
+
+    #[test]
+    fn v2_compile_error_maps_user_line() {
+        let src = "// @hemiola 2\nconst proj = daw.project({ title: 'T', tempo: 120, bars: 1 })\nthis is broken\n";
+        let err = compile_ir_detailed(src).unwrap_err();
+        assert_eq!(err.kind, "ParseError");
+        assert_eq!(err.location.map(|(l, _)| l), Some(3));
+    }
+
+    #[test]
+    fn v2_signal_is_free_and_validation_reports_path() {
+        let ok_src = "// @hemiola 2\nconst signal = 1\nconst proj = daw.project({ title: 'T', tempo: 120, bars: 1 })\n";
+        assert!(compile_ir_detailed(ok_src).is_ok());
+        let bad_src = "// @hemiola 2\nconst proj = daw.project({ title: 'T', tempo: 120, bars: 1 })\nproj.channel('a', { bus: 'nope' })\n";
+        let err = compile_ir_detailed(bad_src).unwrap_err();
+        assert_eq!(err.kind, "ExecutionFailure");
+        assert!(err.message.to_lowercase().contains("bus"), "{}", err.message);
+        // Rust-side validation errors also carry precise paths when an IR bypasses DSL checks.
+        let bad_ir = serde_json::json!({
+            "irVersion": 1,
+            "meta": {"title":"T","tempo":120,"timeSig":[4,4],"bars":1,"durationSec":2.0,"swing":0},
+            "mixer": {"master":{"gainDb":0,"ceilingDb":-1},"sends":[],"buses":[]},
+            "channels": [{"id":"a","bus":"nope","gainDb":0,"pan":0,"sends":{}}],
+            "patterns": {}, "playlist": [], "automation": []
+        });
+        let issues = crate::ir::validate(&bad_ir).unwrap_err();
+        assert!(issues.iter().any(|i| i.path == "channels[0].bus"), "{issues:?}");
     }
 
     #[test]

@@ -7,7 +7,7 @@ description: Compose, render and iterate on songs with Hemiola (the `hem` CLI, N
 
 Hemiola turns a **PsychoScript** song script (Strudel patterns + mini-notation) into timed events, rendered by **Blood** (`pkg/audio` voices, wasm32 or native cdylib) at 48 kHz.
 
-**Learn it from the tool first:** `hem guide` (topics: `start`, `scripting`, `mini`, `patterns`, `cli`, `daemon`, `mcp`, `troubleshooting`, `examples`) and `hem describe <command|topic>`. Over MCP call `hemiola_guide {topic}`. Read `references/scripting.md`, `references/patterns.md`, `references/daemon-mcp.md` when going deeper.
+**Learn it from the tool first:** `hem guide` (topics: `start`, `scripting`, `mini`, `patterns`, `cli`, `daemon`, `mcp`, `troubleshooting`, `examples`) and `hem describe <command|topic>`. Over MCP call `hemiola_guide {topic}`. Read `references/scripting.md`, `references/patterns.md`, `references/daemon-mcp.md`, `references/project-ir.md` (v2 headless projects) when going deeper.
 
 **Start from a scaffold, compile to check events, then render and analyze.** Never guess event counts or audio levels: return real numbers.
 
@@ -48,7 +48,9 @@ hem daemon stop
 - `session render` caches PCM per revision (`cached: true` on repeat).
 - MCP stdio server: `hem mcp` — tools `hemiola_guide`, `session_list`, `song_status`, `song_source`, `song_reset`, `song_script`, `song_events`, `song_render`, `song_snapshot_save`, `song_snapshot_list`, `song_snapshot_restore`.
 
-## Song script contract
+## Legacy v1 song script contract
+
+(v2 headless ProjectIR projects: see `references/project-ir.md` — `// @hemiola 2`, only `daw`/`strudel`/`music` globals, `hem plan`/`hem check`.)
 
 The script must define four top-level `const`s: `title`, `tempo`, `durationSec`, `tracks`.
 
@@ -100,4 +102,4 @@ const tracks = [
 - No samples, effects, MIDI or live input yet; sound is 4 `pkg/audio` voices (FM, PluckVoice, CinemaDrum, ChipOsc hat).
 - Dependencies: native host needs Rust 1.99.1 + Blood 0.0.19+ at build time (no Node/npm at runtime). Node host needs `npm --prefix runtime install` (psychoscript + fraction.js). Blood and Bun are only needed to rebuild engine/browser bundle.
 
-More detail: [references/scripting.md](references/scripting.md) · [references/patterns.md](references/patterns.md) · [references/daemon-mcp.md](references/daemon-mcp.md)
+More detail: [references/scripting.md](references/scripting.md) · [references/patterns.md](references/patterns.md) · [references/daemon-mcp.md](references/daemon-mcp.md) · [references/project-ir.md](references/project-ir.md)

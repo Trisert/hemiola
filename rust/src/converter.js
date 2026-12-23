@@ -1,4 +1,3 @@
-
 if (typeof title === 'undefined') { throw new Error('song script must define title'); }
 if (typeof tempo === 'undefined') { throw new Error('song script must define tempo'); }
 if (typeof durationSec === 'undefined') { throw new Error('song script must define durationSec'); }

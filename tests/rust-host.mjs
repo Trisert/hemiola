@@ -117,6 +117,34 @@ try {
   assert(fs.existsSync(scaffoldPath) && fs.readFileSync(scaffoldPath, 'utf8').includes('Blood on the Grid'), 'scaffold');
   console.log('guide/describe/analyze/scaffold OK');
 
+  // 2b. v2 headless ProjectIR DSL: plan/check/events/render
+  const v2Path = path.join(root, 'examples/v2-headless.js');
+  const v2Plan = parse(must(['plan', v2Path]));
+  assert(v2Plan.irVersion === 1 && v2Plan.title === 'Neon Headless' && v2Plan.bars === 8 && v2Plan.channels.length === 5, 'v2 plan');
+  assert(v2Plan.patterns.bass.notes === 16 && v2Plan.automation.length === 2, 'v2 plan patterns/automation');
+  const v2Check = parse(must(['check', v2Path]));
+  assert(v2Check.ok === true && v2Check.format === 'v2' && v2Check.totals.clips === 5, 'v2 check');
+  const v2Events = parse(must(['events', v2Path, '--format', 'json']));
+  assert(v2Events.title === 'Neon Headless' && v2Events.events.length === 296, 'v2 events count ' + v2Events.events.length);
+  assert(v2Events.events.some((e) => e.track === 'pad' && e.cutoff === 2200 && e.attack === 0.35), 'v2 channel params in events');
+  const v2Wav = path.join(tmpDir, 'v2.wav');
+  const v2Rep = parse(must(['render', v2Path, '-o', v2Wav]));
+  assert(v2Rep.events === 296 && v2Rep.frames === 837818 && v2Rep.peak > 0.1, 'v2 render');
+  assert(fs.readFileSync(v2Wav).readInt16LE(fs.statSync(v2Wav).size - 2) === 0, 'v2 render ends at zero');
+  const v2BadFile = path.join(tmpDir, 'v2-bad.js');
+  fs.writeFileSync(v2BadFile, "// @hemiola 2\nconst proj = daw.project({ title: 'Bad', tempo: 120, bars: 1 })\nproj.channel('a', { bus: 'nope' })\n");
+  const v2Bad = exe(['check', v2BadFile]);
+  assert(v2Bad.status === 1, 'v2 invalid check exit 1');
+  const v2BadJson = parse(v2Bad.stdout);
+  assert(v2BadJson.ok === false && v2BadJson.errors[0].message.includes('unknown bus'), 'v2 check error payload');
+  const v2Syntax = path.join(tmpDir, 'v2-syntax.js');
+  fs.writeFileSync(v2Syntax, "// @hemiola 2\nconst proj = daw.project({ title: 'T', tempo: 120, bars: 1 })\nthis is broken\n");
+  const v2Syn = exe(['check', v2Syntax]);
+  assert(v2Syn.status === 1 && parse(v2Syn.stdout).errors[0].location.line === 3, 'v2 syntax location');
+  const v1Plan = parse(must(['plan', path.join(root, 'examples/groove.js')]));
+  assert(v1Plan.format === 'v1' && v1Plan.events === 189, 'v1 plan fallback');
+  console.log('v2 ProjectIR DSL plan/check/render OK', { events: v2Events.events.length, peak: v2Rep.peak });
+
   // 3. daemon + sessions + snapshots + rollback + cached render
   const st0 = parse(must(['session', 'status']));
   assert(st0.title === 'Blood on the Grid' && st0.events === 124 && st0.rev === 1, 'initial rust session');

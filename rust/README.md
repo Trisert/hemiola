@@ -8,6 +8,8 @@ Native Rust implementation of the Hemiola host, following Baku's architecture: *
 
 - `hem doctor` — compiles and renders the demo song in-process
 - `hem events <song.js> [--format summary|json]`
+- `hem plan <song.js>` / `hem check <song.js>` — ProjectIR v1 v2 headless projects (plan summary / JSON validation)
+- v2 projects (`// @hemiola 2` or `daw.project(...)`): clean namespace (`daw`, `strudel`, `music`), channels/patterns/playlist/automation; rendered through a temporary v1 bridge until engine S2 (`docs/PROJECT_IR_V1.md`, `docs/ENGINE_V2.md`)
 - `hem render <song.js> [-o out.wav] [--json song.json] [--quiet]`
 - `hem analyze <file.wav>`
 - `hem scaffold <out.js>`
@@ -43,20 +45,21 @@ cd runtime && node scripts/build-guest.mjs && cd ..
 node rust/scripts/build-guest.mjs
 ```
 
-`src/converter.js` is the guest-side hap→event converter (kept in sync with `CONVERTER` in `runtime/src/run.js`; raw JS, not a template literal). It applies deterministic per-track groove options (`swing`, `humanize`, `humanizeGain`) to event `start`/`gain` before producing Song JSON.
+`src/converter.js` is generated from `shared/converter.js` (`node scripts/build-converter.mjs`), the single source also used by `runtime/src/run.js` via `runtime/src/converter-source.js`. It applies deterministic per-track groove options (`swing`, `humanize`, `humanizeGain`) and FX fields before producing Song JSON.
 
 ## Architecture
 
 - **PsychoScript**: `psychoscript = "=0.10.3"` crate (`compiler` feature), same engine family Baku embeds. The Rust engine has no `globalObject` option, so `rust/guest/strudel-guest.js` prepends a guest `globalThis = {}` plus in-guest `performance`/`console` stubs and destructures all 883 Strudel exports into top-level bindings.
 - **Engine**: `build.rs` compiles `../engine` to a native cdylib (`libhem_engine.so`, pkg/audio voices at 48 kHz) and Rust calls `render_events` directly via `extern "C"` — no wasm runtime. Event records are 64 bytes (timing/freq/gain/timbre + FM ADSR + per-event 2-pole low-pass cutoff + 4-tap feedback echo). Both native and wasm builds apply a 10 ms fade-out at the end so release tails cut by `durationSec` end at zero.
 - **Workspace**: `serve` exposes `/songs/<name>` from the repo `songs/` folder; open `http://127.0.0.1:8140/?song=songs/<name>.js` to load a saved track (default loads the demo).
+- **ProjectIR v1**: `src/ir.rs` validates the IR with precise paths; `src/bridge.rs` expands validated IR to legacy events; `shared/daw.js` is the guest-side DSL; `guest/daw-guest.js` exposes only `strudel`/`music` (no Strudel globals).
 - **Daemon**: `src/daemon.rs` Unix-socket NDJSON RPC (`$SB_DAEMON_SOCK` or `$TMPDIR/hemiola-<uid>.sock`, 0600) + auto-spawn serialized by `<socket>.lock`; `src/sessions.rs` holds sessions/snapshots/PCM cache with sha256 `sourceHash` and user-relative error locations (`{line,column}`); `src/mcp.rs` speaks MCP stdio over that RPC; `src/serve.rs` is a small std-only HTTP server for the browser workspace.
 - **Parity**: demo Song JSON is byte-for-byte equal to the Node runtime (124 events, 4 tracks); native vs wasm PCM differs by at most 1 LSB on 98 of 384000 samples; CLI JSON shapes (doctor, daemon start/stop, session errors/sourceHash, render paths) and guide text match the Node host (`tests/rust-host.mjs` enforces guide equality).
 
 ## Tests
 
 ```sh
-cd rust && cargo test --lib          # 34 unit tests (guide/analyze/song/sessions/daemon/mcp/serve)
+cd rust && cargo test --lib          # 49 unit tests (guide/analyze/song/ir/bridge/sessions/daemon/mcp/serve)
 cd .. && node tests/rust-host.mjs    # full parity E2E: compile/render/doctor, guide/analyze/scaffold,
                                      # daemon sessions/snapshots/rollback/cache, MCP, static HTTP serve
 ```

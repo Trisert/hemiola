@@ -7,3 +7,5 @@ pub mod mcp;
 pub mod guide;
 pub mod analyze;
 pub mod serve;
+pub mod ir;
+pub mod bridge;

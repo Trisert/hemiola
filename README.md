@@ -112,11 +112,12 @@ A **PsychoScript** song script using **Strudel** pattern combinators and real **
 - `rust/` — **native Rust host**: `hem` embeds the Rust `psychoscript` crate (like Baku) and links the Blood native engine cdylib; full CLI, daemon/sessions/snapshots, MCP stdio server and static serve — see `rust/README.md`
 - `lib/guide.mjs` — in-tool guide source for `hem guide`/`hemiola_guide`; `rust/scripts/gen-guide.mjs` generates `rust/src/guide.rs` so both hosts return identical guide text
 - `daemon/` — warm daemon (Unix socket NDJSON RPC, sessions, snapshots, rollback, PCM cache) + stdio MCP server; see `daemon/README.md`
-- `examples/` — extra song scripts (`minimal.js`, `ambient.js`, `breakbeat.js`, `groove.js`)
+- `examples/` — extra song scripts (`minimal.js`, `ambient.js`, `breakbeat.js`, `groove.js`, `v2-headless.js`)
 - `spikes/` — `mini-ps/` mini-notation PsychoScript patch + report; `audio-wasm/` Blood `pkg/audio` wasm32 spike
 - `skills/hemiola/` — agent skill (`SKILL.md` + `references/scripting.md`, `patterns.md`, `daemon-mcp.md`)
 - `tests/` — browser E2E (`e2e.mjs`), CLI E2E (`cli.mjs`), daemon+MCP E2E (`daemon-mcp.mjs`), screenshot, demo WAV
-- `docs/ABI.md` — contracts between runtime, engine and UI
+- `shared/` — `converter.js` (single-source legacy v1 converter) and `daw.js` (ProjectIR v1 DSL builder)
+- `docs/ABI.md` — contracts between runtime, engine and UI; `docs/PROJECT_IR_V1.md` — v2 IR/DSL; `docs/ENGINE_V2.md` — stereo/mixer engine design
 
 ## Agent CLI
 
@@ -126,9 +127,15 @@ hem guide [topic]            # start, scripting, mini, patterns, cli, daemon, mc
 hem describe render          # details for a command or topic
 hem scaffold songs/my-track.js
 hem events songs/my-track.js --format summary
+hem plan songs/my-track.js   # v2 ProjectIR plan (v1 summary fallback)
+hem check songs/my-track.js  # JSON validation, exit 1 with structured errors
 hem render songs/my-track.js -o out/my-track.wav --json out/my-track.json
 hem analyze out/my-track.wav
 ```
+
+### Headless v2 projects (ProjectIR v1)
+
+The new code-first project DSL is headless (native Rust host): `// @hemiola 2`, only `daw`, `strudel`, `music` globals (no 883 Strudel top-level collisions), channels / patterns / playlist / automation / mixer. `hem plan` + `hem check` inspect and validate; `hem render` currently uses a temporary v1 bridge (`docs/PROJECT_IR_V1.md`, `examples/v2-headless.js`, engine design in `docs/ENGINE_V2.md`). Legacy v1 scripts remain compatible; the browser workspace is parked for now.
 
 ### Warm daemon, sessions and MCP (Baku-style)
 

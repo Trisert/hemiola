@@ -82,6 +82,20 @@ PsychoScript is a strict JS subset:
 - top-level await is available; the script runs to completion
 - scripts are recompiled whole on every Run (no REPL cells)
 
+## v2 headless projects (ProjectIR v1, native Rust host)
+Use `// @hemiola 2` (or call `daw.project(...)`) to opt into the code-first project DSL:
+only `daw`, `strudel`, `music` are provided as globals (no 883 Strudel top-level collisions).
+const proj = daw.project({ title: 'Night Drive', tempo: 124, bars: 32, swing: 0.08 })
+proj.send('verb', { type: 'reverb', decay: 2.4 })            // validated; audible in engine S2
+proj.bus('drums', { gainDb: -1.5 })
+proj.channel('kick', { synth: 'kick', bus: 'drums', gainDb: -6, groove: { humanize: 0.004 } })
+proj.pattern('hook', { bars: 1 }).notes('bass', [{ beat: 0, dur: 1.5, note: 'c2', vel: 0.9 }])
+proj.pattern('arp', { bars: 2 }).fromStrudel('pad', strudel.note('c4 [e4 g4]').gain('0.9 0.7'))
+proj.clip('hook', { bar: 0, repeat: 4 })
+proj.automate('pad.cutoff', [{ bar: 0, val: 900 }, { bar: 16, val: 2600, curve: 'exp' }])
+Commands: hem plan <file>, hem check <file> (JSON errors with paths), hem events/render/analyze.
+See examples/v2-headless.js and docs/PROJECT_IR_V1.md. v2 is Rust-host only for now; v1 stays compatible.
+
 ## Arrangement & QA
 - Vary sections (slowcat/arrange/rep/silence) and use different gains/patterns across the arc; avoid repeating one loop unchanged for the whole track.
 - Make chord names match the actual notes (e.g. Am9 needs G and B, not only A C E B).
@@ -131,7 +145,10 @@ hem render <song.js> [-o out.wav] [--json song.json] [--sr 48000] [--quiet]
 
 hem events <song.js> [--format summary|json]
   summary: title/tempo/durationSec/events/tracks counts/first 5 events.
-  json: full Song JSON.
+  json: full Song JSON (v2 scripts are expanded through the temporary v1 bridge).
+
+hem plan <song.js>              v2 ProjectIR: channels/patterns/playlist/automation/totals (v1 summary fallback).
+hem check <song.js>             JSON validation {ok, format, ...}; exit 1 with structured errors on failure.
 
 hem scaffold <out.js>           Copy the demo song to <out.js>.
 hem analyze <file.wav>          PCM16 WAV stats: channels, sampleRate, frames, durationSec, peak, rms, peakDb, rmsDb, silentPct.
@@ -224,7 +241,7 @@ const tracks = [
   { name: 'lead', timbre: 0, gain: 0.38, pat: lead },
 ]
 
-More examples in examples/ (minimal.js, ambient.js, breakbeat.js, groove.js — see groove.js for swing/humanize/accents, FM attack/release, cutoff and echo, plus A/B sections).
+More examples in examples/ (minimal.js, ambient.js, breakbeat.js, groove.js — v1 FX/groove; v2-headless.js — ProjectIR v1 DSL with channels/patterns/playlist/automation).
 Test any example: hem events examples/ambient.js && hem render examples/ambient.js -o out/ambient.wav && hem analyze out/ambient.wav"##;
 
 fn topic_text(key: &str) -> Option<&'static str> {
@@ -261,6 +278,8 @@ fn alias_target(key: &str) -> Option<&'static str> {
         "scaffold" => Some("cli"),
         "doctor" => Some("cli"),
         "serve" => Some("cli"),
+        "plan" => Some("cli"),
+        "check" => Some("cli"),
         "song_script" => Some("mcp"),
         "song_render" => Some("mcp"),
         "song_status" => Some("mcp"),

@@ -38238,9 +38238,8 @@ Please check with "npm ls @strudel/pattern".\`);
 })();
 `;
 
-  // src/run.js
-  var CONVERTER = `
-if (typeof title === 'undefined') { throw new Error('song script must define title'); }
+  // src/converter-source.js
+  var CONVERTER = `if (typeof title === 'undefined') { throw new Error('song script must define title'); }
 if (typeof tempo === 'undefined') { throw new Error('song script must define tempo'); }
 if (typeof durationSec === 'undefined') { throw new Error('song script must define durationSec'); }
 if (typeof tracks === 'undefined') { throw new Error('song script must define tracks'); }
@@ -38417,7 +38416,10 @@ for (const __sb_tr of tracks) {
 }
 __sb_events.sort((a, b) => a.start - b.start);
 return { title: __sb_title, tempo: __sb_tempo, durationSec: __sb_duration, events: __sb_events };
+
 `;
+
+  // src/run.js
   function mapRunError(err, source) {
     const rawMsg = String(err && err.message ? err.message : "psychoscript execution failed");
     const offset = (STRUDEL_LIB_SOURCE.match(/\n/g) || []).length + 1;
