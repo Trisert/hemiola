@@ -11,6 +11,6 @@ out += '        _ => None,\n    }\n}\n\n';
 out += 'pub fn guide_for(topic: Option<&str>) -> String {\n    let Some(topic) = topic else { return guide_overview(); };\n    let key = topic.trim().to_lowercase();\n    if let Some(s) = self::topic(&key) { return s.to_string(); }\n    let alias = match key.as_str() {\n';
 for (const [a, t] of Object.entries(aliases)) out += `        ${JSON.stringify(a)} => Some(${JSON.stringify(t)}),\n`;
 out += '        _ => None,\n    };\n    if let Some(t) = alias { if let Some(s) = self::topic(t) { return s.to_string(); } }\n    format!("Unknown topic: {topic}\\n\\n{}", guide_overview())\n}\n\n';
-out += 'pub fn guide_overview() -> String {\n    let mut s = String::from("Hemiola in-tool guide. Topics:\\n");\n    for t in GUIDE_ORDER { s.push_str(&format!("  hem-rs guide {t}\\n")); }\n    s.push_str("\\nUse: hem-rs guide <topic>   or   hem-rs describe <command|topic>\\nMCP: hemiola_guide {topic?}\\n");\n    s\n}\n';
+out += 'pub fn guide_overview() -> String {\n    let mut s = String::from("Hemiola in-tool guide. Topics:\\n");\n    for t in GUIDE_ORDER { s.push_str(&format!("  hem guide {t}\\n")); }\n    s.push_str("\\nUse: hem guide <topic>   or   hem describe <command|topic>\\nMCP: hemiola_guide {topic?}\\n");\n    s\n}\n';
 fs.writeFileSync('rust/src/guide.rs', out);
 console.log('guide.rs', out.length, 'topics', GUIDE_ORDER.length);

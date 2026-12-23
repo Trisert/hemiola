@@ -15,13 +15,15 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
    npm --prefix runtime install          # installs psychoscript + fraction.js (required)
    npm link                              # puts `hem` (and `sb`) on PATH; or: ln -s "$PWD/bin/hem.mjs" ~/.local/bin/hem
    (Blood 0.0.19+ and Bun are only needed to rebuild engine.wasm / song-runtime.js from source; both are committed.)
+   Optional native host (also named `hem`, same commands, no Node at runtime): with Rust 1.99.1 and Blood 0.0.19+ on PATH run
+   cd rust && cargo build --release && cd ..   (binary: rust/target/release/hem; put it on PATH instead of npm link)
 2. Add the skill: copy skills/hemiola into your agent's skills folder (OpenCode: ~/.config/opencode/skills/hemiola)
    including its references/ folder. Check that "hemiola" is listed in your available skills, otherwise refresh the
    skill list or ask the user to do so. Read skills/hemiola/SKILL.md and its references before writing songs.
 3. Connect it: use the hem CLI, or add the MCP server "hemiola" to ~/.config/opencode/opencode.json under
    mcp.servers:
    "hemiola": { "type": "local", "command": ["node", "<repo>/bin/hem.mjs", "mcp"], "cwd": "~", "pool": true }
-   (replace <repo> with the absolute clone path, or use ["hem","mcp"] if the CLI is on PATH).
+   (replace <repo> with the absolute clone path, or use ["hem","mcp"] if the Node or native CLI is on PATH).
    Tools: hemiola_guide, session_list, song_status, song_source, song_reset, song_script, song_events,
    song_render, song_snapshot_save/list/restore. The warm daemon starts automatically on first session/MCP call.
    A failed song_script rolls back: session state is unchanged.
@@ -70,6 +72,26 @@ hem analyze out/demo.wav
 hem serve 8140                            # open http://127.0.0.1:8140/
 ```
 
+### Native Rust host (optional, no Node at runtime)
+
+Hemiola ships two interchangeable hosts, both exposing the `hem` binary with identical commands and JSON shapes:
+
+- **Node host** (`bin/hem.mjs`): installed with `npm link` as `hem` (alias `sb`); reference implementation and browser-runtime build tool.
+- **Native Rust host** (`rust/`): Rust binary `hem` + embedded `psychoscript` crate + Blood native engine cdylib. No Node at runtime. Same CLI (`events`, `render`, `analyze`, `scaffold`, `guide`, `describe`, `serve`, `doctor`) plus daemon sessions/snapshots/rollback/cache and the 11-tool MCP server.
+
+Build the native host (requirements: **Rust 1.99.1**, pinned by `rust/rust-toolchain.toml`, and **Blood 0.0.19+** on PATH; `build.rs` fetches/builds the engine automatically):
+
+```sh
+cd rust
+cargo build --release           # builds target/engine-native/libhem_engine.so + target/release/hem
+./target/release/hem doctor
+./target/release/hem guide
+# put it on PATH instead of the Node CLI (only one `hem` can win):
+ln -s "$PWD/target/release/hem" ~/.local/bin/hem
+```
+
+Node is only needed for the Node reference host, rebuilding the browser bundle, and the tests. See `rust/README.md`.
+
 Optional rebuild tools: **Blood 0.0.19+** (engine wasm) and **Bun** (browser runtime bundle). `engine.wasm`, `song-runtime.js` and the vendored runtime are committed, so a normal install does not need them.
 
 ```sh
@@ -97,7 +119,7 @@ A **PsychoScript** song script using **Strudel** pattern combinators and real **
 - `runtime/` — PsychoScript + vendored Strudel (`@strudel/pattern`, patched `@strudel/mini`, `controls.mjs`), `src/run.js`, browser bundle `song-runtime.js`, `examples/demo-song.js`, `run-demo.mjs`
 - `web/` — static browser frontend (`index.html`, `style.css`, `app.js`), minimal dark theme: warm monochrome palette, Inter + IBM Plex Mono (`web/assets/fonts/`), hairline borders, restrained semantic accents
 - `bin/hem.mjs` — agent-first CLI (`hem`, alias `sb`): `render|events|scaffold|analyze|doctor|serve|guide|describe|daemon|session|mcp`
-- `rust/` — **native Rust host**: `hem-rs` embeds the Rust `psychoscript` crate (like Baku) and links the Blood native engine cdylib; full CLI, daemon/sessions/snapshots, MCP stdio server and static serve — see `rust/README.md`
+- `rust/` — **native Rust host**: `hem` embeds the Rust `psychoscript` crate (like Baku) and links the Blood native engine cdylib; full CLI, daemon/sessions/snapshots, MCP stdio server and static serve — see `rust/README.md`
 - `lib/guide.mjs` — in-tool guide shared by `hem guide` and MCP `hemiola_guide`
 - `daemon/` — warm daemon (Unix socket NDJSON RPC, sessions, snapshots, rollback, PCM cache) + stdio MCP server; see `daemon/README.md`
 - `examples/` — extra song scripts (`minimal.js`, `ambient.js`, `breakbeat.js`)
@@ -171,25 +193,25 @@ Hemiola is built to be learned from the tool, not only from the README:
 4. **Examples** — `runtime/examples/demo-song.js` + `examples/*.js`; `hem scaffold` gives a working starting point.
 5. **Self-check loop** — `hem doctor` → `hem events` → `hem render` → `hem analyze`; daemon snapshots/rollback make iteration safe for agents.
 
-## Rust port (native host)
+## Native Rust host
 
-`rust/` is the full native host port following Baku's architecture — Rust binary + `psychoscript` crate + Blood native engine (no Node at runtime):
+`rust/` is the full native host following Baku's architecture — Rust binary `hem` + embedded `psychoscript` crate + Blood native engine (no Node at runtime):
 
 ```sh
 cd rust
 cargo build --release          # needs Rust 1.99.1, Blood 0.0.19+ on PATH (build.rs builds libhem_engine.so)
-./target/release/hem-rs doctor
-./target/release/hem-rs events ../runtime/examples/demo-song.js --format summary
-./target/release/hem-rs render ../runtime/examples/demo-song.js -o ../out/demo-rs.wav
-./target/release/hem-rs guide
-./target/release/hem-rs serve 8140
+./target/release/hem doctor
+./target/release/hem events ../runtime/examples/demo-song.js --format summary
+./target/release/hem render ../runtime/examples/demo-song.js -o ../out/demo-rs.wav
+./target/release/hem guide
+./target/release/hem serve 8140
 # daemon/sessions/MCP have parity with the Node CLI:
-./target/release/hem-rs session status
-./target/release/hem-rs mcp
-cd .. && node tests/rust-host.mjs   # parity + daemon + MCP + serve E2E (uses debug binary)
+./target/release/hem session status
+./target/release/hem mcp
+cd .. && node tests/rust-host.mjs   # parity + daemon + MCP + serve E2E (uses rust/target/debug/hem)
 ```
 
-Ported: `events`, `render`, `analyze`, `scaffold`, `guide`, `describe`, `serve`, `doctor`, `daemon`, `session` (status/source/reset/events/script/render/snapshot), and `mcp` (11 tools). Demo Song JSON matches the Node runtime exactly (124 events); native vs wasm PCM differs by at most 1 LSB on 98/384000 samples. The Node CLI remains as reference/browser-runtime build tool; see `rust/README.md`.
+Full parity with the Node CLI: `events`, `render`, `analyze`, `scaffold`, `guide`, `describe`, `serve`, `doctor`, `daemon`, `session` (status/source/reset/events/script/render/snapshot), and `mcp` (11 tools). Demo Song JSON matches the Node runtime exactly (124 events); native vs wasm PCM differs by at most 1 LSB on 98/384000 samples. The Node CLI (`bin/hem.mjs`, aliases `hem`/`sb`) remains as reference and browser-runtime build tool; see `rust/README.md`.
 
 ## Verified
 

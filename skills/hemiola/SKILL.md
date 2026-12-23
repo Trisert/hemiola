@@ -1,11 +1,11 @@
 ---
 name: hemiola
-description: Compose, render and iterate on songs with Hemiola (the `hem` CLI), an agent-first Strudel-style pattern engine on PsychoScript + Blood. Use to write song scripts, produce WAV renders, preview in the browser workspace, or drive warm daemon sessions with snapshots, rollback and MCP tools.
+description: Compose, render and iterate on songs with Hemiola (the `hem` CLI, Node or native Rust host), an agent-first Strudel-style pattern engine on PsychoScript + Blood. Use to write song scripts, produce WAV renders, preview in the browser workspace, or drive warm daemon sessions with snapshots, rollback and MCP tools.
 ---
 
 # Hemiola
 
-Hemiola turns a **PsychoScript** song script (Strudel patterns + mini-notation) into timed events, rendered by **Blood** (`pkg/audio` voices compiled to wasm32) at 48 kHz.
+Hemiola turns a **PsychoScript** song script (Strudel patterns + mini-notation) into timed events, rendered by **Blood** (`pkg/audio` voices, wasm32 or native cdylib) at 48 kHz.
 
 **Learn it from the tool first:** `hem guide` (topics: `start`, `scripting`, `mini`, `patterns`, `cli`, `daemon`, `mcp`, `troubleshooting`, `examples`) and `hem describe <command|topic>`. Over MCP call `hemiola_guide {topic}`. Read `references/scripting.md`, `references/patterns.md`, `references/daemon-mcp.md` when going deeper.
 
@@ -13,7 +13,12 @@ Hemiola turns a **PsychoScript** song script (Strudel patterns + mini-notation) 
 
 ## Setup check
 
-If `hem` is missing: `npm --prefix runtime install` (dependencies) and `npm link` from the repo root (or run `node <repo>/bin/hem.mjs`). Verify with `hem doctor`.
+Two interchangeable hosts expose the same `hem` CLI and JSON shapes:
+
+- **Node host**: `npm --prefix runtime install` (dependencies) and `npm link` from the repo root (or run `node <repo>/bin/hem.mjs`). Reference implementation + browser-runtime build tool.
+- **Native Rust host**: `cd rust && cargo build --release` (needs Rust 1.99.1 + Blood 0.0.19+ on PATH) → `rust/target/release/hem`. No Node at runtime; full CLI, daemon/sessions/MCP/serve parity.
+
+Verify with `hem doctor` (whichever `hem` is on PATH). Only one `hem` binary wins on PATH.
 
 ## Commands
 
@@ -92,6 +97,6 @@ const tracks = [
 - Scripts are recompiled whole on every Run — no REPL cell semantics.
 - Engine sample rate is fixed at **48000 Hz**; `audio.SR` voices require it.
 - No samples, effects, MIDI or live input yet; sound is 4 `pkg/audio` voices (FM, PluckVoice, CinemaDrum, ChipOsc hat).
-- Dependencies: `npm --prefix runtime install` (psychoscript + fraction.js). Blood 0.0.19+ and Bun are only needed to rebuild engine/browser bundle.
+- Dependencies: Node host needs `npm --prefix runtime install` (psychoscript + fraction.js); native host needs Rust 1.99.1 + Blood 0.0.19+ at build time. Blood and Bun are only needed to rebuild engine/browser bundle.
 
 More detail: [references/scripting.md](references/scripting.md) · [references/patterns.md](references/patterns.md) · [references/daemon-mcp.md](references/daemon-mcp.md)

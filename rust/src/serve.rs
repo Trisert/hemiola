@@ -13,7 +13,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 pub fn serve_http(port: u16, root: &Path) -> Result<(), String> {
     let addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&addr).map_err(|e| format!("failed to bind {addr}: {e}"))?;
-    println!("hem-rs dev server: http://127.0.0.1:{port}/");
+    println!("hem dev server: http://127.0.0.1:{port}/");
     let _ = std::io::stdout().flush();
 
     let root = root.to_path_buf();

@@ -2,7 +2,7 @@
 
 ## Warm daemon
 
-Socket: `$SB_DAEMON_SOCK` or `$TMPDIR/hemiola-<uid>.sock` (0600). Auto-starts on first session/MCP call.
+Socket: `$SB_DAEMON_SOCK` or `$TMPDIR/hemiola-<uid>.sock` (0600). Auto-starts on first session/MCP call. The Node (`daemon/`) and native Rust (`rust/src/daemon.rs`) daemons are protocol-compatible and expose the same CLI and JSON shapes under the same `hem` binary name (only one `hem` on PATH at a time).
 
 ```sh
 hem daemon start | status | stop
@@ -24,7 +24,7 @@ hem session list
 - `session render` caches PCM per revision (`cached:true` on recompute-free repeats).
 - Snapshot restore reverts source + compiled song and increments `rev`.
 
-## MCP tools (`hem mcp`, stdio JSON-RPC)
+## MCP tools (`hem mcp`, stdio JSON-RPC; Node and native Rust hosts)
 
 | Tool | Args | Result |
 |---|---|---|
@@ -46,4 +46,4 @@ OpenCode config under `mcp.servers`:
 "hemiola": { "type": "local", "command": ["hem", "mcp"], "cwd": "~", "pool": true }
 ```
 
-If `hem` is not on PATH: `["node", "/abs/path/to/hemiola/bin/hem.mjs", "mcp"]`.
+If `hem` is not on PATH: use `["node", "/abs/path/to/hemiola/bin/hem.mjs", "mcp"]` (Node host) or `["/abs/path/to/hemiola/rust/target/release/hem", "mcp"]` (native Rust host, no Node runtime).

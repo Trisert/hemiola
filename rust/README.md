@@ -1,21 +1,21 @@
-# Hemiola Rust host (native port)
+# Hemiola native Rust host
 
-Native Rust port of the Hemiola host, following Baku's architecture: **Rust binary + embedded `psychoscript` crate + Blood native engine**. No Node/Bun is required at runtime.
+Native Rust implementation of the Hemiola host, following Baku's architecture: **Rust binary + embedded `psychoscript` crate + Blood native engine**. No Node/Bun is required at runtime.
 
-## Commands (parity with the Node `hem` CLI)
+## Commands (parity with the Node host)
 
-`hem-rs` implements the full host surface:
+`hem` (built from `rust/`) implements the full host surface, with the same binary name, commands and JSON shapes as the Node host (`bin/hem.mjs`):
 
-- `hem-rs doctor` — compiles and renders the demo song in-process
-- `hem-rs events <song.js> [--format summary|json]`
-- `hem-rs render <song.js> [-o out.wav] [--json song.json] [--quiet]`
-- `hem-rs analyze <file.wav>`
-- `hem-rs scaffold <out.js>`
-- `hem-rs guide [topic]` / `hem-rs describe <command|topic>`
-- `hem-rs serve [port]` — static HTTP workspace (same routes as `scripts/serve.mjs`)
-- `hem-rs daemon start|stop|status` (hidden `daemon serve --sock PATH` used for auto-spawn)
-- `hem-rs session list|status|source|reset|events|script|render|snapshot save|list|restore [--name N]` — warm Unix-socket daemon with snapshots, rollback-on-failure and PCM cache
-- `hem-rs mcp` — stdio MCP server (`hemiola_guide`, `session_list`, `song_status`, `song_source`, `song_reset`, `song_script`, `song_events`, `song_render`, `song_snapshot_save/list/restore`)
+- `hem doctor` — compiles and renders the demo song in-process
+- `hem events <song.js> [--format summary|json]`
+- `hem render <song.js> [-o out.wav] [--json song.json] [--quiet]`
+- `hem analyze <file.wav>`
+- `hem scaffold <out.js>`
+- `hem guide [topic]` / `hem describe <command|topic>`
+- `hem serve [port]` — static HTTP workspace (same routes as `scripts/serve.mjs`)
+- `hem daemon start|stop|status` (hidden `daemon serve --sock PATH` used for auto-spawn)
+- `hem session list|status|source|reset|events|script|render|snapshot save|list|restore [--name N]` — warm Unix-socket daemon with snapshots, rollback-on-failure and PCM cache
+- `hem mcp` — stdio MCP server (`hemiola_guide`, `session_list`, `song_status`, `song_source`, `song_reset`, `song_script`, `song_events`, `song_render`, `song_snapshot_save/list/restore`)
 
 ## Build
 
@@ -24,10 +24,12 @@ Needs Rust 1.99.1 (`rust-toolchain.toml`), Blood 0.0.19+ on PATH and the locked 
 ```sh
 cd rust
 cargo build --release
-./target/release/hem-rs doctor
-./target/release/hem-rs events ../runtime/examples/demo-song.js --format summary
-./target/release/hem-rs render ../runtime/examples/demo-song.js -o ../out/demo-rs.wav
-./target/release/hem-rs serve 8140
+./target/release/hem doctor
+./target/release/hem events ../runtime/examples/demo-song.js --format summary
+./target/release/hem render ../runtime/examples/demo-song.js -o ../out/demo-rs.wav
+./target/release/hem serve 8140
+# only one `hem` is visible on PATH at a time; use rust/target/release/hem or symlink it
+# to ~/.local/bin/hem if you prefer the native host over the Node CLI.
 ```
 
 Regenerate generated Rust pieces after changing guides/runtime:

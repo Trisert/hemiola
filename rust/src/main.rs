@@ -1,4 +1,4 @@
-//! hem-rs — native Hemiola CLI: Rust PsychoScript VM + native Blood engine,
+//! hem — native Hemiola CLI: Rust PsychoScript VM + native Blood engine,
 //! with guide/analyze/scaffold/serve, warm daemon sessions and MCP stdio server.
 
 use std::env;
@@ -66,7 +66,7 @@ fn cmd_events(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
-    let path = source_path.ok_or("usage: hem-rs events <song.js> [--format summary|json]")?;
+    let path = source_path.ok_or("usage: hem events <song.js> [--format summary|json]")?;
     let source = read_source(path)?;
     let song = song::compile_song(&source)?;
     if format == "json" {
@@ -123,7 +123,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
-    let src = source_path.ok_or("usage: hem-rs render <song.js> [-o out.wav] [--json song.json]")?;
+    let src = source_path.ok_or("usage: hem render <song.js> [-o out.wav] [--json song.json]")?;
     let default_out = {
         let stem = Path::new(&src).file_stem().and_then(|s| s.to_str()).unwrap_or("song");
         PathBuf::from("out").join(format!("{stem}.wav"))
@@ -215,20 +215,20 @@ fn cmd_guide(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_describe(args: &[String]) -> Result<(), String> {
-    let topic = args.first().ok_or("usage: hem-rs describe <command|topic> (e.g. render, session, song_script)")?;
+    let topic = args.first().ok_or("usage: hem describe <command|topic> (e.g. render, session, song_script)")?;
     println!("{}", guide::guide_for(Some(topic)));
     Ok(())
 }
 
 fn cmd_analyze(args: &[String]) -> Result<(), String> {
-    let file = args.first().ok_or("usage: hem-rs analyze <file.wav>")?;
+    let file = args.first().ok_or("usage: hem analyze <file.wav>")?;
     let v = analyze::analyze_wav(Path::new(file))?;
     print_json(&v);
     Ok(())
 }
 
 fn cmd_scaffold(args: &[String]) -> Result<(), String> {
-    let dest = args.first().ok_or("usage: hem-rs scaffold <out.js>")?;
+    let dest = args.first().ok_or("usage: hem scaffold <out.js>")?;
     let demo = demo_path();
     let content = fs::read_to_string(&demo).map_err(|e| format!("read {}: {e}", demo.display()))?;
     let p = PathBuf::from(dest);
@@ -281,7 +281,7 @@ fn cmd_daemon(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "serve" => {
-            // Hidden command used by ensure_daemon: hem-rs daemon serve --sock PATH
+            // Hidden command used by ensure_daemon: hem daemon serve --sock PATH
             let mut sock_path = sock;
             let mut i = 1;
             while i < args.len() {
@@ -295,7 +295,7 @@ fn cmd_daemon(args: &[String]) -> Result<(), String> {
             }
             daemon::serve_daemon(&sock_path, &demo)
         }
-        other => Err(format!("usage: hem-rs daemon start|stop|status ({other})")),
+        other => Err(format!("usage: hem daemon start|stop|status ({other})")),
     }
 }
 
@@ -332,7 +332,7 @@ fn cmd_session(args: &[String]) -> Result<(), String> {
             print_json(&daemon::call(&sock, &demo, "session.events", json!({"name": name, "format": format}))?);
         }
         "script" => {
-            let file = rest.first().ok_or("usage: hem-rs session script <file|-> [--name default]")?;
+            let file = rest.first().ok_or("usage: hem session script <file|-> [--name default]")?;
             let source = if file == "-" { read_stdin()? } else { read_source(file)? };
             match daemon::call(&sock, &demo, "session.script", json!({"name": name, "source": source})) {
                 Ok(res) => {
@@ -354,7 +354,7 @@ fn cmd_session(args: &[String]) -> Result<(), String> {
         }
         "render" => {
             let mut rest = rest;
-            let out = take_flag(&mut rest, "-o").or_else(|| rest.first().cloned()).ok_or("usage: hem-rs session render <out.wav> [--name default]")?;
+            let out = take_flag(&mut rest, "-o").or_else(|| rest.first().cloned()).ok_or("usage: hem session render <out.wav> [--name default]")?;
             let out_abs = fs::canonicalize(Path::new(&out).parent().unwrap_or(Path::new(".")))
                 .map(|p| p.join(Path::new(&out).file_name().unwrap_or_default()))
                 .unwrap_or_else(|_| std::env::current_dir().map(|d| d.join(&out)).unwrap_or_else(|_| PathBuf::from(&out)));
@@ -370,13 +370,13 @@ fn cmd_session(args: &[String]) -> Result<(), String> {
                 }
                 "list" => print_json(&daemon::call(&sock, &demo, "session.snapshot.list", json!({"name": name}))?),
                 "restore" => {
-                    let id = rest.get(1).ok_or("usage: hem-rs session snapshot restore <id|label> [--name default]")?;
+                    let id = rest.get(1).ok_or("usage: hem session snapshot restore <id|label> [--name default]")?;
                     print_json(&daemon::call(&sock, &demo, "session.snapshot.restore", json!({"name": name, "id": id}))?);
                 }
-                other => return Err(format!("usage: hem-rs session snapshot save|list|restore ({other})")),
+                other => return Err(format!("usage: hem session snapshot save|list|restore ({other})")),
             }
         }
-        other => return Err(format!("usage: hem-rs session <list|status|script|events|render|source|reset|snapshot> ({other})")),
+        other => return Err(format!("usage: hem session <list|status|script|events|render|source|reset|snapshot> ({other})")),
     }
     Ok(())
 }
@@ -389,19 +389,19 @@ fn cmd_mcp() -> Result<(), String> {
 
 fn help() {
     println!(
-        "hem-rs — Hemiola native Rust host\n\n\
-  hem-rs events <song.js> [--format summary|json]\n\
-  hem-rs render <song.js> [-o out.wav] [--json song.json] [--quiet]\n\
-  hem-rs analyze <file.wav>\n\
-  hem-rs scaffold <out.js>\n\
-  hem-rs guide [topic]\n\
-  hem-rs describe <command|topic>\n\
-  hem-rs serve [port]\n\
-  hem-rs doctor\n\
+        "hem — Hemiola native Rust host\n\n\
+  hem events <song.js> [--format summary|json]\n\
+  hem render <song.js> [-o out.wav] [--json song.json] [--quiet]\n\
+  hem analyze <file.wav>\n\
+  hem scaffold <out.js>\n\
+  hem guide [topic]\n\
+  hem describe <command|topic>\n\
+  hem serve [port]\n\
+  hem doctor\n\
 \n\
-  hem-rs daemon start|stop|status\n\
-  hem-rs session list|status|source|reset|events|script|render|snapshot [--name N]\n\
-  hem-rs mcp\n\n\
+  hem daemon start|stop|status\n\
+  hem session list|status|source|reset|events|script|render|snapshot [--name N]\n\
+  hem mcp\n\n\
 Engine: psychoScript Rust crate + Strudel guest -> Blood native engine (pkg/audio, 48 kHz) -> WAV"
     );
 }
@@ -426,7 +426,7 @@ fn run() -> Result<(), String> {
             help();
             Ok(())
         }
-        other => Err(format!("unknown command: {other} (try hem-rs help)")),
+        other => Err(format!("unknown command: {other} (try hem help)")),
     }
 }
 
@@ -435,7 +435,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if !e.is_empty() {
-                eprintln!("hem-rs error: {e}");
+                eprintln!("hem error: {e}");
             }
             ExitCode::FAILURE
         }

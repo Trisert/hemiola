@@ -14,18 +14,18 @@ const TOPIC_ORDER: [&str; 9] = [
 
 const GUIDE_START: &str = r##"# Hemiola — start
 
-Hemiola turns a PsychoScript song script (Strudel patterns + mini-notation) into timed events and renders them through Blood pkg/audio wasm at 48 kHz.
+Hemiola turns a PsychoScript song script (Strudel patterns + mini-notation) into timed events and renders them through Blood pkg/audio (native engine) at 48 kHz.
 
 ## 60-second workflow
-1. hem-rs doctor
-2. hem-rs scaffold songs/my-track.js        # copies the demo song
+1. hem doctor
+2. hem scaffold songs/my-track.js        # copies the demo song
 3. edit songs/my-track.js
-4. hem-rs events songs/my-track.js          # check title/tempo/tracks/event counts
-5. hem-rs render songs/my-track.js -o out/my-track.wav
-6. hem-rs analyze out/my-track.wav          # peakDb/rmsDb/duration/silentPct
-7. hem-rs serve 8140                        # browser workspace at http://127.0.0.1:8140/
+4. hem events songs/my-track.js          # check title/tempo/tracks/event counts
+5. hem render songs/my-track.js -o out/my-track.wav
+6. hem analyze out/my-track.wav          # peakDb/rmsDb/duration/silentPct
+7. hem serve 8140                        # browser workspace at http://127.0.0.1:8140/
 
-Before the first render, install runtime dependencies: npm --prefix runtime install
+No runtime dependencies are needed for the native Rust host (npm --prefix runtime install is only for the Node host).
 
 ## Song contract (required top-level consts)
 const title = 'My Track'
@@ -41,11 +41,11 @@ One Strudel cycle = 4 beats (cycles = durationSec * tempo / 240).
 Valid values: note names (c4, eb2, f#3), MIDI numbers, rest tokens (~ or -).
 
 ## Learn more
-hem-rs guide scripting | mini | patterns | cli | daemon | mcp | troubleshooting | examples
-hem-rs describe render   (or events, session, song_script, ...)
+hem guide scripting | mini | patterns | cli | daemon | mcp | troubleshooting | examples
+hem describe render   (or events, session, song_script, ...)
 More docs: skills/hemiola/SKILL.md, skills/hemiola/references/scripting.md
 
-Note: hem-rs is the Rust host with CLI parity; the Node CLI (hem/sb) keeps the same commands."##;
+Note: this is the native Rust host, also named `hem` with identical commands; the Node host (hem/sb) remains available as reference."##;
 
 const GUIDE_SCRIPTING: &str = r##"# Scripting contract
 
@@ -106,26 +106,26 @@ heard; other controls are accepted and ignored until more voices/effects are add
 
 const GUIDE_CLI: &str = r##"# CLI reference
 
-hem-rs render <song.js> [-o out.wav] [--json song.json] [--sr 48000] [--quiet]
-  Compiles the song, renders through engine.wasm, writes 16-bit mono WAV at 48 kHz.
+hem render <song.js> [-o out.wav] [--json song.json] [--sr 48000] [--quiet]
+  Compiles the song, renders through the native Blood engine, writes 16-bit mono WAV at 48 kHz.
   Prints a JSON report: title, tempo, durationSec, events, tracks, sampleRate, frames,
   compileMs, renderMs, peak, rms, peakDb, rmsDb, silentPct, wav, wavBytes.
 
-hem-rs events <song.js> [--format summary|json]
+hem events <song.js> [--format summary|json]
   summary: title/tempo/durationSec/events/tracks counts/first 5 events.
   json: full Song JSON.
 
-hem-rs scaffold <out.js>           Copy the demo song to <out.js>.
-hem-rs analyze <file.wav>          PCM16 WAV stats: channels, sampleRate, frames, durationSec, peak, rms, peakDb, rmsDb, silentPct.
-hem-rs doctor                      Check wasm engine, runtime, files, daemon status.
-hem-rs serve [port]                Static browser workspace (default 8140).
-hem-rs guide [topic]               This guide (topics: start, scripting, mini, patterns, cli, daemon, mcp, troubleshooting, examples).
-hem-rs describe <name>             Details for a command/topic (render, events, session, song_script, ...).
-hem-rs daemon start|stop|status
-hem-rs session status|source|reset|events|render|script|snapshot|list [--name default]
-hem-rs mcp                         Start the stdio MCP server (auto-starts the daemon).
+hem scaffold <out.js>           Copy the demo song to <out.js>.
+hem analyze <file.wav>          PCM16 WAV stats: channels, sampleRate, frames, durationSec, peak, rms, peakDb, rmsDb, silentPct.
+hem doctor                      Check engine, guest runtime and demo compile/render.
+hem serve [port]                Static browser workspace (default 8140).
+hem guide [topic]               This guide (topics: start, scripting, mini, patterns, cli, daemon, mcp, troubleshooting, examples).
+hem describe <name>             Details for a command/topic (render, events, session, song_script, ...).
+hem daemon start|stop|status
+hem session status|source|reset|events|render|script|snapshot|list [--name default]
+hem mcp                         Start the stdio MCP server (auto-starts the daemon).
 
-Aliases: hem and sb point to the same Node CLI; hem-rs is the Rust host with CLI parity."##;
+Aliases: the Node CLI provides hem and sb; the native Rust binary is also called hem with identical commands."##;
 
 const GUIDE_DAEMON: &str = r##"# Daemon, sessions, snapshots
 
@@ -136,24 +136,24 @@ Session fields: name (default), title, tempo, durationSec, events, tracks, rev,
 sourceHash, sourceBytes, compileMs, updatedAt, snapshots.
 
 Commands:
-  hem-rs daemon start|stop|status
-  hem-rs session status [--name N]
-  hem-rs session source [--name N]
-  hem-rs session reset [--name N]
-  hem-rs session script <file|-> [--name N]     compile before commit; failure => rolledBack:true, session unchanged
-  hem-rs session events [--format summary|json] [--name N]
-  hem-rs session render <out.wav> [--name N]   uses PCM cache per revision (cached:true)
-  hem-rs session snapshot save [--label L] [--name N] -> id s1, s2, ...
-  hem-rs session snapshot list [--name N]
-  hem-rs session snapshot restore <id|label> [--name N]
-  hem-rs session list
+  hem daemon start|stop|status
+  hem session status [--name N]
+  hem session source [--name N]
+  hem session reset [--name N]
+  hem session script <file|-> [--name N]     compile before commit; failure => rolledBack:true, session unchanged
+  hem session events [--format summary|json] [--name N]
+  hem session render <out.wav> [--name N]   uses PCM cache per revision (cached:true)
+  hem session snapshot save [--label L] [--name N] -> id s1, s2, ...
+  hem session snapshot list [--name N]
+  hem session snapshot restore <id|label> [--name N]
+  hem session list
 
 RPC methods mirror the CLI: session.status, session.script, session.events,
 session.render, session.snapshot.save/list/restore, session.source, session.reset, daemon.stop."##;
 
 const GUIDE_MCP: &str = r##"# MCP server
 
-Command: hem-rs mcp (stdio, newline-delimited JSON-RPC 2.0). The daemon auto-starts.
+Command: hem mcp (stdio, newline-delimited JSON-RPC 2.0). The daemon auto-starts.
 
 Tools:
 - session_list {} -> warm sessions
@@ -169,7 +169,7 @@ Tools:
 - hemiola_guide {topic?} -> this guide
 
 OpenCode config (~/.config/opencode/opencode.json, under mcp.servers):
-  "hemiola": { "type": "local", "command": ["hem-rs", "mcp"], "cwd": "~", "pool": true }
+  "hemiola": { "type": "local", "command": ["hem", "mcp"], "cwd": "~", "pool": true }
 
 Typical agent loop via MCP:
   song_script {source} -> song_status -> song_render {out:"/abs/out/song.wav"} ->
@@ -177,13 +177,13 @@ Typical agent loop via MCP:
 
 const GUIDE_TROUBLESHOOTING: &str = r##"# Troubleshooting
 
-- Script error: check error.kind/message/location; in daemon mode the session is unchanged (rolledBack:true). Run hem-rs events file.js to see errors locally, or hem-rs doctor.
-- Silent or weak WAV: verify timbre (0..3), gain > 0, valid note names, events inside durationSec; check hem-rs analyze silentPct/peakDb.
+- Script error: check error.kind/message/location; in daemon mode the session is unchanged (rolledBack:true). Run hem events file.js to see errors locally, or hem doctor.
+- Silent or weak WAV: verify timbre (0..3), gain > 0, valid note names, events inside durationSec; check hem analyze silentPct/peakDb.
 - "engine: js fallback" in browser: engine.wasm missing/failed; rebuild in engine/ (blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm).
 - Runtime offline in browser: /runtime/song-runtime.js missing; rebuild with bun build src/browser-entry.js --bundle --target browser --format iife --outfile song-runtime.js.
 - Sample rate errors: engine requires 48000 Hz.
-- CLI not found: node <repo>/bin/hem.mjs ..., or npm link from repo root, or symlink bin/hem.mjs to ~/.local/bin/hem; or use the Rust host binary hem-rs.
-- Daemon stale/socket: hem-rs daemon status; hem-rs daemon stop; retry.
+- CLI not found: build the native Rust host (cd rust && cargo build --release; put rust/target/release/hem on PATH), or use the Node host (node <repo>/bin/hem.mjs ..., npm link, or symlink bin/hem.mjs to ~/.local/bin/hem).
+- Daemon stale/socket: hem daemon status; hem daemon stop; retry.
 - Browser audio does not start: click Play (audio context requires user gesture)."##;
 
 const GUIDE_EXAMPLES: &str = r##"# Example song (runtime/examples/demo-song.js)
@@ -205,7 +205,7 @@ const tracks = [
 ]
 
 More examples in examples/ (minimal.js, ambient.js, breakbeat.js).
-Test any example: hem-rs events examples/ambient.js && hem-rs render examples/ambient.js -o out/ambient.wav && hem-rs analyze out/ambient.wav"##;
+Test any example: hem events examples/ambient.js && hem render examples/ambient.js -o out/ambient.wav && hem analyze out/ambient.wav"##;
 
 fn topic_text(key: &str) -> Option<&'static str> {
     match key {
@@ -241,11 +241,11 @@ fn alias_target(key: &str) -> Option<&'static str> {
 fn guide_overview() -> String {
     let lines = TOPIC_ORDER
         .iter()
-        .map(|t| format!("  hem-rs guide {t}"))
+        .map(|t| format!("  hem guide {t}"))
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "Hemiola in-tool guide. Topics:\n{lines}\n\nUse: hem-rs guide <topic>   or   hem-rs describe <command|topic>\nMCP: hemiola_guide {{topic?}}"
+        "Hemiola in-tool guide. Topics:\n{lines}\n\nUse: hem guide <topic>   or   hem describe <command|topic>\nMCP: hemiola_guide {{topic?}}"
     )
 }
 
@@ -277,12 +277,12 @@ mod tests {
         let overview = guide_for(None);
         for t in TOPIC_ORDER {
             assert!(
-                overview.contains(&format!("hem-rs guide {t}")),
+                overview.contains(&format!("hem guide {t}")),
                 "overview missing topic {t}"
             );
         }
-        assert!(overview.contains("hem-rs guide <topic>"));
-        assert!(overview.contains("hem-rs describe <command|topic>"));
+        assert!(overview.contains("hem guide <topic>"));
+        assert!(overview.contains("hem describe <command|topic>"));
         assert!(overview.contains("MCP: hemiola_guide {topic?}"));
         assert_eq!(guide_for(Some("")), overview);
     }
@@ -305,7 +305,7 @@ mod tests {
             assert!(text.starts_with(heading), "bad heading for {topic}: {text}");
             assert_ne!(text, guide_for(None));
         }
-        assert!(guide_for(Some("start")).contains("npm --prefix runtime install"));
+        assert!(guide_for(Some("start")).contains("native Rust host"));
         let ex = guide_for(Some("examples"));
         assert!(ex.contains("minimal.js"));
         assert!(ex.contains("ambient.js"));

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { run } from '../runtime/src/run.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const bin = path.join(root, 'rust/target/debug/hem-rs');
+const bin = path.join(root, 'rust/target/debug/hem');
 if (!fs.existsSync(bin)) {
   console.error('missing ' + bin + ' — run `cargo build` in rust/ first');
   process.exit(1);
@@ -27,7 +27,7 @@ function exe(args, opts = {}) {
 }
 function must(args, opts) {
   const r = exe(args, opts);
-  if (r.status !== 0) throw new Error(`hem-rs ${args.join(' ')} failed (${r.status}): ${r.stderr}${r.stdout}`);
+  if (r.status !== 0) throw new Error(`hem ${args.join(' ')} failed (${r.status}): ${r.stderr}${r.stdout}`);
   return r.stdout;
 }
 function parse(s) { return JSON.parse(s); }
@@ -51,9 +51,9 @@ try {
 
   // 2. guide/describe/analyze/scaffold
   const g = must(['guide', 'start']);
-  assert(g.includes('Hemiola') && g.includes('hem-rs render'), 'guide start');
+  assert(g.includes('Hemiola') && g.includes('hem render'), 'guide start');
   const desc = must(['describe', 'render']);
-  assert(desc.includes('hem-rs render'), 'describe render');
+  assert(desc.includes('hem render'), 'describe render');
   const an = parse(must(['analyze', outWav]));
   assert(an.channels === 1 && an.sampleRate === 48000 && an.durationSec === 8 && an.peak > 0.9, 'analyze');
   const scaffoldPath = path.join(tmpDir, 'scaffold.js');
