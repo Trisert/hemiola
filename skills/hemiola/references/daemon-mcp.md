@@ -2,7 +2,7 @@
 
 ## Warm daemon
 
-Socket: `$SB_DAEMON_SOCK` or `$TMPDIR/hemiola-<uid>.sock` (0600). Auto-starts on first session/MCP call. The Node (`daemon/`) and native Rust (`rust/src/daemon.rs`) daemons are protocol-compatible and expose the same CLI and JSON shapes under the same `hem` binary name (only one `hem` on PATH at a time).
+Socket: `$SB_DAEMON_SOCK` or `$TMPDIR/hemiola-<uid>.sock` (0600). Auto-starts on first session/MCP call. The native Rust daemon (`rust/src/daemon.rs`, default) and the Node daemon (`daemon/`) are protocol-compatible and expose the same CLI and JSON shapes under the same `hem` binary name (only one `hem` on PATH at a time).
 
 ```sh
 hem daemon start | status | stop

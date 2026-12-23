@@ -10,20 +10,18 @@ Paste this to your agent:
 
 ```text
 Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strudel-style music engine on PsychoScript + Blood:
-1. Install it and its dependencies:
+1. Install it and its dependencies (native Rust host — no Node/npm needed at runtime):
    git clone https://github.com/Trisert/hemiola.git && cd hemiola
-   npm --prefix runtime install          # installs psychoscript + fraction.js (required)
-   npm link                              # puts `hem` (and `sb`) on PATH; or: ln -s "$PWD/bin/hem.mjs" ~/.local/bin/hem
-   (Blood 0.0.19+ and Bun are only needed to rebuild engine.wasm / song-runtime.js from source; both are committed.)
-   Optional native host (also named `hem`, same commands, no Node at runtime): with Rust 1.99.1 and Blood 0.0.19+ on PATH run
-   cd rust && cargo build --release && cd ..   (binary: rust/target/release/hem; put it on PATH instead of npm link)
+   # install Rust 1.99.1 (rustup reads rust/rust-toolchain.toml) and Blood 0.0.19+ on PATH
+   cd rust && cargo build --release && cd ..   # builds libhem_engine.so + rust/target/release/hem
+   mkdir -p ~/.local/bin && ln -sf "$PWD/rust/target/release/hem" ~/.local/bin/hem
 2. Add the skill: copy skills/hemiola into your agent's skills folder (OpenCode: ~/.config/opencode/skills/hemiola)
    including its references/ folder. Check that "hemiola" is listed in your available skills, otherwise refresh the
    skill list or ask the user to do so. Read skills/hemiola/SKILL.md and its references before writing songs.
 3. Connect it: use the hem CLI, or add the MCP server "hemiola" to ~/.config/opencode/opencode.json under
    mcp.servers:
-   "hemiola": { "type": "local", "command": ["node", "<repo>/bin/hem.mjs", "mcp"], "cwd": "~", "pool": true }
-   (replace <repo> with the absolute clone path, or use ["hem","mcp"] if the Node or native CLI is on PATH).
+   "hemiola": { "type": "local", "command": ["hem", "mcp"], "cwd": "~", "pool": true }
+   (or use the absolute path ["<repo>/rust/target/release/hem", "mcp"]).
    Tools: hemiola_guide, session_list, song_status, song_source, song_reset, song_script, song_events,
    song_render, song_snapshot_save/list/restore. The warm daemon starts automatically on first session/MCP call.
    A failed song_script rolls back: session state is unchanged.
@@ -38,24 +36,25 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
    (title, tempo, durationSec, tracks with timbre 0..3 and Strudel mini-notation patterns),
    hem events -> hem render -> hem analyze; or hem serve 8140 for the browser workspace.
    For iterative takes use hem session script/snapshot/restore (or MCP song_script/song_snapshot_*).
+   Node.js/npm are only needed for the optional Node reference host or rebuilding the browser bundle.
 ```
 
 ![Hemiola UI](tests/screenshot.png)
 
-## Manual install
+## Manual install (native Rust host, recommended)
 
-Requirements: **Node.js ≥ 24** and **npm**. Install the runtime dependencies before anything else:
+Requirements: **Rust 1.99.1** (pinned by `rust/rust-toolchain.toml`; rustup selects it automatically once installed) and **Blood 0.0.19+** on PATH. `build.rs` fetches the locked Blood `audio` package and builds the native engine automatically. **No Node.js or npm is needed at runtime.**
 
 ```sh
 git clone https://github.com/Trisert/hemiola.git
 cd hemiola
 
-# 1. dependencies (required: psychoscript + fraction.js)
-npm --prefix runtime install
+# 1. build the native host (libhem_engine.so + rust/target/release/hem)
+cd rust && cargo build --release && cd ..
 
-# 2. put the `hem` CLI on PATH (either one)
-npm link                                  # from repo root -> `hem` (and `sb`)
-# or: ln -s "$PWD/bin/hem.mjs" ~/.local/bin/hem
+# 2. put `hem` on PATH
+mkdir -p ~/.local/bin
+ln -sf "$PWD/rust/target/release/hem" ~/.local/bin/hem
 
 # 3. install the agent skill (OpenCode)
 mkdir -p ~/.config/opencode/skills
@@ -72,42 +71,33 @@ hem analyze out/demo.wav
 hem serve 8140                            # open http://127.0.0.1:8140/
 ```
 
-### Native Rust host (optional, no Node at runtime)
+### Optional: Node host (reference + browser-runtime build tool)
 
-Hemiola ships two interchangeable hosts, both exposing the `hem` binary with identical commands and JSON shapes:
-
-- **Node host** (`bin/hem.mjs`): installed with `npm link` as `hem` (alias `sb`); reference implementation and browser-runtime build tool.
-- **Native Rust host** (`rust/`): Rust binary `hem` + embedded `psychoscript` crate + Blood native engine cdylib. No Node at runtime. Same CLI (`events`, `render`, `analyze`, `scaffold`, `guide`, `describe`, `serve`, `doctor`) plus daemon sessions/snapshots/rollback/cache and the 11-tool MCP server.
-
-Build the native host (requirements: **Rust 1.99.1**, pinned by `rust/rust-toolchain.toml`, and **Blood 0.0.19+** on PATH; `build.rs` fetches/builds the engine automatically):
+Hemiola also ships a Node implementation exposing the same `hem` CLI (alias `sb`), commands and JSON shapes. It is not required for normal use; you need it only as a reference or to rebuild the browser runtime.
 
 ```sh
-cd rust
-cargo build --release           # builds target/engine-native/libhem_engine.so + target/release/hem
-./target/release/hem doctor
-./target/release/hem guide
-# put it on PATH instead of the Node CLI (only one `hem` can win):
-ln -s "$PWD/target/release/hem" ~/.local/bin/hem
+npm --prefix runtime install              # psychoscript + fraction.js
+npm link                                  # puts `hem` (and `sb`) on PATH; or symlink bin/hem.mjs
 ```
 
-Node is only needed for the Node reference host, rebuilding the browser bundle, and the tests. See `rust/README.md`.
+Only one `hem` can win on PATH; pick either the native binary (`rust/target/release/hem`) or the Node link. Node is also used by the test suite.
 
-Optional rebuild tools: **Blood 0.0.19+** (engine wasm) and **Bun** (browser runtime bundle). `engine.wasm`, `song-runtime.js` and the vendored runtime are committed, so a normal install does not need them.
+**Optional rebuild tools:** **Blood 0.0.19+** (engine wasm) and **Bun** (browser runtime bundle). `engine.wasm`, `song-runtime.js` and the vendored runtime are committed, so a normal install does not need them.
 
 ```sh
-# rebuild engine (uses Blood pkg/audio; blood pkg fetch installs the locked audio package)
+# rebuild engine wasm (uses Blood pkg/audio; blood pkg fetch installs the locked audio package)
 cd engine && blood pkg fetch && blood check && blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm && node test-wasm.mjs
 
 # rebuild runtime guest + browser bundle
 cd runtime && node scripts/build-guest.mjs && node run-demo.mjs && bun build src/browser-entry.js --bundle --target browser --format iife --outfile song-runtime.js
 
 # tests
-cd .. && node tests/cli.mjs && node tests/daemon-mcp.mjs && node tests/e2e.mjs
+cd .. && node tests/cli.mjs && node tests/daemon-mcp.mjs && node tests/e2e.mjs && node tests/rust-host.mjs
 ```
 
 ## What works
 
-A **PsychoScript** song script using **Strudel** pattern combinators and real **mini-notation** → JSON events → **Blood** synth compiled to **wasm32** → mono PCM at 48 kHz → either:
+A **PsychoScript** song script using **Strudel** pattern combinators and real **mini-notation** → JSON events → **Blood** synth (native cdylib in the Rust host, wasm32 in the browser) → mono PCM at 48 kHz → either:
 
 - **browser workspace** (minimal dark UI): transport, arrangement/piano-roll timeline, editable script pane, waveform, level meter, AudioContext playback;
 - **headless CLI render** (`hem render`) → WAV + JSON report;

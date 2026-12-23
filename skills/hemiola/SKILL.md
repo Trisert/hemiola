@@ -13,12 +13,11 @@ Hemiola turns a **PsychoScript** song script (Strudel patterns + mini-notation) 
 
 ## Setup check
 
-Two interchangeable hosts expose the same `hem` CLI and JSON shapes:
+The default host is the **native Rust host**: `cd rust && cargo build --release` (needs Rust 1.99.1 + Blood 0.0.19+ on PATH) → `rust/target/release/hem`, symlinked as `hem`. No Node/npm needed at runtime; full CLI, daemon/sessions/MCP/serve.
 
-- **Node host**: `npm --prefix runtime install` (dependencies) and `npm link` from the repo root (or run `node <repo>/bin/hem.mjs`). Reference implementation + browser-runtime build tool.
-- **Native Rust host**: `cd rust && cargo build --release` (needs Rust 1.99.1 + Blood 0.0.19+ on PATH) → `rust/target/release/hem`. No Node at runtime; full CLI, daemon/sessions/MCP/serve parity.
+The optional **Node host** (`bin/hem.mjs`) is the reference implementation and browser-runtime build tool: `npm --prefix runtime install && npm link`, or run `node <repo>/bin/hem.mjs`. It exposes the same `hem` CLI and JSON shapes.
 
-Verify with `hem doctor` (whichever `hem` is on PATH). Only one `hem` binary wins on PATH.
+Verify with `hem doctor`. Only one `hem` binary wins on PATH.
 
 ## Commands
 
@@ -97,6 +96,6 @@ const tracks = [
 - Scripts are recompiled whole on every Run — no REPL cell semantics.
 - Engine sample rate is fixed at **48000 Hz**; `audio.SR` voices require it.
 - No samples, effects, MIDI or live input yet; sound is 4 `pkg/audio` voices (FM, PluckVoice, CinemaDrum, ChipOsc hat).
-- Dependencies: Node host needs `npm --prefix runtime install` (psychoscript + fraction.js); native host needs Rust 1.99.1 + Blood 0.0.19+ at build time. Blood and Bun are only needed to rebuild engine/browser bundle.
+- Dependencies: native host needs Rust 1.99.1 + Blood 0.0.19+ at build time (no Node/npm at runtime). Node host needs `npm --prefix runtime install` (psychoscript + fraction.js). Blood and Bun are only needed to rebuild engine/browser bundle.
 
 More detail: [references/scripting.md](references/scripting.md) · [references/patterns.md](references/patterns.md) · [references/daemon-mcp.md](references/daemon-mcp.md)
