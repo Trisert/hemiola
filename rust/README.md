@@ -43,7 +43,7 @@ cd runtime && node scripts/build-guest.mjs && cd ..
 node rust/scripts/build-guest.mjs
 ```
 
-`src/converter.js` is the guest-side hap→event converter (kept in sync with `CONVERTER` in `runtime/src/run.js`; raw JS, not a template literal).
+`src/converter.js` is the guest-side hap→event converter (kept in sync with `CONVERTER` in `runtime/src/run.js`; raw JS, not a template literal). It applies deterministic per-track groove options (`swing`, `humanize`, `humanizeGain`) to event `start`/`gain` before producing Song JSON.
 
 ## Architecture
 

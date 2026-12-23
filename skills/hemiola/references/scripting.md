@@ -14,6 +14,7 @@
 ```
 
 - Times are seconds; `freq` is Hz (0 for drums); `timbre` 0..3.
+- Groove: per-track `swing` (0..0.5 of an eighth step), `humanize` (seconds), `humanizeGain` (gain fraction) adjust `start`/`gain` deterministically before rendering; `.gain("0.9 0.5 ...")` gives per-event accents.
 - The engine consumes 32-byte LE records (see `docs/ABI.md`), renders mono f32 PCM at 48 kHz.
 
 ## Pattern recipes

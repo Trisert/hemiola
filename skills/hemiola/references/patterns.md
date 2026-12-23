@@ -33,8 +33,13 @@ Only **timbre** (0..3), **freq/note** and **gain** are rendered by the PoC synth
 - `examples/minimal.js` — kick + bass
 - `examples/ambient.js` — slow pad/shimmer
 - `examples/breakbeat.js` — syncopated kick/snare/hats/bass/lead
+- `examples/groove.js` — swung hats, deterministic humanize/humanizeGain, gain accents and A/B sections
 
 Try: `hem events examples/ambient.js`, `hem render examples/breakbeat.js -o out/breakbeat.wav`, `hem analyze out/breakbeat.wav`.
+
+## Groove & humanization
+
+Track options (deterministic, no ABI change): `swing: 0.33` delays odd eighth positions (triplet swing); `humanize: 0.006` jitters event starts ±6 ms; `humanizeGain: 0.2` varies gain ±20%. Use `.gain("0.9 0.5 0.7 ...")` for accents. Example: `examples/groove.js`.
 
 ## Arrangement & quality checks
 

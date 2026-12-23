@@ -112,7 +112,7 @@ A **PsychoScript** song script using **Strudel** pattern combinators and real **
 - `rust/` — **native Rust host**: `hem` embeds the Rust `psychoscript` crate (like Baku) and links the Blood native engine cdylib; full CLI, daemon/sessions/snapshots, MCP stdio server and static serve — see `rust/README.md`
 - `lib/guide.mjs` — in-tool guide source for `hem guide`/`hemiola_guide`; `rust/scripts/gen-guide.mjs` generates `rust/src/guide.rs` so both hosts return identical guide text
 - `daemon/` — warm daemon (Unix socket NDJSON RPC, sessions, snapshots, rollback, PCM cache) + stdio MCP server; see `daemon/README.md`
-- `examples/` — extra song scripts (`minimal.js`, `ambient.js`, `breakbeat.js`)
+- `examples/` — extra song scripts (`minimal.js`, `ambient.js`, `breakbeat.js`, `groove.js`)
 - `spikes/` — `mini-ps/` mini-notation PsychoScript patch + report; `audio-wasm/` Blood `pkg/audio` wasm32 spike
 - `skills/hemiola/` — agent skill (`SKILL.md` + `references/scripting.md`, `patterns.md`, `daemon-mcp.md`)
 - `tests/` — browser E2E (`e2e.mjs`), CLI E2E (`cli.mjs`), daemon+MCP E2E (`daemon-mcp.mjs`), screenshot, demo WAV
@@ -170,8 +170,9 @@ const tracks = [
 - `timbre`: 0 = FM/sine lead, 1 = pluck/bass, 2 = kick, 3 = hat.
 - One Strudel cycle = 4 beats (120 BPM = 2 s/cycle).
 - Mini-notation and Strudel core combinators/controls are supported.
+- Optional per-track groove (deterministic, part of the Song JSON): `swing` (0..0.5 fraction of an eighth step; 0.33 ≈ triplet swing), `humanize` (0..0.25 s timing jitter), `humanizeGain` (0..1 gain variation). Use `.gain("0.9 0.5 ...")` for per-event accents.
 - No samples/effects/MIDI yet; scripts are recompiled whole on every Run.
-- More examples: `examples/minimal.js`, `examples/ambient.js`, `examples/breakbeat.js`.
+- More examples: `examples/minimal.js`, `examples/ambient.js`, `examples/breakbeat.js`, `examples/groove.js` (swing/humanize/accents + A/B sections).
 
 ## Teaching agents
 
@@ -210,7 +211,7 @@ Full parity with the Node CLI: `events`, `render`, `analyze`, `scaffold`, `guide
 - `tests/e2e.mjs`: Chromium headless — `wasmReady=true`, `runtimeReady=true`, `engineMode=wasm`, mini-notation 124 events, editor rerun, Play advances transport, AudioContext running, meter active, error path clean.
 - `tests/cli.mjs`: doctor → scaffold → events → render → analyze — **CLI PASSED**.
 - `tests/daemon-mcp.mjs`: auto-start, warm session, apply, failed rollback, snapshot restore, cached render, MCP initialize/tools/list/tools/call — **DAEMON + MCP PASSED**.
-- `tests/rust-host.mjs`: Rust host full parity — 124 events identical to Node runtime, native render 384000 frames @ 48 kHz peak 0.9307, 10 ms end fade, guide/describe/analyze/scaffold, guide text identical to Node, user-relative errors, sha256 sourceHash, silent-render failure, daemon start/stop shapes + autostart race, MCP 11 tools, static serve + `/songs/` route, Node serve hardening — **RUST HOST PASSED**; `cargo test --lib` 34 tests passed.
+- `tests/rust-host.mjs`: Rust host full parity — 124 events identical to Node runtime, groove/swing/humanize parity (189 events, deterministic, identical Node/Rust), native render 384000 frames @ 48 kHz peak 0.9307, 10 ms end fade, guide/describe/analyze/scaffold, guide text identical to Node, user-relative errors, sha256 sourceHash, silent-render failure, daemon start/stop shapes + autostart race, MCP 11 tools, static serve + `/songs/` route, Node serve hardening — **RUST HOST PASSED**; `cargo test --lib` 34 tests passed.
 - `spikes/mini-ps/run.mjs`: mini-notation in PsychoScript works.
 - `spikes/audio-wasm/test-wasm.mjs`: Blood `pkg/audio` compiles to wasm32 with zero imports.
 

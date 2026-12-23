@@ -75,8 +75,9 @@ const tracks = [
 - One Strudel cycle = **4 beats** → cycles queried = `durationSec * tempo / 240`.
 - Mini-notation: `~` rest, `[..]` submode, `*n` repeat, `(p,s)` euclid, etc.
 - Core combinators: `s`, `note`, `gain`, `sequence`, `slowcat`, `fastcat`, `stack`, `.fast`, `.slow`, `.every`, `.rev`, `.euclid`, `sine`, etc.
+- Groove options per track: `swing` (0..0.5), `humanize` (seconds), `humanizeGain` (fraction) — deterministic; use `.gain("0.9 0.5 ...")` for accents. See `examples/groove.js`.
 - Rest tokens `-`, `~` and empty strings produce no event.
-- Repo examples: `examples/minimal.js`, `examples/ambient.js`, `examples/breakbeat.js`, `runtime/examples/demo-song.js`.
+- Repo examples: `examples/minimal.js`, `examples/ambient.js`, `examples/breakbeat.js`, `examples/groove.js`, `runtime/examples/demo-song.js`.
 
 ## Workflow
 
@@ -94,6 +95,7 @@ const tracks = [
 - `durationSec` clips events; bars longer than duration are cut at export.
 - PsychoScript is a strict JS subset: no `eval`/`new Function`, no `import`/`export`, no `new` on plain functions, no host timers; write plain JS with top-level `const` and return values via the song contract.
 - Scripts are recompiled whole on every Run — no REPL cell semantics.
+- Keep arrangements alive: contrast sections, add fills/stops, use accents + swing/humanize on drums/plucks, and give chord symbols the exact notes you play (see `references/patterns.md`).
 - Engine sample rate is fixed at **48000 Hz**; `audio.SR` voices require it.
 - No samples, effects, MIDI or live input yet; sound is 4 `pkg/audio` voices (FM, PluckVoice, CinemaDrum, ChipOsc hat).
 - Dependencies: native host needs Rust 1.99.1 + Blood 0.0.19+ at build time (no Node/npm at runtime). Node host needs `npm --prefix runtime install` (psychoscript + fraction.js). Blood and Bun are only needed to rebuild engine/browser bundle.

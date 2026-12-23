@@ -38252,6 +38252,11 @@ if (!(__sb_duration > 0)) { throw new Error('durationSec must be > 0'); }
 const __sb_sec_per_cycle = (60 / __sb_tempo) * 4;
 const __sb_cycles = __sb_duration / __sb_sec_per_cycle;
 const __sb_events = [];
+const __sb_trackSeed = (text) => {
+  let h = 1;
+  for (let i = 0; i < text.length; i++) h = (h * 31 + text.charCodeAt(i)) % 2147483647;
+  return h;
+};
 const __sb_notes = { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 };
 const __sb_num = (x) => {
   if (typeof x === 'number') return x;
@@ -38295,6 +38300,17 @@ for (const __sb_tr of tracks) {
   const __sb_name = String(__sb_tr.name || 'track');
   let __sb_timbre = typeof __sb_tr.timbre === 'number' ? __sb_tr.timbre : 0;
   const __sb_tgain = typeof __sb_tr.gain === 'number' ? __sb_tr.gain : 1;
+  let __sb_swing = typeof __sb_tr.swing === 'number' && Number.isFinite(__sb_tr.swing) ? __sb_tr.swing : 0;
+  if (__sb_swing < 0) __sb_swing = 0;
+  if (__sb_swing > 0.5) __sb_swing = 0.5;
+  let __sb_humanize = typeof __sb_tr.humanize === 'number' && Number.isFinite(__sb_tr.humanize) ? __sb_tr.humanize : 0;
+  if (__sb_humanize < 0) __sb_humanize = 0;
+  if (__sb_humanize > 0.25) __sb_humanize = 0.25;
+  let __sb_humanizeGain = typeof __sb_tr.humanizeGain === 'number' && Number.isFinite(__sb_tr.humanizeGain) ? __sb_tr.humanizeGain : 0;
+  if (__sb_humanizeGain < 0) __sb_humanizeGain = 0;
+  if (__sb_humanizeGain > 1) __sb_humanizeGain = 1;
+  const __sb_seed = __sb_trackSeed(__sb_name);
+  let __sb_idx = 0;
   const __sb_pitched = __sb_timbre === 0 || __sb_timbre === 1;
   const __sb_haps = __sb_tr.pat.queryArc(0, __sb_cycles);
   for (const __sb_h of __sb_haps) {
@@ -38343,11 +38359,33 @@ for (const __sb_tr of tracks) {
       __sb_freq_v = 0;
     }
     if (!Number.isFinite(__sb_gain) || __sb_gain <= 0) continue;
+    let __sb_start_v = __sb_b * __sb_sec_per_cycle;
+    const __sb_dur_v = (__sb_e - __sb_b) * __sb_sec_per_cycle;
+    if (__sb_swing > 0) {
+      const __sb_pos = ((__sb_start_v / __sb_sec_per_cycle) % 1 + 1) % 1;
+      const __sb_eighth = __sb_pos * 8;
+      if (Math.floor(__sb_eighth) % 2 === 1) {
+        __sb_start_v = __sb_start_v + __sb_swing * (__sb_sec_per_cycle / 8);
+      }
+    }
+    if (__sb_humanize > 0) {
+      const __sb_r = ((__sb_seed + (__sb_idx + 1) * 48271) % 2147483647) / 2147483647;
+      __sb_start_v = __sb_start_v + (__sb_r * 2 - 1) * __sb_humanize;
+    }
+    if (__sb_start_v < 0) __sb_start_v = 0;
+    let __sb_gain_v = __sb_gain;
+    if (__sb_humanizeGain > 0) {
+      const __sb_r2 = ((__sb_seed + (__sb_idx + 1) * 69621 + 12345) % 2147483647) / 2147483647;
+      __sb_gain_v = __sb_gain_v * (1 + (__sb_r2 * 2 - 1) * __sb_humanizeGain);
+      if (__sb_gain_v < 0.001) __sb_gain_v = 0.001;
+    }
+    __sb_idx = __sb_idx + 1;
+    if (__sb_start_v >= __sb_duration) continue;
     __sb_events.push({
-      start: __sb_b * __sb_sec_per_cycle,
-      dur: (__sb_e - __sb_b) * __sb_sec_per_cycle,
+      start: __sb_start_v,
+      dur: __sb_dur_v,
       freq: __sb_freq_v,
-      gain: __sb_gain,
+      gain: __sb_gain_v,
       timbre: __sb_timbre_ev,
       track: __sb_name,
     });
