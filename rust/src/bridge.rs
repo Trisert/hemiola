@@ -23,7 +23,7 @@ fn unit(seed: u64, idx: u64, mul: u64, add: u64) -> f64 {
     ((seed + (idx + 1).wrapping_mul(mul).wrapping_add(add)) % 2_147_483_647) as f64 / 2_147_483_647.0
 }
 
-fn timbre_for(ch: &Value) -> u32 {
+pub(crate) fn timbre_for(ch: &Value) -> u32 {
     let s = ["synth", "preset"]
         .iter()
         .find_map(|k| ch.get(*k).and_then(Value::as_str))

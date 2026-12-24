@@ -73,6 +73,34 @@ fn dispatch(
             "uptimeMs": started.elapsed().as_millis() as u64,
             "sessions": store.sessions.keys().cloned().collect::<Vec<_>>(),
         })),
+        "session.studio" => {
+            // Dispatch is serialized: compare and commit under the same store access.
+            let status = store.status(name, demo_path)?;
+            let action = params["action"].as_str().unwrap_or("read");
+            let same = params["rev"] == status["rev"] && params["hash"] == status["sourceHash"];
+            if action != "read" && !same {
+                return Err("Session changed. Reload the latest revision before applying edits.".into());
+            }
+            match action {
+                "read" => (),
+                "apply" => { store.script(name, params["source"].as_str().ok_or("source required")?, demo_path)?; }
+                "save" => { store.snapshot_save(name, params["label"].as_str().unwrap_or("Studio"), demo_path)?; }
+                "restore" => { store.snapshot_restore(name, params["id"].as_str().ok_or("snapshot required")?, demo_path)?; }
+                _ => return Err("unsupported studio action".into()),
+            }
+            let mut out = if action == "read" { status } else { store.status(name, demo_path)? };
+            if !same || action != "read" {
+                let session = &store.sessions[name];
+                out["source"] = json!(session.source);
+                out["song"] = session.song.clone();
+                out["ir"] = json!(session.ir);
+                if let Some(channels) = out["ir"]["channels"].as_array() {
+                    let timbres: Vec<_> = channels.iter().map(crate::bridge::timbre_for).collect();
+                    out["timbres"] = json!(timbres);
+                }
+            }
+            Ok(out)
+        }
         "session.list" => Ok(store.list()),
         "session.status" => store.status(name, demo_path),
         "session.source" => store.source(name, demo_path),
@@ -444,6 +472,19 @@ mod tests {
 
         let bad = rpc(&sock, "session.script", json!({"name": "t", "source": ""})).unwrap_err();
         assert!(bad.contains("source is required"));
+
+        let base = json!({"name":"t", "rev":1, "hash":status["sourceHash"]});
+        let unchanged = rpc(&sock, "session.studio", base.clone()).unwrap();
+        assert!(unchanged.get("song").is_none());
+        let mut update = base.clone();
+        update["action"] = json!("apply");
+        update["source"] = json!("const x = ");
+        assert!(rpc(&sock, "session.studio", update.clone()).unwrap_err().contains("rolledBack"));
+        let source = rpc(&sock, "session.source", json!({"name":"t"})).unwrap();
+        update["source"] = source["source"].clone();
+        assert_eq!(rpc(&sock, "session.studio", update.clone()).unwrap()["rev"], 2);
+        assert!(rpc(&sock, "session.studio", update).unwrap_err().contains("Session changed"));
+        assert_eq!(rpc(&sock, "session.studio", base).unwrap()["rev"], 2);
 
         let unknown = rpc(&sock, "nope.method", json!({})).unwrap_err();
         let u: Value = serde_json::from_str(&unknown).unwrap();

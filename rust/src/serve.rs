@@ -13,7 +13,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 pub fn serve_http(port: u16, root: &Path) -> Result<(), String> {
     let addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&addr).map_err(|e| format!("failed to bind {addr}: {e}"))?;
-    println!("hem dev server: http://127.0.0.1:{port}/");
+    println!("hem dev server: http://127.0.0.1:{port}/?session=default");
     let _ = std::io::stdout().flush();
 
     let root = root.to_path_buf();
@@ -196,6 +196,46 @@ fn resolve_route(root: &Path, raw_target: &str) -> Route {
     }
 }
 
+// A narrow loopback endpoint. Never forward arbitrary RPC methods or output paths.
+fn studio(stream: &mut TcpStream, root: &Path, buf: &[u8]) -> std::io::Result<()> {
+    let reject = |stream: &mut TcpStream, code| send_response(stream, code, "application/json", br#"{"error":"invalid studio request"}"#, false);
+    let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { return reject(stream, 400) };
+    let header = String::from_utf8_lossy(&buf[..end]);
+    let mut fields = std::collections::HashMap::new();
+    for line in header.lines().skip(1) {
+        let Some((key, value)) = line.split_once(':') else { return reject(stream, 400) };
+        if fields.insert(key.trim().to_ascii_lowercase(), value.trim()).is_some() { return reject(stream, 400); }
+    }
+    let port = stream.local_addr()?.port();
+    let host = fields.get("host").copied().unwrap_or("");
+    let origin = format!("http://{host}");
+    if !(host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}"))
+        || fields.get("origin").copied() != Some(origin.as_str())
+        || fields.get("content-type") != Some(&"application/json")
+        || fields.get("x-hemiola-studio") != Some(&"1") || fields.contains_key("transfer-encoding") {
+        return reject(stream, 403);
+    }
+    let Some(len) = fields.get("content-length").and_then(|s| s.parse::<usize>().ok()).filter(|n| *n <= 1024 * 1024) else { return reject(stream, 400) };
+    let mut body = buf[end + 4..].to_vec();
+    let have = body.len();
+    if have > len { return reject(stream, 400); }
+    body.resize(len, 0);
+    stream.read_exact(&mut body[have..])?;
+    let Ok(params) = serde_json::from_slice::<serde_json::Value>(&body) else { return reject(stream, 400) };
+    if !params["name"].as_str().is_some_and(|s| !s.is_empty() && s.len() <= 128) { return reject(stream, 400); }
+    let sock = crate::daemon::socket_path();
+    let demo = root.join("runtime/examples/demo-song.js");
+    let result = crate::daemon::call(Path::new(&sock), &demo, "session.studio", params);
+    let (code, value) = match result {
+        Ok(data) => (200, data),
+        Err(err) => {
+            let detail = serde_json::from_str::<serde_json::Value>(&err).unwrap_or_else(|_| serde_json::json!({"message":err}));
+            (400, serde_json::json!({"error":detail}))
+        }
+    };
+    send_response(stream, code, "application/json", value.to_string().as_bytes(), false)
+}
+
 fn handle_connection(mut stream: TcpStream, root: &Path) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
@@ -237,6 +277,9 @@ fn handle_connection(mut stream: TcpStream, root: &Path) -> std::io::Result<()> 
     let version = parts.next().unwrap_or("HTTP/1.1");
     if method.is_empty() || target.is_empty() || !version.starts_with("HTTP/") {
         return send_response(&mut stream, 400, "text/plain; charset=utf-8", b"bad request", false);
+    }
+    if method == "POST" && target == "/api/studio" {
+        return studio(&mut stream, root, &buf);
     }
     if method != "GET" && method != "HEAD" {
         return send_response(
@@ -319,7 +362,7 @@ fn send_response(
     head_only: bool,
 ) -> std::io::Result<()> {
     let mut header = format!(
-        "HTTP/1.1 {status} {}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nx-frame-options: DENY\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
         status_text(status),
         body.len()
     );

@@ -158,7 +158,28 @@ hem analyze out/my-track.wav
 
 ### Headless v2 projects (ProjectIR v1)
 
-The new code-first project DSL is headless (native Rust host): `// @hemiola 2`, only `daw`, `strudel`, `music` globals (no 883 Strudel top-level collisions), channels / patterns / playlist / automation / mixer. `hem plan` + `hem check` inspect and validate; `hem render` currently uses a temporary v1 bridge (`docs/PROJECT_IR_V1.md`, `examples/v2-headless.js`, engine design in `docs/ENGINE_V2.md`). Legacy v1 scripts remain compatible; the browser editor accepts v1 scripts.
+The new code-first project DSL is headless (native Rust host): `// @hemiola 2`, only `daw`, `strudel`, `music` globals (no 883 Strudel top-level collisions), channels / patterns / playlist / automation / mixer. `hem plan` + `hem check` inspect and validate; `hem render` currently uses a temporary v1 bridge (`docs/PROJECT_IR_V1.md`, `examples/v2-headless.js`, engine design in `docs/ENGINE_V2.md`). Legacy v1 scripts remain compatible; the standalone browser editor accepts v1 scripts. Native shared sessions support both formats.
+
+### Studio: work on the same revision as an agent
+
+Use a current native build for both `hem serve` and the daemon. If an older daemon is running, save any session sources you need before restarting it. The original v0.1.0 binaries predate this feature.
+
+```sh
+# Use an isolated name for the example; this replaces that session's current source.
+hem session script examples/v2-headless.js --name studio-demo
+hem serve 8140
+# Open http://127.0.0.1:8140/?session=studio-demo
+```
+
+![Shared Studio session](tests/shared-studio.png)
+
+The URL printed by `hem serve` opens `?session=default`. Use the same session name and daemon socket for CLI, MCP and Studio. A visible tab checks for updates every 1.5 seconds. The daemon keeps the compiled events, original source and validated ProjectIR together. Play and WAV export use the last applied events, rendered by Blood WASM in the browser. The current mono bridge does not process buses, sends or automation; inspect them under **Project details**.
+
+- **Script** accepts v1 and v2. V1 shows a read-only grid in shared mode. For v2, edit steps, notes and channel levels or drag a clip with its repeats. Use the script for structural changes. **Apply** appends graphical edits as `daw.edit([...])` to the source, then compiles and commits the draft. The agent can read it with `song_source`. A failed compile leaves the previous revision intact.
+- If another client updates your revision while you edit, use **Save .js** to download the draft including graphical edits, then **Reload** and reconcile your changes. No automatic merge occurs. Save a **Snapshot** before larger changes. **Restore** changes the shared session for everyone. Sessions and snapshots live in daemon memory; download source before shutting it down.
+- `/` and `/?song=…` retain the standalone workspace. **Open session** opens a separate tab without uploading local edits. Node's static reference server only supports standalone editing.
+
+Run `HEM_STUDIO_BIN=./rust/target/release/hem node tests/e2e.mjs` with Chromium to test both modes against a temporary daemon socket.
 
 ### Warm daemon, sessions and MCP (Baku-style)
 

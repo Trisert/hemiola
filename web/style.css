@@ -439,3 +439,20 @@ select option { background: #18181c; color: var(--text); }
   .inline-field span { display: none; }
   .master-meter { display: none; }
 }
+
+#sessionLink { text-decoration: none; display: inline-flex; align-items: center; }
+#sessionPanel[hidden] { display: none; }
+#sessionPanel { font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+#sessionPanel .session-row { display: flex; gap: 5px; margin: 8px 0; }
+#sessionPanel select { min-width: 0; flex: 1; background: var(--panel); color: inherit; }
+#sessionPanel summary { color: var(--text-muted); cursor: pointer; }
+#sessionDetails { white-space: pre-wrap; font: 10px var(--mono); max-height: 170px; overflow: auto; }
+#revision, #applySession { color: #f0b35e; }
+#sessionStatus { color: #88d9ad; }
+#sessionStatus.warn { color: #ffad86; }
+.shared :disabled { opacity: .48; cursor: default; }
+.shared :is(.mode-seg,.bar-stepper,#barsSeg,#newPatternBtn,#dupPatternBtn,.rack-tools select[aria-label="Add a channel"],.ms-btn,#deleteChannelBtn,.insp-card:has(#knobs),.insp-card:has(#chanInstrument),.strip.master) { display:none; }
+.shared.legacy :is(.rack-gain,.strip-fader,#chanVol) { pointer-events:none; opacity:.5; }
+.shared.legacy .step-btn { cursor: default; }
+.shared .rack-controls { justify-content: space-between; }
+.shared .rack-name { max-width: 150px; }

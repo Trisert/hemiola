@@ -4,7 +4,7 @@
 // transport advances, and saves a screenshot.
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,7 +26,10 @@ async function waitFor(fn, timeoutMs = 15000, label = 'condition') {
   throw new Error(`timeout waiting for ${label}: ${last}`);
 }
 
-const server = spawn('node', ['scripts/serve.mjs', String(PORT)], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+const native = process.env.HEM_STUDIO_BIN;
+const env = { ...process.env, SB_DAEMON_SOCK: `${chromeProfile}/studio.sock` };
+const hem = (...args) => execFileSync(native, args, { cwd: root, env, encoding: 'utf8' });
+const server = spawn(native || process.execPath, [native ? 'serve' : 'scripts/serve.mjs', String(PORT)], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
 const pageUrl = process.env.E2E_SONG ? `http://127.0.0.1:${PORT}/?song=${encodeURIComponent(process.env.E2E_SONG)}` : `http://127.0.0.1:${PORT}/`;
 const chrome = spawn('chromium', [
   '--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
@@ -211,6 +214,45 @@ try {
     console.log('STUDIO editing and long import passed');
   }
 
+  if (native) {
+    hem('session', 'script', 'examples/v2-headless.js');
+    const url = `http://127.0.0.1:${PORT}/?session=default`;
+    await send('Page.navigate', { url });
+    await waitFor(() => evalJs(`location.search === '?session=default' && document.body.dataset.ready === '1'`));
+    if (process.env.STUDIO_SCREENSHOT) {
+      const capture = await send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(process.env.STUDIO_SCREENSHOT, Buffer.from(capture.data, 'base64'));
+    }
+    const info = await evalJs(`(() => {
+      const s = window.__strudelBlood.state;
+      if (!s.session?.ir) throw Error(sessionStatus.textContent);
+      if (s.project.patterns.length !== 5 || s.project.arrangement.length !== 14) throw Error('IR projection');
+      saveSession.click();
+      return { rev: s.session.rev, count: s.song.events.length };
+    })()`);
+    await waitFor(() => evalJs(`document.querySelector('#history').value === 's1'`));
+    const applied = await evalJs(`(async () => {
+      const api = window.__strudelBlood, s = api.state;
+      const sel = document.querySelector('#patternSelect');
+      sel.value = s.project.patterns.find(p => p.name === 'kick').id;
+      sel.dispatchEvent(new Event('change'));
+      document.querySelector('.rack-row .step-btn.active').click();
+      chanVol.value = '0.5'; chanVol.dispatchEvent(new Event('input'));
+      if (!await api.runScript()) throw Error(sessionStatus.textContent);
+      return {rev:s.session.rev, count:s.song.events.length};
+    })()`);
+    if (applied.rev !== info.rev + 1 || applied.count !== info.count - 4 || !hem('session','source').includes('daw.edit(')) throw Error('shared edits');
+    hem('session', 'snapshot', 'restore', 's1');
+    await waitFor(() => evalJs(`window.__strudelBlood.state.session.rev === ${applied.rev + 1} && window.__strudelBlood.state.song.events.length === ${info.count}`), 15000, 'external restore');
+    await evalJs(`editor.value += '  '; editor.dispatchEvent(new Event('input'));`);
+    hem('session','script','runtime/examples/demo-song.js');
+    await waitFor(() => evalJs(`sessionStatus.textContent.includes('Agent updated')`), 10000, 'draft conflict');
+    if (await evalJs('window.__strudelBlood.runScript()')) throw Error('stale write accepted');
+    const rejected = await fetch(new URL('/api/studio', url), { method:'POST', headers:{'Content-Type':'application/json','Origin':'https://example.com','X-Hemiola-Studio':'1'},body:'{}' });
+    if (rejected.status !== 403) throw Error('unexpected origin allowed');
+    console.log('SHARED native ProjectIR, edit, snapshot, restore, conflict and origin checks passed');
+  }
+
   if (consoleErrors.length) throw new Error('console errors: ' + consoleErrors.join(' | '));
   console.log('E2E PASSED');
 } catch (e) {
@@ -221,6 +263,7 @@ try {
   try { ws?.close(); } catch {}
   try { chrome.kill('SIGKILL'); } catch {}
   try { server.kill('SIGTERM'); } catch {}
+  if (native) { try { hem('daemon','stop'); } catch {} }
   try { fs.rmSync(chromeProfile, { recursive: true, force: true }); } catch {}
   if (process.env.UPDATE_SCREENSHOT !== '1') { try { fs.rmSync(shotPath, { force: true }); } catch {} }
 }

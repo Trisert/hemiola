@@ -120,3 +120,15 @@ Until engine S2 arrives, v2 rendering expands the IR to legacy v1 events in `rus
   `hem plan`, but not audible yet; automation is ignored by the bridge.
 
 Engine S2 (`docs/ENGINE_V2.md`) will render `HMP2` directly in stereo with mixer/sends/automation.
+
+
+## Studio edits in the native v2 source
+
+`daw.edit(operations)` queues changes for `daw.toIR()` after the project generators run. Studio appends one call per graphical commit. The resulting IR goes through the same validation, planning and event bridge as other v2 sources. Changes stay visible in the source returned by CLI and MCP.
+
+- `level`: set `gainDb` on channel `ch`.
+- `move`: set `bar` for playlist `index` after checking `pattern` and original bar `from`. Repeats stay attached.
+- `remove`: remove a note at `index` in `pattern` after checking `ch`, `beat`, `midi` and `freq`. Studio emits removals in descending index order.
+- `add`: append a complete IR `note` to `pattern`. Moving or resizing a note uses removal followed by addition.
+
+Indices refer to the current generated arrays at that point in the operation sequence. When changing a generator, review subsequent edits: a changed target may invalidate an edit, especially with random generators. A mismatched target fails compilation. The original generator remains in the source.

@@ -48,6 +48,7 @@
       </label>
 
       <div class="top-spacer"></div>
+      <a class="ghost-btn" id="sessionLink" href="?session=default" target="_blank" rel="noopener">Open session</a>
 
       <div class="master-meter" title="Master output">
         <span class="meter-cap">master</span>
@@ -125,6 +126,13 @@
       </section>
 
       <aside class="inspector" aria-label="Channel inspector">
+        <section class="insp-card" id="sessionPanel" hidden>
+          <div class="card-head"><span id="sessionName">Session</span><b id="revision"></b></div>
+          <div id="sessionStatus" role="status">Connecting…</div>
+          <div class="session-row"><button class="ghost-btn" id="applySession">Apply</button><button class="ghost-btn" id="reloadSession">Reload</button><button class="ghost-btn" id="downloadDraft">Save .js</button></div>
+          <div class="session-row"><button class="mini-btn wide" id="saveSession">Snapshot</button><select id="history" aria-label="Saved snapshots"></select><button class="mini-btn wide" id="restoreSession">Restore</button></div>
+          <details><summary>Project details</summary><pre id="sessionDetails"></pre></details>
+        </section>
         <div class="insp-head">
           <div class="insp-title-wrap">
             <div class="eyebrow">selected channel</div>

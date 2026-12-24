@@ -170,6 +170,11 @@ pub fn compile_ir_detailed(source: &str) -> Result<Value, CompileError> {
 }
 
 pub fn compile_song_detailed(source: &str) -> Result<Value, CompileError> {
+    compile_session(source).map(|(song, _)| song)
+}
+
+// Keep the exact IR that produced the events, including generative choices.
+pub fn compile_session(source: &str) -> Result<(Value, Option<Value>), CompileError> {
     if source.trim().is_empty() {
         return Err(CompileError {
             kind: "ExecutionFailure".into(),
@@ -179,7 +184,7 @@ pub fn compile_song_detailed(source: &str) -> Result<Value, CompileError> {
     }
     if is_v2_source(source) {
         let ir = compile_ir_detailed(source)?;
-        return crate::bridge::ir_to_song(&ir).map_err(|e| CompileError {
+        return crate::bridge::ir_to_song(&ir).map(|song| (song, Some(ir))).map_err(|e| CompileError {
             kind: "BridgeError".into(),
             message: e,
             location: None,
@@ -194,7 +199,7 @@ pub fn compile_song_detailed(source: &str) -> Result<Value, CompileError> {
             location: None,
         });
     }
-    Ok(value)
+    Ok((value, None))
 }
 
 /// Compile and run a PsychoScript + Strudel song script; returns Song JSON (title/tempo/durationSec/events).

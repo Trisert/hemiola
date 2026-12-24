@@ -18,6 +18,41 @@ function createDaw() {
   const REST_NAMES = { '-': true, '~': true, '': true, rest: true };
   let automationOrd = 0;
   let latestProject = null;
+  // Source-level overrides are replayed after the generators. Never replace a
+  // generated pattern with a flattened copy of its current output.
+  const edits = [];
+  function applyEdits(ir) {
+    for (let i = 0; i < edits.length; i++) {
+      const op = edits[i];
+      if (op.kind === 'level') {
+        let found = false;
+        for (let j = 0; j < ir.channels.length; j++) {
+          if (ir.channels[j].id === op.ch) {
+            ir.channels[j].gainDb = op.gainDb;
+            found = true;
+          }
+        }
+        if (!found) fail('Studio: channel changed: ' + op.ch);
+      } else if (op.kind === 'move') {
+        const clip = ir.playlist[op.index];
+        if (!clip || clip.pattern !== op.pattern || clip.bar !== op.from) fail('Studio: clip changed: ' + op.pattern);
+        clip.bar = op.bar;
+      } else {
+        if (!hasOwn(ir.patterns, op.pattern)) fail('Studio: unknown pattern: ' + op.pattern);
+        const notes = ir.patterns[op.pattern].notes;
+        if (op.kind === 'add') {
+          notes.push(op.note);
+        } else if (op.kind === 'remove') {
+          const n = notes[op.index];
+          if (!n || n.ch !== op.ch || Math.abs(n.beat - op.beat) > 0.000001 || n.midi !== op.midi || n.freq !== op.freq) {
+            fail('Studio: note changed: ' + op.pattern + ' at ' + op.beat);
+          }
+          notes.splice(op.index, 1);
+        } else fail('Studio: unknown edit');
+      }
+    }
+    return ir;
+  }
 
   const hasOwn = function (obj, key) {
     return Object.prototype.hasOwnProperty.call(obj, key);
@@ -734,12 +769,16 @@ function createDaw() {
     project: function (opts) {
       return makeProject(opts);
     },
+    edit: function (ops) {
+      if (!latestProject || !Array.isArray(ops)) fail('daw.edit requires a project and an array');
+      for (let i = 0; i < ops.length; i++) edits.push(ops[i]);
+    },
     hasProject: function () {
       return latestProject !== null;
     },
     toIR: function () {
       if (latestProject === null) fail('daw.project(...) has not been called');
-      return latestProject.toIR();
+      return applyEdits(latestProject.toIR());
     },
     noteToMidi: noteToMidi,
     midiToFreq: midiToFreq

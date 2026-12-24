@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::engine::{render_song, round2, round4, write_wav, ENGINE_SR};
-use crate::song::{compile_song, compile_song_detailed};
+use crate::song::{compile_song, compile_session};
 
 #[derive(Clone)]
 pub struct Snapshot {
@@ -16,6 +16,7 @@ pub struct Snapshot {
     pub rev: u64,
     pub source: String,
     pub song: Value,
+    pub ir: Option<Value>,
     pub compile_ms: f64,
 }
 
@@ -23,6 +24,7 @@ pub struct Session {
     pub name: String,
     pub source: String,
     pub song: Value,
+    pub ir: Option<Value>,
     pub compile_ms: f64,
     pub rev: u64,
     pub updated_at: String,
@@ -167,6 +169,7 @@ impl Store {
             name: name.to_string(),
             source,
             song,
+            ir: None,
             compile_ms,
             rev: 1,
             updated_at: now,
@@ -244,6 +247,7 @@ impl Store {
             name: name.to_string(),
             source,
             song,
+            ir: None,
             compile_ms,
             rev: 1,
             updated_at: now,
@@ -267,7 +271,7 @@ impl Store {
         }
         // Staged execution: compile BEFORE mutating/creating session state (rollback-on-failure).
         let t0 = std::time::Instant::now();
-        let song = match compile_song_detailed(source) {
+        let (song, ir) = match compile_session(source) {
             Ok(s) => s,
             Err(e) => return Err(compile_error_value(&e).to_string()),
         };
@@ -276,6 +280,7 @@ impl Store {
         if let Some(s) = self.sessions.get_mut(name) {
             s.source = source.to_string();
             s.song = song;
+            s.ir = ir;
             s.compile_ms = compile_ms;
             s.rev += 1;
             s.updated_at = now;
@@ -287,6 +292,7 @@ impl Store {
                 name: name.to_string(),
                 source: source.to_string(),
                 song,
+                ir,
                 compile_ms,
                 rev: 2,
                 updated_at: now,
@@ -392,6 +398,7 @@ impl Store {
             rev: s.rev,
             source: s.source.clone(),
             song: s.song.clone(),
+            ir: s.ir.clone(),
             compile_ms: s.compile_ms,
         };
         let events = snap.song.get("events").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
@@ -425,6 +432,7 @@ impl Store {
             .ok_or_else(|| format!("snapshot not found: {id}"))?;
         s.source = snap.source;
         s.song = snap.song;
+        s.ir = snap.ir;
         s.compile_ms = snap.compile_ms;
         s.rev += 1;
         s.updated_at = now_iso();

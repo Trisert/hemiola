@@ -1,3 +1,4 @@
+import * as Live from './session.js';
 // Hemiola Studio — FL-inspired browser workspace (vanilla ES module, no build step).
 import { SR, loadEngine, renderSong, encodeWav } from './engine.js';
 import * as P from './project.js';
@@ -422,7 +423,14 @@ function rebuildPlayback(opts = {}) {
   const wasPlaying = state.playing;
   const pat = pattern();
   if (!pat) { state.song = null; return; }
-  const song = P.buildSong(state.project, state.mode, pat);
+  if (sessionName && revision && !opts.renderAudio) {
+    pendingOps = Live.operations(revision.ir, state.project);
+    draftChanged();
+    updateStats();
+    drawAll();
+    return;
+  }
+  const song = sessionName && revision ? revision.song : P.buildSong(state.project, state.mode, pat);
   state.song = song;
   updateTracks();
   const renderNow = opts.renderAudio === true;
@@ -497,7 +505,10 @@ function updateChips() {
     el.engineChip.textContent = 'engine: loading…';
     el.engineChip.className = 'chip';
   }
-  if (state.runtimeReady) {
+  if (sessionName) {
+    el.runtimeChip.textContent = revision ? 'ps: native ✓' : 'ps: disconnected';
+    el.runtimeChip.className = revision ? 'chip ok' : 'chip warn';
+  } else if (state.runtimeReady) {
     el.runtimeChip.textContent = 'ps: runtime ✓';
     el.runtimeChip.className = 'chip ok';
     el.runtimeChip.title = '';
@@ -546,7 +557,7 @@ function updateModeUI() {
 
 function setMode(mode) {
   if (mode !== 'song' && mode !== 'pat') return;
-  if (state.mode === mode || !state.project) return;
+  if (sessionName || state.mode === mode || !state.project) return;
   const wasPlaying = state.playing;
   if (state.playing) { stopSource(); state.playing = false; }
   state.mode = mode;
@@ -597,7 +608,7 @@ function renderRackHead() {
   tools.className = 'rack-tools';
   const meta = document.createElement('div');
   meta.className = 'rack-meta';
-  meta.innerHTML = `<b>${proj.channels.length}</b> channel${proj.channels.length === 1 ? '' : 's'} <span>·</span> ${pat ? pat.name : '—'} <span>·</span> ${pat ? pat.bars : 0} bar${pat && pat.bars === 1 ? '' : 's'}`;
+  meta.textContent = `${proj.channels.length} channels · ${pat.name} · ${pat.bars} bars`;
   const addSel = document.createElement('select');
   addSel.title = 'Add a channel';
   addSel.setAttribute('aria-label', 'Add a channel');
@@ -708,6 +719,7 @@ function renderRack() {
     gain.min = '0';
     gain.max = '1.25';
     gain.step = '0.01';
+    gain.disabled = !!sessionName && !revision?.ir;
     gain.value = String(ch.gain);
     gain.title = `Volume · ${fmtDb(ch.gain)}`;
     gain.setAttribute('aria-label', `${ch.name} volume`);
@@ -730,11 +742,12 @@ function renderRack() {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'step-btn' + (i % 4 === 0 ? ' beat' : '');
+        btn.disabled = !!sessionName && !revision?.ir;
         btn.dataset.step = String(idx);
         btn.title = `${ch.name} · step ${idx + 1}`;
         stepButtonClass(btn, ch, P.stepActive(pat, ch, idx));
         btn.addEventListener('pointerdown', (e) => {
-          if (e.button !== 0) return;
+          if (btn.disabled || e.button !== 0) return;
           e.preventDefault();
           const was = P.stepActive(pat, ch, idx);
           state.rackPaint = { pointerId: e.pointerId, channelId: ch.id, desired: !was, visited: new Set([idx]) };
@@ -819,7 +832,7 @@ function currentPatternBeat() {
     const p = proj.patterns.find((x) => x.id === pl.patternId);
     if (!p) continue;
     if (bar >= pl.startBar && bar < pl.startBar + p.bars) {
-      if (p.id !== pat.id) return null;
+      if (p.id !== pat.id || pl.muted) continue;
       const local = (t - pl.startBar * P.BEATS_PER_BAR * beatSec) / beatSec;
       return ((local % patBeats) + patBeats) % patBeats;
     }
@@ -840,6 +853,7 @@ function selectChannel(id) {
 }
 
 function toggleMute(ch) {
+  if (sessionName) return;
   ch.muted = !ch.muted;
   renderRack();
   renderInspector();
@@ -848,6 +862,7 @@ function toggleMute(ch) {
 }
 
 function toggleSolo(ch) {
+  if (sessionName) return;
   ch.solo = !ch.solo;
   renderRack();
   renderInspector();
@@ -895,6 +910,7 @@ function renderInspector() {
     el.colorRow.appendChild(b);
   }
 
+  el.chanVol.disabled = !!sessionName && !revision?.ir;
   el.chanVol.value = String(ch.gain);
   el.volReadout.textContent = `${Math.round(ch.gain * 100)}% · ${fmtDb(ch.gain)}`;
 
@@ -915,7 +931,7 @@ function renderInspector() {
   }
 
   if (document.activeElement !== el.projectTitleInput) el.projectTitleInput.value = proj.title;
-  el.deleteChannelBtn.style.display = proj.channels.length <= 1 ? 'none' : 'block';
+  el.deleteChannelBtn.style.display = sessionName || proj.channels.length <= 1 ? 'none' : 'block';
 }
 
 function syncChannelGainUI(ch, source) {
@@ -972,6 +988,7 @@ function renderMixer() {
         scheduleRebuild();
       },
     });
+    fader.el.inert = !!sessionName && !revision?.ir;
     faderWrap.appendChild(fader.el);
 
     const ms = document.createElement('div');
@@ -1239,6 +1256,7 @@ function drawPlaylist() {
     const hovered = state.playlistHover && state.playlistHover.placementId === pl.id;
     proj.channels.forEach((ch, idx) => {
       if (!patternHasChannelContent(pat, ch)) return;
+      ctx.globalAlpha = pl.muted ? 0.35 : 1;
       const y = L.top + idx * L.laneH + 3;
       const chH = L.laneH - 6;
       const x = L.left + pl.startBar * L.barW + 2;
@@ -1257,10 +1275,11 @@ function drawPlaylist() {
     });
   }
 
+  ctx.globalAlpha = 1;
   // ghost preview for the active pattern on an empty hovered slot
   const hover = state.playlistHover;
   const curPat = pattern();
-  if (hover && hover.lane !== undefined && curPat) {
+  if (!sessionName && hover && hover.lane !== undefined && curPat) {
     const ch = proj.channels[hover.lane];
     const bar = hover.bar;
     const occupied = proj.arrangement.some((pl) => {
@@ -1647,6 +1666,7 @@ function onPlaylistDown(e) {
   }
   if (hit.kind === 'clip') {
     selectPlacementAt(hit);
+    if (sessionName && !revision?.ir) return;
     const L = playlistLayout(pos.w, pos.h, proj);
     state.playlistDrag = {
       type: 'clip', pointerId: e.pointerId,
@@ -1656,6 +1676,7 @@ function onPlaylistDown(e) {
     return;
   }
   if (hit.kind === 'lane') {
+    if (sessionName) return;
     const cur = pattern();
     const placed = cur ? P.placePattern(proj, cur.id, hit.bar) : null;
     if (placed) {
@@ -1697,6 +1718,12 @@ function onPlaylistMove(e) {
       const barW = L.barW || drag.barW;
       const delta = Math.round((pos.x - drag.startX) / barW);
       const target = clamp(drag.startBar + delta, 0, Math.max(0, proj.bars - drag.patBars));
+      if (sessionName && revision?.ir && target !== pl.startBar) {
+        Live.moveClip(proj, revision.ir, pl, target);
+        scheduleRebuild();
+        drawPlaylist();
+        return;
+      }
       if (target !== pl.startBar && P.movePlacement(proj, pl.id, target)) {
         scheduleRebuild();
         drawPlaylist();
@@ -1738,7 +1765,7 @@ function removePlacementById(id) {
 
 function onPlaylistContext(e) {
   e.preventDefault();
-  if (state.playlistDrag || !state.project) return;
+  if (sessionName || state.playlistDrag || !state.project) return;
   const pos = playlistPointer(e);
   const hit = playlistHit(pos.x, pos.y);
   if (hit.kind === 'clip') removePlacementById(hit.placement.id);
@@ -1746,6 +1773,7 @@ function onPlaylistContext(e) {
 
 /* ---------------- piano roll interactions ---------------- */
 function onPianoDown(e) {
+  if (sessionName && !revision?.ir) return;
   if (e.button !== 0 || state.view !== 'piano') return;
   const proj = state.project;
   const ch = channel();
@@ -1849,6 +1877,7 @@ function onPianoUp(e) {
 function onPianoContext(e) {
   if (state.view !== 'piano') return;
   e.preventDefault();
+  if (sessionName && !revision?.ir) return;
   const ch = channel();
   const pat = pattern();
   if (!ch || !pat || !P.isNoteChannel(ch)) return;
@@ -1864,6 +1893,7 @@ function onPianoContext(e) {
 }
 
 function deleteSelectedNote() {
+  if (sessionName && !revision?.ir) return;
   const proj = state.project;
   const pat = pattern();
   const ch = channel();
@@ -1884,6 +1914,11 @@ function selectPattern(id) {
   if (state.selectedPatternId === id) return;
   state.rackStart = 0;
   state.selectedPatternId = id;
+  if (revision?.ir) {
+    const active = proj.channels.find(ch => patternHasChannelContent(pattern(), ch));
+    if (active) state.selectedChannelId = active.id;
+    syncMixer();
+  }
   state.selectedNoteId = null;
   state.selectedPlacementId = null;
   state.pianoPitchLock = null;
@@ -2024,6 +2059,7 @@ function setProjectTitle(value) {
 }
 
 function removeSelectedChannel() {
+  if (sessionName) return;
   const proj = state.project;
   const ch = channel();
   if (!proj || !ch) return;
@@ -2040,6 +2076,144 @@ function removeSelectedChannel() {
   toast(`Removed ${ch.name}`);
 }
 
+/* ---------------- shared native session ---------------- */
+const sessionName = new URLSearchParams(location.search).get('session');
+let revision = null, pendingOps = [], writing = false, reading = false, conflict = false;
+const dirty = () => revision && (pendingOps.length || el.editor.value !== revision.source);
+function sessionStatus(message, warn = false) {
+  $('sessionStatus').textContent = message;
+  $('sessionStatus').classList.toggle('warn', warn);
+}
+function draftChanged() {
+  if (!sessionName || !revision) return;
+  if (conflict) sessionStatus('Agent updated this session. Save .js before reloading.', true);
+  else if (dirty()) sessionStatus('Draft · Apply to update audio and the agent session', true);
+  else sessionStatus('In sync · ' + (revision.ir ? 'ProjectIR' : 'v1 · edit in Script'));
+  $('applySession').disabled = writing || conflict || !dirty();
+  $('saveSession').disabled = writing || !!dirty();
+  $('restoreSession').disabled = writing || !!dirty() || !$('history').value;
+}
+function updateHistory(data) {
+  const select = $('history');
+  const previous = select.value;
+  select.replaceChildren(...data.snapshots.map(s => new Option(s.label || s.id, s.id)));
+  if (!data.snapshots.length) select.add(new Option('No snapshots', ''));
+  if (data.snapshots.some(s => s.id === previous)) select.value = previous;
+  $('restoreSession').disabled = writing || !!dirty() || !select.value;
+}
+function installRevision(data) {
+  const projection = Live.projectView(data);
+  const selected = channel()?.name, current = pattern()?.name;
+  const old = revision;
+  revision = data;
+  state.session = data;
+  conflict = false;
+  pendingOps = [];
+  document.body.classList.toggle('legacy', !data.ir);
+  el.editor.value = data.source;
+  el.editor.readOnly = false;
+  updateGutter();
+  el.scriptName.textContent = `${sessionName} · ${data.ir ? 'v2' : 'v1'}`;
+  $('revision').textContent = `rev ${data.rev}`;
+  $('sessionDetails').textContent = data.ir ? JSON.stringify({
+    mixer: data.ir.mixer, automation: data.ir.automation, playlist: data.ir.playlist,
+  }, null, 2) : 'Legacy session · compiled events are shown as a read-only grid.';
+  document.querySelector('.panel-actions .hint').textContent = data.ir ? 'select a clip · drag to move its repeats' : 'select a clip · click ruler to seek';
+  document.querySelector('#rackView .view-foot').textContent = data.ir ? 'Edit steps and levels · Apply writes daw.edit operations to the shared script' : 'Read-only preview · edit the shared source in Script';
+  document.querySelector('#pianoView .view-foot').textContent = data.ir ? 'Add, drag, resize or right-click to delete · Apply to share' : 'Read-only preview · edit the shared source in Script';
+  setSong(data.song, { projection, compileMs: data.compileMs });
+  if (old) {
+    const pat = projection.patterns.find(p => p.name === current);
+    const ch = projection.channels.find(c => c.name === selected);
+    if (pat) selectPattern(pat.id);
+    if (ch) selectChannel(ch.id);
+  }
+  setScriptStatus(`ok · rev ${data.rev} · ${data.song.events.length} events`);
+  updateHistory(data);
+  draftChanged();
+}
+async function readSession(force = false) {
+  if (writing || (reading && !force)) return;
+  if (force) document.querySelector('.workspace').inert = true;
+  const base = revision;
+  reading = true;
+  try {
+    const data = await Live.request(sessionName, force ? null : base, 'read');
+    if (writing || base !== revision) return;
+    if (!data.song) { updateHistory(data); if (!dirty()) draftChanged(); return; }
+    flushEdits();
+    if (!force && dirty()) { conflict = true; draftChanged(); return; }
+    installRevision(data);
+  } catch (e) { sessionStatus(e.message, true); }
+  finally { reading = false; if (force) document.querySelector('.workspace').inert = false; }
+}
+function draftSource() {
+  return el.editor.value + (pendingOps.length ? '\n// Studio edits\ndaw.edit(' + JSON.stringify(pendingOps) + ');\n' : '');
+}
+async function writeSession(action) {
+  if (writing || !revision) return false;
+  flushEdits();
+  if (conflict || (action !== 'apply' && dirty())) return false;
+  const extra = {};
+  if (action === 'apply') {
+    extra.source = draftSource();
+  } else if (action === 'save') {
+    extra.label = `Studio r${revision.rev} · ${revision.snapshots.length + 1}`;
+  } else {
+    extra.id = $('history').value;
+    if (!extra.id || !confirm('Restore the selected snapshot for everyone in this session?')) return false;
+  }
+  writing = true;
+  document.querySelector('.workspace').inert = true;
+  sessionStatus('Updating session…');
+  try {
+    const data = await Live.request(sessionName, revision, action, extra);
+    if (action === 'save') { updateHistory(data); revision.snapshots = data.snapshots; }
+    else installRevision(data);
+    return true;
+  } catch (e) {
+    setScriptStatus('error: ' + e.message, true);
+    sessionStatus(e.message, true);
+    return false;
+  } finally {
+    writing = false;
+    document.querySelector('.workspace').inert = false;
+    $('applySession').disabled = conflict || !dirty();
+    $('saveSession').disabled = !!dirty();
+    $('restoreSession').disabled = !!dirty() || !$('history').value;
+    if (action === 'save' && $('sessionStatus').textContent === 'Updating session…') draftChanged();
+  }
+}
+async function connectSession() {
+  document.body.classList.add('shared');
+  $('sessionPanel').hidden = false;
+  $('sessionName').textContent = sessionName;
+  $('sessionLink').textContent = 'Local studio';
+  $('sessionLink').href = '/';
+  el.tempoInput.disabled = el.projectTitleInput.disabled = true;
+  el.editor.readOnly = true;
+  el.runBtn.textContent = 'Apply to session';
+  $('downloadDraft').onclick = () => {
+    if (!revision) return;
+    flushEdits();
+    const link = document.createElement('a');
+    link.download = `${slug(sessionName)}-r${revision.rev}.js`;
+    link.href = URL.createObjectURL(new Blob([draftSource()], { type: 'text/plain' }));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1500);
+  };
+  $('applySession').onclick = () => writeSession('apply');
+  $('saveSession').onclick = () => writeSession('save');
+  $('restoreSession').onclick = () => writeSession('restore');
+  $('reloadSession').onclick = () => {
+    if (!dirty() || confirm('Discard your draft and load the current session?')) readSession(true);
+  };
+  el.editor.addEventListener('input', draftChanged);
+  window.addEventListener('beforeunload', e => { if (dirty()) { e.preventDefault(); e.returnValue = ''; } });
+  await readSession();
+  setInterval(() => { if (!document.hidden) readSession(); }, 1500);
+}
+
 /* ---------------- script ---------------- */
 function setScriptStatus(text, isErr) {
   el.scriptStatus.textContent = text;
@@ -2047,6 +2221,7 @@ function setScriptStatus(text, isErr) {
 }
 
 async function runScript() {
+  if (sessionName) return writeSession('apply');
   const runtime = window.StrudelSongRuntime;
   if (!runtime || typeof runtime.run !== 'function') {
     setScriptStatus('error: runtime offline', true);
@@ -2075,8 +2250,9 @@ async function runScript() {
 
 /* ---------------- song import ---------------- */
 function setSong(rawSong, meta = {}) {
+  if (sessionName && !meta.projection) throw Error('Use the session editor to apply source');
   const song = P.normalizeSong(rawSong);
-  const proj = P.songToProject(song, { patternName: meta.patternName });
+  const proj = meta.projection || P.songToProject(song, { patternName: meta.patternName });
   stop();
   cancelAnimationFrame(state.rebScheduled);
   state.rebScheduled = 0;
@@ -2084,7 +2260,11 @@ function setSong(rawSong, meta = {}) {
   state.rackStart = 0;
   state.project = proj;
   state.selectedChannelId = proj.channels[0]?.id || null;
-  state.selectedPatternId = proj.patterns[0]?.id || null;
+  state.selectedPatternId = proj.arrangement[0]?.patternId ?? proj.patterns[0]?.id ?? null;
+  if (revision?.ir && pattern()) {
+    const active = proj.channels.find(ch => patternHasChannelContent(pattern(), ch));
+    if (active) state.selectedChannelId = active.id;
+  }
   state.selectedNoteId = null;
   state.selectedPlacementId = null;
   state.pianoPitchLock = null;
@@ -2251,6 +2431,7 @@ function bindEvents() {
       el.editor.value = el.editor.value.slice(0, s) + '  ' + el.editor.value.slice(en);
       el.editor.selectionStart = el.editor.selectionEnd = s + 2;
       updateGutter();
+      draftChanged();
     }
   });
 
@@ -2285,27 +2466,7 @@ function bindEvents() {
 }
 
 /* ---------------- boot ---------------- */
-async function boot() {
-  bindEvents();
-  el.loopBtn.classList.toggle('active', state.loop);
-  el.loopBtn.setAttribute('aria-pressed', String(state.loop));
-
-  if (window.StrudelSongRuntime && typeof window.StrudelSongRuntime.run === 'function') {
-    state.runtimeReady = true;
-  } else if (location.protocol !== 'file:') {
-    await loadRuntime();
-  } else {
-    state.runtimeError = 'file:// cannot load song-runtime.js; serve over HTTP';
-  }
-  updateChips();
-
-  const eng = await loadEngine();
-  state.wasm = eng.wasm;
-  state.wasmReady = !!eng.wasm;
-  state.wasmError = eng.error;
-  if (eng.error) console.warn('wasm engine unavailable:', eng.error);
-  updateChips();
-
+async function loadLocalProject() {
   let loaded;
   try {
     loaded = await loadInitialSource();
@@ -2329,6 +2490,31 @@ async function boot() {
     }
     if (!state.runtimeReady) setScriptStatus('runtime offline · empty project loaded', true);
   }
+}
+
+async function boot() {
+  bindEvents();
+  el.loopBtn.classList.toggle('active', state.loop);
+  el.loopBtn.setAttribute('aria-pressed', String(state.loop));
+
+  if (window.StrudelSongRuntime && typeof window.StrudelSongRuntime.run === 'function') {
+    state.runtimeReady = true;
+  } else if (location.protocol !== 'file:') {
+    await loadRuntime();
+  } else {
+    state.runtimeError = 'file:// cannot load song-runtime.js; serve over HTTP';
+  }
+  updateChips();
+
+  const eng = await loadEngine();
+  state.wasm = eng.wasm;
+  state.wasmReady = !!eng.wasm;
+  state.wasmError = eng.error;
+  if (eng.error) console.warn('wasm engine unavailable:', eng.error);
+  updateChips();
+
+  if (sessionName) await connectSession();
+  else await loadLocalProject();
   updateChips();
   updateStats();
 
