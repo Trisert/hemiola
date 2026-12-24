@@ -10,9 +10,10 @@ fn main() {
     println!("cargo:rerun-if-changed=guest/strudel-guest.js");
     println!("cargo:rerun-if-changed=src/converter.js");
 
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let out_dir = manifest.join("target/engine-native");
     std::fs::create_dir_all(&out_dir).expect("create engine-native dir");
-    let lib_file = if cfg!(target_os = "macos") { "libhem_engine.dylib" } else { "libhem_engine.so" };
+    let lib_file = if target_os == "macos" { "libhem_engine.dylib" } else { "libhem_engine.so" };
     let lib_path = out_dir.join(lib_file);
 
     // Fetch the locked Blood package if missing; ignore failure when already cached.
@@ -29,5 +30,14 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=dylib=hem_engine");
+    // Relocatable lookup next to the built binary (release/hem -> ../engine-native,
+    // deps/test binaries -> ../../engine-native), with the absolute build dir as fallback.
+    if target_os == "macos" {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../engine-native");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@loader_path/../../engine-native");
+    } else {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../engine-native");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../../engine-native");
+    }
     println!("cargo:rustc-link-arg=-Wl,-rpath,{}", out_dir.display());
 }

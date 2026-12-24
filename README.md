@@ -17,7 +17,7 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
    mkdir -p ~/.local/bin && ln -sf "$PWD/rust/target/release/hem" ~/.local/bin/hem
 2. Add the skill: copy skills/hemiola into your agent's skills folder (OpenCode: ~/.config/opencode/skills/hemiola)
    including its references/ folder. Check that "hemiola" is listed in your available skills, otherwise refresh the
-   skill list or ask the user to do so. Read skills/hemiola/SKILL.md and its references before writing songs.
+   skill list or ask the user to do so. Read skills/hemiola/SKILL.md and its references.
 3. Connect it: use the hem CLI, or add the MCP server "hemiola" to ~/.config/opencode/opencode.json under
    mcp.servers:
    "hemiola": { "type": "local", "command": ["hem", "mcp"], "cwd": "~", "pool": true }
@@ -32,11 +32,7 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
 5. Learn it from the tool: hem guide (topics: start, scripting, mini, patterns, cli, daemon, mcp,
    troubleshooting, examples), hem --help, hem describe <command|topic>. Over MCP call
    hemiola_guide {topic}. Also read skills/hemiola/SKILL.md and examples/*.js.
-6. Use it: hem scaffold songs/my-track.js, edit the PsychoScript song script
-   (title, tempo, durationSec, tracks with timbre 0..3 and Strudel mini-notation patterns),
-   hem events -> hem render -> hem analyze; or hem serve 8140 and open /?song=songs/my-track.js for the browser workspace.
-   For iterative takes use hem session script/snapshot/restore (or MCP song_script/song_snapshot_*).
-   Node.js/npm are only needed for the optional Node reference host or rebuilding the browser bundle.
+6. Node.js/npm are only needed for the optional Node reference host or rebuilding the browser bundle.
 ```
 
 ![Hemiola UI](tests/screenshot.png)
