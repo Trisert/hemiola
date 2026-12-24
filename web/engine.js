@@ -53,14 +53,17 @@ export function packEvents(events, sr = SR) {
 export function renderWithWasm(wasm, song, sr = SR) {
   if (!wasm || !wasm.memory || !wasm.render_events) throw new Error('wasm engine unavailable');
   const frames = Math.max(1, Math.round(song.durationSec * sr));
+  if (!song.events.length) return new Float32Array(frames);
   const packed = packEvents(song.events, sr);
   const alloc = wasm.blood_alloc || wasm.alloc;
   const free = wasm.blood_free || wasm.dealloc;
   if (!alloc) throw new Error('no allocator export');
   const evPtr = alloc(packed.length, 16);
-  const outPtr = alloc(frames * 4, 16);
-  if (!evPtr || !outPtr) throw new Error('wasm allocation failed');
+  if (!evPtr) throw new Error('wasm allocation failed');
+  let outPtr;
   try {
+    outPtr = alloc(frames * 4, 16);
+    if (!outPtr) throw new Error('wasm allocation failed');
     new Uint8Array(wasm.memory.buffer, evPtr, packed.length).set(packed);
     const rc = wasm.render_events(evPtr, packed.length, outPtr, frames, sr);
     if (rc !== 0) throw new Error('render_events rc=' + rc);
@@ -68,7 +71,7 @@ export function renderWithWasm(wasm, song, sr = SR) {
   } finally {
     if (free) {
       try { free(evPtr, packed.length); } catch {}
-      try { free(outPtr, frames * 4); } catch {}
+      try { if (outPtr) free(outPtr, frames * 4); } catch {}
     }
   }
 }

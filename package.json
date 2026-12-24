@@ -9,7 +9,7 @@
   "scripts": {
     "serve": "node scripts/serve.mjs",
     "render": "node scripts/render.mjs",
-    "test": "node tests/e2e.mjs",
+    "test": "node --test tests/studio.mjs && node tests/e2e.mjs",
     "test:cli": "node tests/cli.mjs",
     "test:daemon": "node tests/daemon-mcp.mjs",
     "test:rust": "node tests/rust-host.mjs",

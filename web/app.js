@@ -59,8 +59,10 @@ const state = {
   audioBuffer: null,
   animId: 0,
   masterVol: 0.9,
-  rebScheduled: false,
+  rebScheduled: 0,
+  playRequest: 0,
   rackPaint: null,
+  rackStart: 0,
   lastRackStep: null,
   pianoDrag: null,
   pianoPitchLock: null,
@@ -140,14 +142,8 @@ const NOTE_KNOBS = ['attack', 'release', 'cutoff', 'delay', 'delayMix', 'delayFe
 const STEP_KNOBS = ['cutoff', 'delay', 'delayMix', 'delayFeedback'];
 
 /* ---------------- selection helpers ---------------- */
-function project() { return state.project; }
 function channel() { return state.project ? P.findChannel(state.project, state.selectedChannelId) : null; }
 function pattern() { return state.project ? P.findPattern(state.project, state.selectedPatternId) : null; }
-function selectedChannelPatternStepActive(ch, step) {
-  const p = pattern();
-  return p ? P.stepActive(p, ch, step) : false;
-}
-
 /* ---------------- audio ---------------- */
 async function ensureAudio() {
   if (!state.audioCtx) {
@@ -222,24 +218,17 @@ function startSourceAt(t) {
   try { src.start(0, off); } catch {}
 }
 
-function handleEnd() {
-  stopSource();
-  state.playing = false;
-  state.offset = 0;
-  updatePlayUI();
-  updateTimeDisplay(0);
-  drawAll();
-  updateMeter(0);
-}
-
 async function play() {
   if (state.playing || !state.song) return;
   clearTimeout(state.rebuildTimer);
   state.rebuildTimer = 0;
   clearTimeout(state.idleTimer);
   state.idleTimer = 0;
+  const request = ++state.playRequest;
   const ctx = await ensureAudio();
   if (ctx.state === 'suspended') { try { await ctx.resume(); } catch {} }
+  if (request !== state.playRequest) return;
+  flushEdits();
   if (state.pcmDirty || !state.pcm) {
     renderAudioNow();
     if (!state.song) return;
@@ -272,6 +261,7 @@ function pause() {
 }
 
 function stop() {
+  state.playRequest++;
   clearTimeout(state.rebuildTimer);
   state.rebuildTimer = 0;
   clearTimeout(state.idleTimer);
@@ -380,6 +370,7 @@ function renderAudioNow() {
   const r = renderSong(state.song, state.wasm);
   state.pcm = r.pcm;
   state.engineMode = r.mode;
+  updateChips();
   state.renderMs = r.renderMs;
   state.peak = r.peak;
   state.rms = r.rms;
@@ -464,11 +455,14 @@ function rebuildPlayback(opts = {}) {
 
 function scheduleRebuild() {
   if (state.rebScheduled) return;
-  state.rebScheduled = true;
-  requestAnimationFrame(() => {
-    state.rebScheduled = false;
-    rebuildPlayback();
-  });
+  state.rebScheduled = requestAnimationFrame(flushEdits);
+}
+
+function flushEdits() {
+  if (!state.rebScheduled) return;
+  cancelAnimationFrame(state.rebScheduled);
+  state.rebScheduled = 0;
+  rebuildPlayback();
 }
 
 function updateStats() {
@@ -491,14 +485,14 @@ function updateStats() {
 }
 
 function updateChips() {
-  if (state.wasmReady) {
+  if (state.wasmReady && state.engineMode !== 'js-fallback') {
     el.engineChip.textContent = 'engine: blood wasm ✓';
     el.engineChip.className = 'chip ok';
     el.engineChip.title = '';
-  } else if (state.wasmError) {
+  } else if (state.wasmError || state.engineMode === 'js-fallback') {
     el.engineChip.textContent = 'engine: js fallback';
     el.engineChip.className = 'chip warn';
-    el.engineChip.title = state.wasmError;
+    el.engineChip.title = state.wasmError || 'WASM render failed';
   } else {
     el.engineChip.textContent = 'engine: loading…';
     el.engineChip.className = 'chip';
@@ -519,6 +513,7 @@ function updateChips() {
 }
 
 function exportWav() {
+  flushEdits();
   if (!state.song) return;
   if (state.pcmDirty || !state.pcm) {
     renderAudioNow();
@@ -574,7 +569,7 @@ function setView(view) {
   el.patternTools.classList.toggle('hidden', !(view === 'rack' || view === 'piano'));
   if (view === 'mixer') syncMixer();
   if (view === 'piano') requestAnimationFrame(() => drawPiano());
-  if (view === 'rack') requestAnimationFrame(() => updateRackPlayhead());
+  if (view === 'rack') { syncRackSteps(); updateRackPlayhead(); }
 }
 
 function refreshPatternSelect() {
@@ -625,14 +620,25 @@ function renderRackHead() {
     rebuildPlayback();
     toast(`Added ${ch.name}`);
   });
-  tools.append(meta, addSel);
+  tools.append(meta);
+  if (pat.bars > 4) {
+    const page = document.createElement('select');
+    page.setAttribute('aria-label', 'Visible bars');
+    for (let b = 0; b < pat.bars; b += 4) {
+      page.add(new Option(`Bars ${b + 1}–${Math.min(b + 4, pat.bars)}`, String(b)));
+    }
+    page.value = String(state.rackStart);
+    page.onchange = () => { state.rackStart = Number(page.value); renderRack(); };
+    tools.append(page);
+  }
+  tools.append(addSel);
   const labelsWrap = document.createElement('div');
   labelsWrap.className = 'rack-barlabels';
   const spacer = document.createElement('div');
   const labels = document.createElement('div');
   labels.className = 'bar-labels';
   if (pat) {
-    for (let b = 0; b < pat.bars; b++) {
+    for (let b = state.rackStart; b < Math.min(pat.bars, state.rackStart + 4); b++) {
       const lab = document.createElement('div');
       lab.className = 'bar-label';
       const a = document.createElement('span');
@@ -649,6 +655,7 @@ function renderRackHead() {
 
 function stepButtonClass(btn, ch, active) {
   btn.classList.toggle('active', active);
+  btn.setAttribute('aria-pressed', String(active));
   btn.style.setProperty('--ch', ch.color);
 }
 
@@ -658,6 +665,8 @@ function renderRack() {
   if (!proj || !pat) return;
   P.ensureChannelData(proj, pat);
   state.lastRackStep = null;
+  state.rackPaint = null;
+  if (state.rackStart >= pat.bars) state.rackStart = 0;
   renderRackHead();
   el.rackRows.innerHTML = '';
   for (const ch of proj.channels) {
@@ -713,7 +722,7 @@ function renderRack() {
 
     const steps = document.createElement('div');
     steps.className = 'rack-steps';
-    for (let b = 0; b < pat.bars; b++) {
+    for (let b = state.rackStart; b < Math.min(pat.bars, state.rackStart + 4); b++) {
       const bar = document.createElement('div');
       bar.className = 'step-bar';
       for (let i = 0; i < 16; i++) {
@@ -728,14 +737,20 @@ function renderRack() {
           if (e.button !== 0) return;
           e.preventDefault();
           const was = P.stepActive(pat, ch, idx);
-          state.rackPaint = { channelId: ch.id, desired: !was, visited: new Set([idx]) };
+          state.rackPaint = { pointerId: e.pointerId, channelId: ch.id, desired: !was, visited: new Set([idx]) };
           P.toggleStep(proj, pat, ch, idx);
           stepButtonClass(btn, ch, P.stepActive(pat, ch, idx));
           scheduleRebuild();
         });
-        btn.addEventListener('pointerenter', () => {
+        btn.addEventListener('click', (e) => {
+          if (e.detail !== 0) return; // Pointer gestures already toggle on pointerdown.
+          P.toggleStep(proj, pat, ch, idx);
+          stepButtonClass(btn, ch, P.stepActive(pat, ch, idx));
+          scheduleRebuild();
+        });
+        btn.addEventListener('pointerenter', (e) => {
           const paint = state.rackPaint;
-          if (!paint || paint.channelId !== ch.id || paint.visited.has(idx)) return;
+          if (!paint || !(e.buttons & 1) || paint.pointerId !== e.pointerId || paint.channelId !== ch.id || paint.visited.has(idx)) return;
           paint.visited.add(idx);
           const cur = P.stepActive(pat, ch, idx);
           if (cur !== paint.desired) {
@@ -1867,6 +1882,7 @@ function selectPattern(id) {
   const proj = state.project;
   if (!proj || !proj.patterns.some((p) => p.id === id)) return;
   if (state.selectedPatternId === id) return;
+  state.rackStart = 0;
   state.selectedPatternId = id;
   state.selectedNoteId = null;
   state.selectedPlacementId = null;
@@ -1902,15 +1918,15 @@ function changePatternBars(bars) {
   if (!proj || !pat) return;
   bars = Math.max(1, Math.min(8, Math.round(bars)));
   if (bars === pat.bars) return;
-  P.resizePattern(proj, pat, bars);
-  for (const pl of [...proj.arrangement]) {
-    if (pl.patternId !== pat.id) continue;
-    if (pl.startBar + pat.bars > proj.bars) {
-      const shifted = proj.bars - pat.bars;
-      const moved = shifted >= 0 && P.movePlacement(proj, pl.id, shifted);
-      if (!moved) P.removePlacement(proj, pl.id);
+  const clips = proj.arrangement;
+  for (let i = 0; i < clips.length; i++) {
+    if (clips[i].patternId !== pat.id) continue;
+    if (clips[i].startBar + bars > (clips[i + 1]?.startBar ?? proj.bars)) {
+      toast('Make space in the playlist before extending this pattern', true);
+      return;
     }
   }
+  P.resizePattern(proj, pat, bars);
   state.selectedNoteId = null;
   state.pianoPitchLock = null;
   state.selectedPlacementId = null;
@@ -1923,22 +1939,24 @@ function changePatternBars(bars) {
 function setProjectBars(next) {
   const proj = state.project;
   if (!proj) return;
-  next = Math.max(1, Math.min(64, Math.round(next)));
+  next = Math.max(1, Math.round(next));
   if (next === proj.bars) return;
-  proj.bars = next;
-  proj.arrangement = proj.arrangement.filter((pl) => {
-    const p = proj.patterns.find((x) => x.id === pl.patternId);
-    return p && pl.startBar >= 0 && pl.startBar + p.bars <= next;
-  });
-  if (state.selectedPlacementId && !proj.arrangement.some((p) => p.id === state.selectedPlacementId)) {
-    state.selectedPlacementId = null;
+  if (proj.arrangement.some(pl => pl.startBar + P.placementBars(proj, pl) > next)) {
+    toast('Move or shorten the last clip before removing this bar', true);
+    return;
   }
+  delete proj.lengthBeats;
+  proj.bars = next;
   updateStats();
   rebuildPlayback();
   drawPlaylist();
 }
 
 function toggleLoop() {
+  if (state.playing) {
+    state.offset = currentTime();
+    state.startedAt = state.audioCtx.currentTime;
+  }
   state.loop = !state.loop;
   el.loopBtn.classList.toggle('active', state.loop);
   el.loopBtn.setAttribute('aria-pressed', String(state.loop));
@@ -2058,9 +2076,12 @@ async function runScript() {
 /* ---------------- song import ---------------- */
 function setSong(rawSong, meta = {}) {
   const song = P.normalizeSong(rawSong);
-  stop();
-  state.compileMs = meta.compileMs ?? null;
   const proj = P.songToProject(song, { patternName: meta.patternName });
+  stop();
+  cancelAnimationFrame(state.rebScheduled);
+  state.rebScheduled = 0;
+  state.compileMs = meta.compileMs ?? null;
+  state.rackStart = 0;
   state.project = proj;
   state.selectedChannelId = proj.channels[0]?.id || null;
   state.selectedPatternId = proj.patterns[0]?.id || null;
@@ -2128,13 +2149,14 @@ function isTypingTarget(t) {
 }
 
 function onGlobalKey(e) {
+  if (e.defaultPrevented) return;
   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
     e.preventDefault();
     runScript();
     return;
   }
   const t = e.target;
-  if (isTypingTarget(t)) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(t)) return;
   const tag = t && t.tagName;
   if (e.key === ' ' || e.code === 'Space') {
     if (tag === 'BUTTON' || tag === 'A') return;
@@ -2250,6 +2272,9 @@ function bindEvents() {
   el.pianoCanvas.addEventListener('pointercancel', onPianoUp);
   el.pianoCanvas.addEventListener('contextmenu', onPianoContext);
 
+  for (const event of ['pointerup', 'pointercancel', 'blur']) {
+    window.addEventListener(event, () => { state.rackPaint = null; }, true);
+  }
   window.addEventListener('keydown', onGlobalKey);
   window.addEventListener('resize', drawAll);
   if (window.ResizeObserver) {
@@ -2315,8 +2340,12 @@ async function boot() {
     stop,
     seek,
     setSong,
-    getSong: () => state.song,
-    getPCM: () => state.pcm,
+    getSong: () => { flushEdits(); return state.song; },
+    getPCM: () => {
+      flushEdits();
+      if (state.pcmDirty) { renderAudioNow(); updateStats(); }
+      return state.pcm;
+    },
   };
   document.body.dataset.ready = '1';
 }

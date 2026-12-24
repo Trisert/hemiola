@@ -82,6 +82,7 @@ export function ensureProjectData(project) {
 
 export function resizePattern(project, pattern, bars) {
   bars = Math.max(1, Math.min(8, Math.round(bars)));
+  delete pattern.lengthBeats;
   pattern.bars = bars;
   ensureChannelData(project, pattern);
   const endBeat = bars * BEATS_PER_BAR;
@@ -128,6 +129,7 @@ export function addPattern(project, bars = 2, name) {
 
 export function duplicatePattern(project, src) {
   const pat = createPattern(`${src.name} copy`, src.bars);
+  pat.lengthBeats = src.lengthBeats;
   pat.steps = {};
   pat.notes = {};
   for (const k of Object.keys(src.steps)) pat.steps[k] = src.steps[k].slice();
@@ -149,7 +151,6 @@ export function emptyProject() {
 export function findPattern(project, id) { return project.patterns.find((p) => p.id === id) || project.patterns[0]; }
 export function findChannel(project, id) { return project.channels.find((c) => c.id === id) || project.channels[0]; }
 export function findPlacementAtBar(project, bar) {
-  const pat = project.patterns.find((p) => p.id) || null;
   for (const pl of project.arrangement) {
     const p = project.patterns.find((x) => x.id === pl.patternId);
     if (!p) continue;
@@ -166,7 +167,6 @@ export function canPlacePattern(project, patternId, startBar) {
   if (!p) return false;
   if (startBar < 0 || startBar + p.bars > project.bars) return false;
   for (const pl of project.arrangement) {
-    if (pl.id && startBar === pl.startBar && pl.patternId === patternId) continue;
     if (pl.startBar < startBar + p.bars && pl.startBar + placementBars(project, pl) > startBar) return false;
   }
   return true;
@@ -241,8 +241,8 @@ export function normalizeSong(raw) {
   if (!Array.isArray(raw.events)) throw new Error('song.events must be an array');
   const tempo = Number(raw.tempo);
   const durationSec = Number(raw.durationSec);
-  if (!(tempo > 0)) throw new Error('song.tempo must be > 0');
-  if (!(durationSec > 0)) throw new Error('song.durationSec must be > 0');
+  if (!Number.isFinite(tempo) || !(tempo > 0)) throw new Error('song.tempo must be > 0');
+  if (!Number.isFinite(durationSec) || !(durationSec > 0)) throw new Error('song.durationSec must be > 0');
   const events = raw.events
     .filter((e) => e && Number.isFinite(e.start) && Number.isFinite(e.dur) && e.dur > 0 && Number.isFinite(e.freq) && e.freq >= 0 && Number.isFinite(e.gain) && e.gain > 0)
     .map((e) => {
@@ -265,11 +265,6 @@ export function normalizeSong(raw) {
 }
 
 /* ---------------- project -> Song ---------------- */
-function channelEventBase(project, ch) {
-  const beatSec = 60 / project.tempo;
-  return { beatSec };
-}
-
 function withChannelFx(ch, ev, pitched) {
   if (ch.cutoff > 0) ev.cutoff = ch.cutoff;
   if (ch.delay > 0) {
@@ -288,17 +283,17 @@ function withChannelFx(ch, ev, pitched) {
 
 function appendPatternEvents(project, pattern, startBeat, beatSec, endSec, out) {
   for (const ch of project.channels) {
-    if (!activeChannel(project, ch)) continue;
+    if (!activeChannel(project, ch) || ch.gain === 0) continue;
     const pitched = isNoteChannel(ch);
     if (pitched) {
       for (const n of (pattern.notes[ch.id] || [])) {
         const absBeat = startBeat + n.beat;
         const start = absBeat * beatSec;
-        if (start >= endSec - 1e-6) continue;
-        const dur = Math.max(0.01, n.dur * beatSec);
+        if (start >= endSec) continue;
+        const dur = n.dur * beatSec;
         if (dur <= 0) continue;
         const ev = {
-          start, dur, freq: midiToFreq(n.midi), gain: Math.max(0.0001, ch.gain * n.vel),
+          start, dur, freq: n.sourceMidi === n.midi ? n.sourceFreq : midiToFreq(n.midi), gain: ch.gain * n.vel,
           timbre: ch.timbre, track: ch.name,
         };
         withChannelFx(ch, ev, true);
@@ -308,14 +303,16 @@ function appendPatternEvents(project, pattern, startBeat, beatSec, endSec, out) 
       const steps = pattern.steps[ch.id] || [];
       for (let i = 0; i < steps.length; i++) {
         if (!steps[i]) continue;
-        const absBeat = startBeat + i / STEPS_PER_BEAT;
-        const start = absBeat * beatSec;
-        if (start >= endSec - 1e-6) continue;
-        const dur = Math.min(STEP_DUR_BEATS * beatSec, endSec - start);
-        if (dur <= 0) continue;
-        const ev = { start, dur, freq: 0, gain: ch.gain, timbre: ch.timbre, track: ch.name };
-        withChannelFx(ch, ev, false);
-        out.push(ev);
+        const hits = Array.isArray(steps[i]) ? steps[i] : [
+          { beat: i / STEPS_PER_BEAT, dur: STEP_DUR_BEATS, freq: 0, vel: 1 },
+        ];
+        for (const hit of hits) {
+          const start = (startBeat + hit.beat) * beatSec;
+          if (start >= endSec) continue;
+          const dur = Math.min(hit.dur * beatSec, endSec - start);
+          const ev = { start, dur, freq: hit.freq, gain: ch.gain * hit.vel, timbre: ch.timbre, track: ch.name };
+          out.push(withChannelFx(ch, ev, false));
+        }
       }
     }
   }
@@ -323,7 +320,7 @@ function appendPatternEvents(project, pattern, startBeat, beatSec, endSec, out) 
 
 export function buildPatternSong(project, pattern) {
   const beatSec = 60 / project.tempo;
-  const durationSec = pattern.bars * BEATS_PER_BAR * beatSec;
+  const durationSec = (pattern.lengthBeats ?? pattern.bars * BEATS_PER_BAR) * beatSec;
   const events = [];
   appendPatternEvents(project, pattern, 0, beatSec, durationSec, events);
   events.sort((a, b) => a.start - b.start);
@@ -332,7 +329,7 @@ export function buildPatternSong(project, pattern) {
 
 export function buildArrangementSong(project) {
   const beatSec = 60 / project.tempo;
-  const durationSec = project.bars * BEATS_PER_BAR * beatSec;
+  const durationSec = (project.lengthBeats ?? project.bars * BEATS_PER_BAR) * beatSec;
   const events = [];
   for (const pl of project.arrangement) {
     const pattern = project.patterns.find((p) => p.id === pl.patternId);
@@ -352,11 +349,17 @@ export function songToProject(rawSong, opts = {}) {
   const song = normalizeSong(rawSong);
   const beatSec = 60 / song.tempo;
   const barSec = BEATS_PER_BAR * beatSec;
-  const bars = Math.max(1, Math.min(64, Math.ceil(song.durationSec / barSec - 1e-6)));
+  const bars = Math.max(1, Math.ceil(song.durationSec / barSec));
+  // Reject impossible allocations before building the grid or changing the workspace.
+  if (bars * STEPS_PER_BAR > 0xffffffff || song.durationSec * 48000 * 4 > 0xffffffff) {
+    throw new RangeError('Song exceeds the browser engine’s 32-bit buffer capacity');
+  }
+  // The grid needs whole bars, but the sound can end partway through the last one.
+  const lengthBeats = song.durationSec / beatSec;
   const project = {
     title: song.title,
     tempo: song.tempo,
-    bars,
+    bars, lengthBeats,
     channels: [],
     patterns: [],
     arrangement: [],
@@ -389,6 +392,7 @@ export function songToProject(rawSong, opts = {}) {
     ci++;
   }
   const pat = createPattern(opts.patternName || 'Imported', bars);
+  pat.lengthBeats = lengthBeats;
   project.patterns.push(pat);
   ensureChannelData(project, pat);
   for (const [name, evs] of byTrack) {
@@ -401,19 +405,23 @@ export function songToProject(rawSong, opts = {}) {
         const midi = Math.round(freqToMidi(ev.freq));
         if (firstMidi === null) firstMidi = midi;
         const beat = Math.max(0, ev.start / beatSec);
-        const dur = Math.max(0.25, ev.dur / beatSec);
+        const dur = ev.dur / beatSec;
         if (beat >= bars * BEATS_PER_BAR) continue;
         pat.notes[ch.id].push({
           id: nextId('nt'), beat, dur: Math.min(dur, bars * BEATS_PER_BAR - beat),
-          midi, vel: Math.max(0.08, Math.min(1, ev.gain / ch.gain)),
+          midi, sourceMidi: midi, sourceFreq: ev.freq, vel: ev.gain / ch.gain,
         });
       }
       pat.notes[ch.id].sort((a, b) => a.beat - b.beat);
       if (firstMidi !== null) ch.defaultMidi = firstMidi;
     } else {
       for (const ev of evs) {
-        const step = Math.round(ev.start / (beatSec / STEPS_PER_BEAT));
-        if (step >= 0 && step < bars * STEPS_PER_BAR) pat.steps[ch.id][step] = 1;
+        // Several off-grid hits can share a single editable rack cell.
+        const beat = ev.start / beatSec;
+        const step = Math.min(bars * STEPS_PER_BAR - 1, Math.round(beat * STEPS_PER_BEAT));
+        const cells = pat.steps[ch.id];
+        if (!cells[step]) cells[step] = [];
+        cells[step].push({ beat, dur: ev.dur / beatSec, freq: ev.freq, vel: ev.gain / ch.gain });
       }
     }
   }

@@ -159,6 +159,58 @@ try {
   console.log('ERROR_PATH_STATUS', errStatus.slice(0, 80));
   if (!errStatus.startsWith('error:')) throw new Error('error path did not report error: ' + errStatus);
 
+  if (!process.env.E2E_SONG) {
+    await evalJs(`(async () => {
+      const api = window.__strudelBlood;
+      const s = api.state;
+      const $ = sel => document.querySelector(sel);
+      function check(value, message) { if (!value) throw Error(message); }
+      const step = i => $('.rack-row .step-btn[data-step="' + i + '"]');
+      const first = step(0), next = step(1);
+      const before = next.getAttribute('aria-pressed');
+      first.dispatchEvent(new PointerEvent('pointerdown', { buttons: 1 }));
+      first.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+      next.dispatchEvent(new PointerEvent('pointerenter'));
+      check(!s.rackPaint && next.getAttribute('aria-pressed') === before, 'rack painted after release');
+      check(api.getSong().events.length === 123, 'pending rack edit');
+      $('#barMinus').click();
+      check(s.project.arrangement.length === 1 && s.project.bars === 4, 'shortening lost clip');
+      $('#barPlus').click();
+      const canvas = $('#playlistCanvas');
+      const rect = canvas.getBoundingClientRect();
+      const drag = (name, x) => canvas.dispatchEvent(new PointerEvent(name, {
+        clientX: rect.left + x, clientY: rect.top + 34, buttons: 1,
+      }));
+      drag('pointerdown', 120);
+      drag('pointermove', 120 + rect.width / 5);
+      drag('pointerup', 120 + rect.width / 5);
+      check(s.project.arrangement[0].startBar === 1, 'playlist drag');
+      $('.rack-row:nth-child(3) .rack-name').click();
+      $('.tab[data-view="piano"]').click();
+      const piano = $('#pianoCanvas');
+      const r = piano.getBoundingClientRect();
+      piano.dispatchEvent(new PointerEvent('pointerdown', {
+        clientX: r.left + 48 + (r.width - 50) / 64, clientY: r.top + 30,
+      }));
+      check(s.selectedNoteId, 'piano edit');
+      $('.tab[data-view="rack"]').click();
+      check($('.rack-row:nth-child(3) [data-step="1"]').classList.contains('active'), 'stale rack after piano edit');
+      $('.tab[data-view="mixer"]').click();
+      $('.strip .vfader').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+      check(!api.getSong().events.some(e => e.track === 'kick'), 'mixer zero gain');
+      const original = api.getSong().events.find(e => e.track === 'bass');
+      api.setSong({ tempo: 120, durationSec: 129, events: [{...original, start: 128.5}] });
+      check(s.project.bars === 65 && s.song.events[0].start === 128.5, 'long import');
+      check(s.engineMode === 'wasm' && api.getPCM().length === 129 * 48000, 'long render');
+      check(api.getPCM().subarray(128 * 48000).some(x => Math.abs(x) > 0.001), 'silent tail');
+      const page = $('[aria-label="Visible bars"]');
+      page.value = '64';
+      page.dispatchEvent(new Event('change'));
+      check(step(1028).classList.contains('active'), 'missing bar 65');
+    })()`);
+    console.log('STUDIO editing and long import passed');
+  }
+
   if (consoleErrors.length) throw new Error('console errors: ' + consoleErrors.join(' | '));
   console.log('E2E PASSED');
 } catch (e) {
