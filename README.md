@@ -10,14 +10,21 @@ Paste this to your agent:
 
 ```text
 Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strudel-style music engine on PsychoScript + Blood:
-1. Install it and its dependencies (native Rust host — no Node/npm needed at runtime):
+1. Install it (native Rust host — no Node/npm needed at runtime). Prefer the prebuilt tarball
+   from the latest GitHub release (https://github.com/Trisert/hemiola/releases/latest) matching
+   your OS/arch: Linux x86_64 -> hemiola-linux-x86_64.tar.gz, Linux arm64 -> hemiola-linux-arm64.tar.gz,
+   macOS arm64 -> hemiola-macos-arm64.tar.gz. Download the tarball and its .sha256, verify the checksum,
+   extract it, and link the bundled binary:
+   mkdir -p ~/.local/bin && ln -sf "$PWD/hemiola-<platform>/rust/target/release/hem" ~/.local/bin/hem
+   Only if there is no release or no matching asset for this platform, clone and build from source:
    git clone https://github.com/Trisert/hemiola.git && cd hemiola
-   # install Rust 1.99.1 (rustup reads rust/rust-toolchain.toml) and Blood 0.0.19+ on PATH
+   # install Rust 1.99.1 (rustup reads rust/rust-toolchain.toml) and Blood 0.0.19 on PATH
    cd rust && cargo build --release && cd ..   # builds libhem_engine.so + rust/target/release/hem
    mkdir -p ~/.local/bin && ln -sf "$PWD/rust/target/release/hem" ~/.local/bin/hem
-2. Add the skill: copy skills/hemiola into your agent's skills folder (OpenCode: ~/.config/opencode/skills/hemiola)
-   including its references/ folder. Check that "hemiola" is listed in your available skills, otherwise refresh the
-   skill list or ask the user to do so. Read skills/hemiola/SKILL.md and its references.
+2. Add the skill: copy skills/hemiola from the extracted release (or clone) into your agent's skills folder
+   (OpenCode: ~/.config/opencode/skills/hemiola) including its references/ folder. Check that "hemiola" is
+   listed in your available skills, otherwise refresh the skill list or ask the user to do so.
+   Read skills/hemiola/SKILL.md and its references.
 3. Connect it: use the hem CLI, or add the MCP server "hemiola" to ~/.config/opencode/opencode.json under
    mcp.servers:
    "hemiola": { "type": "local", "command": ["hem", "mcp"], "cwd": "~", "pool": true }
@@ -25,7 +32,7 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
    Tools: hemiola_guide, session_list, song_status, song_source, song_reset, song_script, song_events,
    song_render, song_snapshot_save/list/restore. The warm daemon starts automatically on first session/MCP call.
    A failed song_script rolls back: session state is unchanged.
-4. Check it: hem doctor, then
+4. Check it (from the Hemiola root): hem doctor, then
    hem events runtime/examples/demo-song.js --format summary,
    hem render runtime/examples/demo-song.js -o out/demo.wav,
    hem analyze out/demo.wav.
@@ -37,9 +44,29 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
 
 ![Hemiola UI](tests/screenshot.png)
 
-## Manual install (native Rust host, recommended)
+## Install from a release (recommended)
 
-Requirements: **Rust 1.99.1** (pinned by `rust/rust-toolchain.toml`; rustup selects it automatically once installed) and **Blood 0.0.19+** on PATH. `build.rs` fetches the locked Blood `audio` package and builds the native engine automatically. **No Node.js or npm is needed at runtime.**
+Download the tarball for your OS/arch from the [latest release](https://github.com/Trisert/hemiola/releases/latest):
+
+- Linux x86_64: `hemiola-linux-x86_64.tar.gz`
+- Linux arm64: `hemiola-linux-arm64.tar.gz`
+- macOS arm64: `hemiola-macos-arm64.tar.gz`
+
+Verify the matching `.sha256`, extract the archive, and put the bundled binary on `PATH`:
+
+```sh
+sha256sum -c hemiola-linux-x86_64.tar.gz.sha256
+tar xzf hemiola-linux-x86_64.tar.gz
+mkdir -p ~/.local/bin
+ln -sf "$PWD/hemiola-linux-x86_64/rust/target/release/hem" ~/.local/bin/hem
+```
+
+The tarball includes the runtime, skill, web workspace and examples, so no Rust or Blood installation is needed.
+Use the extracted directory as the Hemiola root (or set `HEMIOLA_ROOT` to it if you copy the binary elsewhere).
+
+## Build from source (native Rust host)
+
+Requirements: **Rust 1.99.1** (pinned by `rust/rust-toolchain.toml`; rustup selects it automatically once installed) and **Blood 0.0.19** on PATH (matching `engine/package.lock`). `build.rs` fetches the locked Blood `audio` package and builds the native engine automatically. **No Node.js or npm is needed at runtime.**
 
 ```sh
 git clone https://github.com/Trisert/hemiola.git
