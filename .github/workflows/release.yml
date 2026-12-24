@@ -36,6 +36,11 @@ jobs:
             target: aarch64-unknown-linux-gnu
             blood: linux-arm64
             lib: libhem_engine.so
+          - platform: macos-arm64
+            runner: macos-14
+            target: aarch64-apple-darwin
+            blood: macos-arm64
+            lib: libhem_engine.dylib
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -47,6 +52,7 @@ jobs:
         run: rustup toolchain install 1.99.1 --profile minimal --no-self-update
 
       - name: Install Blood build dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
@@ -56,6 +62,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/blood"
           url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-${{ matrix.blood }}.tar.gz"
           curl -fsSL "$url" | tar -xz -C "$RUNNER_TEMP/blood"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            xattr -dr com.apple.quarantine "$RUNNER_TEMP/blood" || true
+          fi
           "$RUNNER_TEMP/blood/blood" --version
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
 
@@ -76,7 +85,11 @@ jobs:
           cp rust/target/release/hem "dist/$asset/rust/target/release/"
           cp "rust/target/engine-native/${{ matrix.lib }}" "dist/$asset/rust/target/engine-native/"
           tar -C dist -czf "$asset.tar.gz" "$asset"
-          sha256sum "$asset.tar.gz" > "$asset.tar.gz.sha256"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$asset.tar.gz" > "$asset.tar.gz.sha256"
+          else
+            shasum -a 256 "$asset.tar.gz" > "$asset.tar.gz.sha256"
+          fi
           cat "$asset.tar.gz.sha256"
 
       - uses: actions/upload-artifact@v7
