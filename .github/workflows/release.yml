@@ -37,7 +37,7 @@ jobs:
             blood: linux-arm64
             lib: libhem_engine.so
           - platform: macos-arm64
-            runner: macos-14
+            runner: macos-15
             target: aarch64-apple-darwin
             blood: macos-arm64
             lib: libhem_engine.dylib
