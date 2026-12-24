@@ -3,129 +3,187 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>hemiola</title>
+  <title>hemiola · studio</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
   <div id="app">
     <header class="topbar">
-      <div class="brand">
+      <div class="brand" title="hemiola studio">
         <div class="logo-mark" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
-        <div class="brand-text">
-          <div class="brand-name">hemiola</div>
-          <div class="brand-sub">strudel · psychoScript · blood</div>
-        </div>
+        <div class="brand-name">hemiola</div>
       </div>
 
-      <div class="transport">
-        <button id="stopBtn" class="tbtn" title="Stop (Home)">■</button>
-        <button id="playBtn" class="tbtn play" title="Play / Pause (Space)">▶</button>
-        <button id="loopBtn" class="tbtn loop active" title="Loop">⟳</button>
+      <div class="project-head">
+        <span class="eyebrow">project</span>
+        <span id="songTitle" class="project-title">—</span>
       </div>
 
-      <div class="song-head">
-        <div id="songTitle" class="song-title">—</div>
-        <div class="song-meta">
-          <span class="pill"><b id="tempoVal">—</b> BPM</span>
-          <span class="pill"><b id="durVal">—</b> s</span>
-          <span class="pill"><b id="eventVal">0</b> events</span>
-        </div>
+      <div class="transport" role="group" aria-label="Transport">
+        <button id="stopBtn" class="tbtn" title="Stop (Home)" aria-label="Stop">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.4" fill="currentColor"/></svg>
+        </button>
+        <button id="playBtn" class="tbtn play" title="Play / Pause (Space)" aria-label="Play">
+          <svg class="ico ico-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.6 2.7 12.6 8l-8 5.3z" fill="currentColor"/></svg>
+          <svg class="ico ico-pause" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.6" y="3" width="3.1" height="10" rx="1" fill="currentColor"/><rect x="9.3" y="3" width="3.1" height="10" rx="1" fill="currentColor"/></svg>
+        </button>
+        <button id="loopBtn" class="tbtn active" title="Loop" aria-label="Loop">
+          <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5V6a2 2 0 0 1 2-2h7"/><path d="M10 2l2 2-2 2"/><path d="M13 9.5V10a2 2 0 0 1-2 2H4"/><path d="M6 14l-2-2 2-2"/></svg>
+        </button>
       </div>
 
-      <div class="clock">
+      <div class="mode-seg" role="group" aria-label="Playback mode">
+        <button class="mode-btn" data-mode="pat" title="Loop the selected pattern">Pattern</button>
+        <button class="mode-btn active" data-mode="song" title="Play the playlist">Song</button>
+      </div>
+
+      <div class="clock" title="Bar . beat . sixteenth">
+        <div id="barClock" class="bar-clock">001.1.0</div>
         <div id="timeVal" class="time-val">00:00.00</div>
-        <div class="time-label">transport</div>
       </div>
 
-      <div class="status-area">
-        <div class="chips">
-          <span id="engineChip" class="chip">engine: …</span>
-          <span id="runtimeChip" class="chip">ps: …</span>
-        </div>
-        <button id="runBtn" class="run-btn" title="Evaluate script (Ctrl/Cmd+Enter)">Run script</button>
+      <label class="tempo-box" title="Tempo (BPM)">
+        <input id="tempoInput" type="number" min="40" max="240" step="1" value="120" aria-label="Tempo (BPM)" />
+        <span>BPM</span>
+      </label>
+
+      <div class="top-spacer"></div>
+
+      <div class="master-meter" title="Master output">
+        <span class="meter-cap">master</span>
+        <div class="meter"><span id="meterFill"></span></div>
       </div>
+
+      <button id="exportBtn" class="ghost-btn" title="Export the current playback as 16-bit mono WAV">Export WAV</button>
+      <button id="scriptJumpBtn" class="ghost-btn" title="Open the PsychoScript editor">Script</button>
     </header>
 
     <main class="workspace">
-      <aside class="sidebar">
-        <section class="side-card">
-          <div class="side-title">Project</div>
-          <div class="kv"><span>Source</span><b>PsychoScript</b></div>
-          <div class="kv"><span>Pattern</span><b>Strudel core</b></div>
-          <div class="kv"><span>Synth</span><b>Blood · wasm</b></div>
-          <div class="kv"><span>Sample rate</span><b id="srVal">—</b></div>
-        </section>
-
-        <section class="side-card grow">
-          <div class="side-title">Tracks <span id="trackCount" class="count">0</span></div>
-          <div id="trackList" class="track-list"></div>
-        </section>
-
-        <section class="side-card insp-card">
-          <div class="side-title">Inspector</div>
-          <div id="inspector" class="inspector">Run a script to inspect events.</div>
-        </section>
-
-        <section class="side-card">
-          <div class="side-title">Snapshots</div>
-          <div class="snap-row"><span class="snap-id">s1</span><span class="snap-label">base</span><span class="snap-meta">124 ev</span></div>
-          <div class="snap-row muted"><span class="snap-id">s2</span><span class="snap-label">take 1</span><span class="snap-meta">rev 1</span></div>
-        </section>
-      </aside>
-
-      <section class="main-col">
-        <section class="panel arrangement-panel">
+      <section class="center-col">
+        <section class="panel playlist-panel">
           <div class="panel-head">
-            <div class="panel-title">Arrangement <span class="muted">timeline · piano roll</span></div>
-            <div class="legend">
-              <span><i class="dot t0"></i>lead</span>
-              <span><i class="dot t1"></i>bass</span>
-              <span><i class="dot t2"></i>kick</span>
-              <span><i class="dot t3"></i>hat</span>
+            <div class="panel-title">Playlist <span id="playlistMeta" class="muted">—</span></div>
+            <div class="panel-actions">
+              <span class="hint">click lane to place <b>·</b> drag clip <b>·</b> right-click remove</span>
+              <div class="bar-stepper" title="Playlist length">
+                <button id="barMinus" class="mini-btn" aria-label="Fewer bars">−</button>
+                <span><b id="barsVal">8</b> bars</span>
+                <button id="barPlus" class="mini-btn" aria-label="More bars">+</button>
+              </div>
             </div>
           </div>
-          <div class="canvas-wrap timeline-wrap">
-            <canvas id="timelineCanvas"></canvas>
-            <div id="timelineEmpty" class="empty-msg">No pattern loaded</div>
-          </div>
+          <div class="playlist-wrap"><canvas id="playlistCanvas"></canvas></div>
         </section>
 
-        <section class="lower-row">
-          <section class="panel script-panel">
-            <div class="panel-head">
-              <div class="panel-title">Script <span id="scriptName" class="muted">demo-song.js</span></div>
-              <div id="scriptStatus" class="script-status">ready</div>
+        <section class="panel deck">
+          <div class="deck-head">
+            <div class="tabs" role="tablist" aria-label="Editor">
+              <button class="tab active" data-view="rack" role="tab">Channel Rack</button>
+              <button class="tab" data-view="piano" role="tab">Piano Roll</button>
+              <button class="tab" data-view="mixer" role="tab">Mixer</button>
+              <button class="tab" data-view="script" role="tab">Script</button>
             </div>
-            <div class="editor-wrap">
-              <div id="gutter" class="gutter" aria-hidden="true"></div>
-              <textarea id="editor" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"></textarea>
+            <div id="patternTools" class="deck-tools">
+              <label class="inline-field"><span>Pattern</span><select id="patternSelect" aria-label="Active pattern"></select></label>
+              <div class="seg" id="barsSeg" title="Pattern length in bars">
+                <button data-bars="1">1</button><button data-bars="2">2</button><button data-bars="4">4</button>
+              </div>
+              <button id="newPatternBtn" class="mini-btn wide" title="Create a new pattern">+ New</button>
+              <button id="dupPatternBtn" class="mini-btn wide" title="Duplicate current pattern">Duplicate</button>
             </div>
-          </section>
+          </div>
 
-          <div class="right-col">
-            <section class="panel waveform-panel">
-              <div class="panel-head">
-                <div class="panel-title">Output <span class="muted">PCM</span></div>
-                <div class="meter-wrap" title="Output level"><div class="meter"><span id="meterFill"></span></div></div>
-              </div>
-              <div class="canvas-wrap waveform-wrap">
-                <canvas id="waveformCanvas"></canvas>
-              </div>
-            </section>
+          <div class="deck-body">
+            <div id="rackView" class="view active">
+              <div id="rackHead" class="rack-head"></div>
+              <div class="rack-scroll"><div id="rackRows" class="rack-rows"></div></div>
+              <div class="view-foot">click steps to toggle <i>·</i> drag to paint <i>·</i> select a channel to shape it on the right <i>·</i> double-click a channel name for its piano roll</div>
+            </div>
 
-            <section class="panel stats-panel">
-              <div class="panel-head"><div class="panel-title">Render <span class="muted">stats</span></div></div>
-              <div id="stats" class="stats-grid"></div>
-            </section>
+            <div id="pianoView" class="view">
+              <div class="piano-wrap"><canvas id="pianoCanvas"></canvas></div>
+              <div class="view-foot">click empty grid to add a note <i>·</i> drag to move <i>·</i> drag right edge to resize <i>·</i> right-click to delete</div>
+            </div>
+
+            <div id="mixerView" class="view">
+              <div id="mixerStrips" class="mixer-strips"></div>
+            </div>
+
+            <div id="scriptView" class="view">
+              <div class="script-bar">
+                <div class="script-file"><span class="script-dot"></span><span id="scriptName">demo-song.js</span></div>
+                <div id="scriptStatus" class="script-status">ready</div>
+                <button id="runBtn" class="run-btn" title="Compile script into the workspace (Ctrl/Cmd+Enter)">Run script</button>
+              </div>
+              <div class="editor-wrap">
+                <div id="gutter" class="gutter" aria-hidden="true"></div>
+                <textarea id="editor" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-label="PsychoScript source"></textarea>
+              </div>
+            </div>
           </div>
         </section>
       </section>
+
+      <aside class="inspector" aria-label="Channel inspector">
+        <div class="insp-head">
+          <div class="insp-title-wrap">
+            <div class="eyebrow">selected channel</div>
+            <div class="insp-title"><span id="inspDot" class="ch-dot"></span><span id="inspName">—</span></div>
+          </div>
+          <div class="insp-actions">
+            <button id="chanMuteBtn" class="ms-btn" title="Mute channel (M)">M</button>
+            <button id="chanSoloBtn" class="ms-btn" title="Solo channel (S)">S</button>
+          </div>
+        </div>
+
+        <div class="insp-card">
+          <label class="field"><span>Name</span><input id="chanNameInput" type="text" maxlength="24" spellcheck="false" autocomplete="off" /></label>
+          <label class="field"><span>Instrument</span><select id="chanInstrument"></select></label>
+          <div class="field">
+            <span>Color</span>
+            <div id="colorRow" class="color-row"></div>
+          </div>
+        </div>
+
+        <div class="insp-card">
+          <div class="card-head"><span>Level</span><b id="volReadout" class="mono">—</b></div>
+          <input id="chanVol" type="range" min="0" max="1.25" step="0.01" class="h-slider" aria-label="Channel volume" />
+          <div class="vol-scale"><span>-∞</span><span>-12</span><span>-6</span><span>0 dB</span></div>
+        </div>
+
+        <div class="insp-card">
+          <div class="card-head"><span id="fxTitle">Tone &amp; Space</span><span class="tiny muted">drag · dbl-click reset</span></div>
+          <div id="knobs" class="knobs"></div>
+        </div>
+
+        <div class="insp-card project-card">
+          <div class="card-head"><span>Project</span><span id="projectKey" class="tiny muted">48 kHz · mono</span></div>
+          <label class="field"><span>Title</span><input id="projectTitleInput" type="text" maxlength="48" spellcheck="false" autocomplete="off" /></label>
+          <div class="proj-grid">
+            <div><span>events</span><b id="statEvents">—</b></div>
+            <div><span>render</span><b id="statRender">—</b></div>
+            <div><span>peak</span><b id="statPeak">—</b></div>
+            <div><span>length</span><b id="statLength">—</b></div>
+          </div>
+          <button id="deleteChannelBtn" class="text-btn" title="Remove the selected channel from all patterns">Remove channel</button>
+        </div>
+      </aside>
     </main>
+
+    <footer class="statusbar">
+      <span id="engineChip" class="chip">engine: …</span>
+      <span id="runtimeChip" class="chip">ps: …</span>
+      <span id="srVal" class="status-item">48000 Hz</span>
+      <span class="status-sep"></span>
+      <span id="statusInfo" class="status-info">—</span>
+      <span class="top-spacer"></span>
+      <span class="shortcuts">Space play/pause <i>·</i> Home stop <i>·</i> Del remove note <i>·</i> Ctrl/⌘↵ run script</span>
+    </footer>
 
     <div id="toast" class="toast hidden"></div>
   </div>
 
   <script src="/runtime/song-runtime.js"></script>
-  <script src="./app.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

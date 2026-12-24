@@ -105,7 +105,7 @@ npm link                                  # puts `hem` (and `sb`) on PATH; or sy
 
 Only one `hem` can win on PATH; pick either the native binary (`rust/target/release/hem`) or the Node link. Node is also used by the test suite.
 
-**Optional rebuild tools:** **Blood 0.0.19+** (engine wasm) and **Bun** (browser runtime bundle). `engine.wasm`, `song-runtime.js` and the vendored runtime are committed, so a normal install does not need them.
+**Optional rebuild tools:** **Blood 0.0.19** (engine wasm) and **Bun** (browser runtime bundle). `engine.wasm`, `song-runtime.js` and the vendored runtime are committed, so a normal install does not need them.
 
 ```sh
 # rebuild engine wasm (uses Blood pkg/audio; blood pkg fetch installs the locked audio package)
@@ -122,7 +122,7 @@ cd .. && node tests/cli.mjs && node tests/daemon-mcp.mjs && node tests/e2e.mjs &
 
 A **PsychoScript** song script using **Strudel** pattern combinators and real **mini-notation** → JSON events → **Blood** synth (native cdylib in the Rust host, wasm32 in the browser) → mono PCM at 48 kHz → either:
 
-- **browser workspace** (minimal dark UI): transport, arrangement/piano-roll timeline, editable script pane, waveform, level meter, AudioContext playback; open `/?song=songs/<name>.js` to load a saved song (the default `/` loads the demo; scripts can also be pasted into the editor);
+- **browser workspace** (minimal dark UI): Pattern/Song transport, playlist, step sequencer, piano roll, mixer, channel controls and WAV export. Running a script replaces the current arrangement. Visual edits stay in memory and do not rewrite the script. Open `/?song=songs/<name>.js` to load a saved song (the default `/` loads the demo; scripts can also be pasted into the editor);
 - **headless CLI render** (`hem render`) → WAV + JSON report;
 - **warm daemon + MCP** (`hem daemon`, `hem session`, `hem mcp`): sessions, snapshots/rollback, cached PCM renders, agent tools.
 
@@ -158,7 +158,7 @@ hem analyze out/my-track.wav
 
 ### Headless v2 projects (ProjectIR v1)
 
-The new code-first project DSL is headless (native Rust host): `// @hemiola 2`, only `daw`, `strudel`, `music` globals (no 883 Strudel top-level collisions), channels / patterns / playlist / automation / mixer. `hem plan` + `hem check` inspect and validate; `hem render` currently uses a temporary v1 bridge (`docs/PROJECT_IR_V1.md`, `examples/v2-headless.js`, engine design in `docs/ENGINE_V2.md`). Legacy v1 scripts remain compatible; the browser workspace is parked for now.
+The new code-first project DSL is headless (native Rust host): `// @hemiola 2`, only `daw`, `strudel`, `music` globals (no 883 Strudel top-level collisions), channels / patterns / playlist / automation / mixer. `hem plan` + `hem check` inspect and validate; `hem render` currently uses a temporary v1 bridge (`docs/PROJECT_IR_V1.md`, `examples/v2-headless.js`, engine design in `docs/ENGINE_V2.md`). Legacy v1 scripts remain compatible; the browser editor accepts v1 scripts.
 
 ### Warm daemon, sessions and MCP (Baku-style)
 
@@ -221,7 +221,7 @@ Hemiola is built to be learned from the tool, not only from the README:
 
 ```sh
 cd rust
-cargo build --release          # needs Rust 1.99.1, Blood 0.0.19+ on PATH (build.rs builds libhem_engine.so)
+cargo build --release          # needs Rust 1.99.1, Blood 0.0.19 on PATH (build.rs builds libhem_engine.so)
 ./target/release/hem doctor
 ./target/release/hem events ../runtime/examples/demo-song.js --format summary
 ./target/release/hem render ../runtime/examples/demo-song.js -o ../out/demo-rs.wav
