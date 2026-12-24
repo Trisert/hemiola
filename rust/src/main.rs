@@ -219,8 +219,9 @@ fn cmd_doctor() -> Result<(), String> {
     let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let rendered = engine::render_song(&song)?;
     let root = repo_root();
+    let engine_lib = if cfg!(target_os = "macos") { "libhem_engine.dylib" } else { "libhem_engine.so" };
     let files = json!({
-        "engine": Path::new(env!("CARGO_MANIFEST_DIR")).join("target/engine-native/libhem_engine.so").is_file(),
+        "engine": Path::new(env!("CARGO_MANIFEST_DIR")).join("target/engine-native").join(engine_lib).is_file(),
         "browserBundle": root.join("runtime/song-runtime.js").is_file(),
         "frontend": root.join("web/index.html").is_file(),
     });
