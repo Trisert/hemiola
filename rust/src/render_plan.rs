@@ -193,6 +193,7 @@ fn preset(ch: &Value) -> Result<u16, String> {
         .unwrap_or("bell")
         .to_ascii_lowercase()
         .replace('-', "_");
+    if raw == "va_pad" { return Ok(7); }
     let s = raw
         .strip_prefix("fm_")
         .or_else(|| raw.strip_prefix("va_"))
@@ -1004,12 +1005,15 @@ impl RenderPlan {
 }
 
 pub fn pack_project(ir: &Value) -> Result<Vec<u8>, String> {
+    let ir = &crate::instruments::resolve(ir)?;
     let mut bytes = RenderPlan::from_ir(ir)?.pack()?;
     crate::routing::append(ir, &mut bytes)?;
     Ok(bytes)
 }
 
 pub fn capabilities(ir: &Value) -> Value {
+    let resolved = crate::instruments::resolve(ir).ok();
+    let ir = resolved.as_ref().unwrap_or(ir);
     let mut ignored = Vec::<String>::new();
     let mut ch_ids = BTreeMap::<String, u16>::new();
     let mut send_kinds = BTreeMap::<String, usize>::new();

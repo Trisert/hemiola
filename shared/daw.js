@@ -751,7 +751,7 @@ function createDaw() {
         }
         automation.push({ target: a.target, points: points });
       }
-      return {
+      const result = {
         irVersion: 1,
         meta: meta,
         mixer: { master: master, sends: sends, buses: buses },
@@ -760,6 +760,8 @@ function createDaw() {
         playlist: playlist,
         automation: automation
       };
+      if (opts.instruments !== undefined) result.instruments = cloneValue(opts.instruments);
+      return result;
     };
     proj.ir = proj.toIR;
     latestProject = proj;

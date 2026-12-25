@@ -68,6 +68,7 @@ fn dispatch(
     match method {
         "ping" => Ok(json!({
             "pong": true,
+            "engine": crate::agent::info(),
             "pid": std::process::id(),
             "startedAt": started_wall_ms,
             "uptimeMs": started.elapsed().as_millis() as u64,

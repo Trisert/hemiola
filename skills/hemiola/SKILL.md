@@ -103,3 +103,7 @@ const tracks = [
 - Dependencies: native host needs Rust 1.99.1 + Blood 0.0.19+ at build time (no Node/npm at runtime). Node host needs `npm --prefix runtime install` (psychoscript + fraction.js). Blood and Bun are only needed to rebuild engine/browser bundle.
 
 More detail: [references/scripting.md](references/scripting.md) · [references/patterns.md](references/patterns.md) · [references/daemon-mcp.md](references/daemon-mcp.md) · [references/project-ir.md](references/project-ir.md)
+- Native MCP: check `engine_info.compatible` before composing. Preserve old sessions on mismatch.
+  Discover presets via `instrument_list` and `instrument_describe {name}`. Use
+  `song_validate {source,strict:true}` before `song_script`, then `song_analyze {path}`
+  on the rendered PCM16 WAV. These five tools require the updated native host.

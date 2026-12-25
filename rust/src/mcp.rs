@@ -1,4 +1,5 @@
 //! Minimal stdio MCP server (newline-delimited JSON-RPC 2.0) proxying tools to the daemon.
+use crate::agent;
 use crate::daemon;
 use crate::guide;
 use serde_json::{json, Map, Value};
@@ -171,14 +172,87 @@ fn guide_result(args: &Value, deps: Deps) -> Value {
     json!({ "topic": topic, "guide": guide_text })
 }
 
+fn attach_daemon_status(value: &mut Value, sock: &Path, deps: Deps) {
+    let (daemon, compatible) = match (deps.rpc)(sock, "ping", json!({})) {
+        Ok(ping) => {
+            let ok = agent::compatible(&ping);
+            (ping, ok)
+        }
+        Err(err) => (
+            json!({
+                "online": false,
+                "error": err,
+                "note": "Daemon is offline or unreachable; local engine_info is still available. Start or reconnect a compatible daemon before calling session or render tools."
+            }),
+            false,
+        ),
+    };
+    match value {
+        Value::Object(map) => {
+            map.insert("daemon".to_string(), daemon);
+            map.insert("compatible".to_string(), Value::Bool(compatible));
+        }
+        other => {
+            let local = other.take();
+            *other = json!({
+                "local": local,
+                "daemon": daemon,
+                "compatible": compatible
+            });
+        }
+    }
+}
+
+fn ensure_compatible_daemon_for_render(
+    sock: &Path,
+    demo_path: &Path,
+    deps: Deps,
+) -> Result<(), String> {
+    if let Err(err) = (deps.ensure)(sock, demo_path) {
+        return Err(json!({
+            "kind": "daemon_offline",
+            "error": format!("refusing session.render: daemon startup failed: {err}"),
+            "sessionsPreserved": true,
+            "action": "Fix the daemon startup error, verify engine_info reports compatible=true, and retry song_render. Existing sessions were not modified."
+        })
+        .to_string());
+    }
+    let ping = match (deps.rpc)(sock, "ping", json!({})) {
+        Ok(ping) => ping,
+        Err(err) => {
+            return Err(json!({
+                "kind": "daemon_offline",
+                "error": format!("refusing session.render: daemon ping failed: {err}"),
+                "sessionsPreserved": true,
+                "action": "Ensure the daemon is running and reachable, verify engine_info reports compatible=true, and retry song_render. Existing sessions were not modified."
+            })
+            .to_string());
+        }
+    };
+    if !agent::compatible(&ping) {
+        return Err(json!({
+            "kind": "daemon_mismatch",
+            "error": "refusing session.render: running daemon is incompatible with this hemiola binary",
+            "daemon": ping,
+            "compatible": false,
+            "sessionsPreserved": true,
+            "action": "Save/note your session state, restart the daemon with this hemiola binary, verify engine_info reports compatible=true, and retry song_render. Existing sessions were not modified."
+        })
+        .to_string());
+    }
+    Ok(())
+}
+
 fn call_tool(name: &str, args: &Value, sock: &Path, demo_path: &Path, deps: Deps) -> Result<Value, String> {
     if name == "hemiola_guide" {
         return Ok(guide_result(args, deps));
     }
-    // Like the Node client, make sure the daemon is up before each daemon-backed call.
-    let _ = (deps.ensure)(sock, demo_path);
-    if name == "session_list" {
-        return (deps.rpc)(sock, "session.list", json!({}));
+    if let Some(local_result) = agent::local(name, args) {
+        let mut value = local_result?;
+        if name == "engine_info" {
+            attach_daemon_status(&mut value, sock, deps);
+        }
+        return Ok(value);
     }
 
     let args_obj = args.as_object();
@@ -194,11 +268,14 @@ fn call_tool(name: &str, args: &Value, sock: &Path, demo_path: &Path, deps: Deps
     };
 
     let mut params = Map::new();
-    if let Some(n) = get("name") {
-        params.insert("name".to_string(), n.clone());
+    if name != "session_list" {
+        if let Some(n) = get("name") {
+            params.insert("name".to_string(), n.clone());
+        }
     }
 
     let method = match name {
+        "session_list" => "session.list",
         "song_status" => "session.status",
         "song_source" => "session.source",
         "song_reset" => "session.reset",
@@ -240,6 +317,12 @@ fn call_tool(name: &str, args: &Value, sock: &Path, demo_path: &Path, deps: Deps
         }
         _ => return Err(format!("unknown tool: {name}")),
     };
+
+    if method == "session.render" {
+        ensure_compatible_daemon_for_render(sock, demo_path, deps)?;
+    } else {
+        (deps.ensure)(sock, demo_path)?;
+    }
     (deps.rpc)(sock, method, Value::Object(params))
 }
 
@@ -258,6 +341,53 @@ fn tools() -> Value {
                 "properties": {
                     "topic": { "type": "string", "description": "guide topic (default: overview)" }
                 },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "engine_info",
+            "description": "Inspect local engine capabilities and metadata, plus daemon ping status and compatibility.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "instrument_list",
+            "description": "List available instruments supported by the engine.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "instrument_describe",
+            "description": "Describe a single instrument and its parameters/controls.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "instrument name" }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "song_analyze",
+            "description": "Analyze a mono or stereo PCM16 WAV file at the given path.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "path to PCM16 WAV file" }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "song_validate",
+            "description": "Validate a PsychoScript + Strudel song source without mutating any session.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source": { "type": "string", "description": "PsychoScript song source text" },
+                    "strict": { "type": "boolean", "description": "Optional strict validation mode" }
+                },
+                "required": ["source"],
                 "additionalProperties": false
             }
         },
@@ -373,6 +503,28 @@ fn tools() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        static RENDER_CALLED: Cell<bool> = const { Cell::new(false) };
+        static RPC_METHODS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn reset_rpc_trace() {
+        RENDER_CALLED.with(|c| c.set(false));
+        RPC_METHODS.with(|v| v.borrow_mut().clear());
+    }
+
+    fn mismatch_ping() -> Value {
+        json!({
+            "ok": true,
+            "version": "0.0.0-mismatch",
+            "protocol": -1,
+            "apiVersion": -1,
+            "engineHash": "mismatch",
+            "buildId": "mismatch"
+        })
+    }
 
     fn fake_ensure(_: &Path, _: &Path) -> Result<bool, String> {
         Ok(false)
@@ -395,6 +547,23 @@ mod tests {
             Ok(json!({ "method": method, "params": params }))
         }
     }
+    fn failing_ping_rpc(_: &Path, method: &str, _: Value) -> Result<Value, String> {
+        RPC_METHODS.with(|v| v.borrow_mut().push(method.to_string()));
+        if method == "session.render" {
+            RENDER_CALLED.with(|c| c.set(true));
+        }
+        Err("ping failed: connection refused".to_string())
+    }
+    fn mismatch_ping_rpc(_: &Path, method: &str, params: Value) -> Result<Value, String> {
+        RPC_METHODS.with(|v| v.borrow_mut().push(method.to_string()));
+        if method == "ping" {
+            return Ok(mismatch_ping());
+        }
+        if method == "session.render" {
+            RENDER_CALLED.with(|c| c.set(true));
+        }
+        Ok(json!({ "method": method, "params": params }))
+    }
     fn fake_guide(topic: Option<&str>) -> String {
         format!("guide:{}", topic.unwrap_or("overview"))
     }
@@ -408,7 +577,7 @@ mod tests {
     }
     fn deps_echo() -> Deps {
         Deps {
-            ensure: failing_ensure,
+            ensure: fake_ensure,
             rpc: echo_rpc,
             guide: fake_guide,
         }
@@ -417,6 +586,27 @@ mod tests {
         Deps {
             ensure: fake_ensure,
             rpc: error_rpc,
+            guide: fake_guide,
+        }
+    }
+    fn deps_failing_ensure() -> Deps {
+        Deps {
+            ensure: failing_ensure,
+            rpc: unused_rpc,
+            guide: fake_guide,
+        }
+    }
+    fn deps_failing_ping() -> Deps {
+        Deps {
+            ensure: fake_ensure,
+            rpc: failing_ping_rpc,
+            guide: fake_guide,
+        }
+    }
+    fn deps_mismatch_ping() -> Deps {
+        Deps {
+            ensure: fake_ensure,
+            rpc: mismatch_ping_rpc,
             guide: fake_guide,
         }
     }
@@ -434,10 +624,10 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_has_11_expected_tools() {
+    fn tools_list_has_16_expected_tools() {
         let tools = tools();
         let arr = tools.as_array().expect("tools array");
-        assert_eq!(arr.len(), 11);
+        assert_eq!(arr.len(), 16);
         let names: Vec<&str> = arr
             .iter()
             .map(|t| t["name"].as_str().expect("tool name"))
@@ -447,6 +637,11 @@ mod tests {
             vec![
                 "session_list",
                 "hemiola_guide",
+                "engine_info",
+                "instrument_list",
+                "instrument_describe",
+                "song_analyze",
+                "song_validate",
                 "song_status",
                 "song_source",
                 "song_reset",
@@ -460,6 +655,7 @@ mod tests {
         );
         for tool in arr {
             assert_eq!(tool["inputSchema"]["type"], "object");
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
             assert!(tool["description"].as_str().is_some());
         }
     }
@@ -468,7 +664,7 @@ mod tests {
     fn initialize_ping_and_tools_list() {
         let init = call(
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,
-            deps_echo(),
+            deps_failing_ensure(),
         );
         assert_eq!(init["id"], 1);
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
@@ -478,15 +674,15 @@ mod tests {
 
         let init_default = call(
             r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}"#,
-            deps_echo(),
+            deps_failing_ensure(),
         );
         assert_eq!(init_default["result"]["protocolVersion"], "2024-11-05");
 
-        let ping = call(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#, deps_echo());
+        let ping = call(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#, deps_failing_ensure());
         assert_eq!(ping, json!({"jsonrpc":"2.0","id":3,"result":{}}));
 
-        let list = call(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#, deps_echo());
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 11);
+        let list = call(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#, deps_failing_ensure());
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
     }
 
     #[test]
@@ -539,6 +735,67 @@ mod tests {
     }
 
     #[test]
+    fn local_tools_bypass_daemon() {
+        let requests = [
+            r#"{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"instrument_list","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"instrument_describe","arguments":{"name":"kick"}}}"#,
+            r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"song_analyze","arguments":{"path":"/tmp/missing.wav"}}}"#,
+            r#"{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"song_validate","arguments":{"source":"","strict":true}}}"#,
+        ];
+        for req in requests {
+            let resp = call(req, deps_failing_ensure());
+            let info = content_text(&resp);
+            assert_ne!(info.get("error").and_then(Value::as_str), Some("daemon start failed"));
+            assert!(
+                !info
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .starts_with("unknown tool:")
+            );
+        }
+    }
+
+    #[test]
+    fn engine_info_attaches_daemon_ping_and_offline_note() {
+        let expected_ping = mismatch_ping();
+        reset_rpc_trace();
+        let resp = call(
+            r#"{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"engine_info","arguments":{}}}"#,
+            deps_mismatch_ping(),
+        );
+        assert!(resp["result"].get("isError").is_none());
+        let info = content_text(&resp);
+        assert_eq!(info["daemon"], expected_ping);
+        assert_eq!(info["compatible"], json!(agent::compatible(&expected_ping)));
+        RPC_METHODS.with(|v| assert_eq!(*v.borrow(), vec!["ping"]));
+
+        reset_rpc_trace();
+        let resp = call(
+            r#"{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"engine_info","arguments":{}}}"#,
+            deps_failing_ping(),
+        );
+        assert!(resp["result"].get("isError").is_none());
+        let info = content_text(&resp);
+        assert_eq!(info["compatible"], false);
+        assert_eq!(info["daemon"]["online"], false);
+        assert!(
+            info["daemon"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("ping failed")
+        );
+        assert!(
+            info["daemon"]["note"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("offline")
+        );
+        RPC_METHODS.with(|v| assert_eq!(*v.borrow(), vec!["ping"]));
+    }
+
+    #[test]
     fn tool_calls_map_to_daemon_rpc() {
         let resp = call(
             r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"song_status","arguments":{"name":"work"}}}"#,
@@ -584,15 +841,69 @@ mod tests {
             content_text(&resp),
             json!({"method":"session.snapshot.restore","params":{"id":"snap1"}})
         );
+    }
 
+    #[test]
+    fn session_calls_propagate_startup_errors() {
+        let requests = [
+            r#"{"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"session_list","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"song_status","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"song_source","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"song_reset","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"song_script","arguments":{"source":"x"}}}"#,
+            r#"{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"song_events","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"song_snapshot_save","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"song_snapshot_list","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":48,"method":"tools/call","params":{"name":"song_snapshot_restore","arguments":{"id":"s1"}}}"#,
+        ];
+        for req in requests {
+            let resp = call(req, deps_failing_ensure());
+            assert_eq!(resp["result"]["isError"], true);
+            assert_eq!(content_text(&resp), json!({"error":"daemon start failed"}));
+        }
+    }
+
+    #[test]
+    fn song_render_blocks_on_startup_ping_and_mismatch() {
         let resp = call(
-            r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"song_render","arguments":{"name":"s","out":"/tmp/x.wav"}}}"#,
-            deps_echo(),
+            r#"{"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"song_render","arguments":{"name":"s","out":"/tmp/x.wav"}}}"#,
+            deps_failing_ensure(),
         );
-        assert_eq!(
-            content_text(&resp),
-            json!({"method":"session.render","params":{"name":"s","out":"/tmp/x.wav"}})
+        assert_eq!(resp["result"]["isError"], true);
+        let info = content_text(&resp);
+        assert_eq!(info["kind"], "daemon_offline");
+        assert_eq!(info["sessionsPreserved"], true);
+        assert!(info["error"].as_str().unwrap().contains("daemon start failed"));
+
+        reset_rpc_trace();
+        let resp = call(
+            r#"{"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"song_render","arguments":{"name":"s","out":"/tmp/x.wav"}}}"#,
+            deps_failing_ping(),
         );
+        assert_eq!(resp["result"]["isError"], true);
+        let info = content_text(&resp);
+        assert_eq!(info["kind"], "daemon_offline");
+        assert_eq!(info["sessionsPreserved"], true);
+        assert!(info["error"].as_str().unwrap().contains("ping failed"));
+        RENDER_CALLED.with(|c| assert!(!c.get()));
+        RPC_METHODS.with(|v| assert_eq!(*v.borrow(), vec!["ping"]));
+
+        let bad_ping = mismatch_ping();
+        assert!(!agent::compatible(&bad_ping));
+        reset_rpc_trace();
+        let resp = call(
+            r#"{"jsonrpc":"2.0","id":52,"method":"tools/call","params":{"name":"song_render","arguments":{"name":"s","out":"/tmp/x.wav"}}}"#,
+            deps_mismatch_ping(),
+        );
+        assert_eq!(resp["result"]["isError"], true);
+        let info = content_text(&resp);
+        assert_eq!(info["kind"], "daemon_mismatch");
+        assert_eq!(info["compatible"], false);
+        assert_eq!(info["sessionsPreserved"], true);
+        assert_eq!(info["daemon"], bad_ping);
+        assert!(info["action"].as_str().is_some_and(|s| !s.is_empty()));
+        RENDER_CALLED.with(|c| assert!(!c.get()));
+        RPC_METHODS.with(|v| assert_eq!(*v.borrow(), vec!["ping"]));
     }
 
     #[test]

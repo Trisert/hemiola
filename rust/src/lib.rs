@@ -11,3 +11,5 @@ pub mod ir;
 pub mod bridge;
 pub mod render_plan;
 mod routing;
+mod agent;
+pub mod instruments;

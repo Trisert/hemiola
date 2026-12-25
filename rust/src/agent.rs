@@ -1,0 +1,48 @@
+use crate::{analyze, instruments, render_plan, song};
+use serde_json::{Value, json};
+use std::path::Path;
+
+pub fn info() -> Value {
+    json!({"hostVersion":env!("CARGO_PKG_VERSION"),"protocol":1,
+           "backend":"Blood","bloodVersion":"0.0.22","hmp2":[1,2],
+           "projectChannels":2,"legacyChannels":1,"catalogVersion":1})
+}
+
+pub fn compatible(ping: &Value) -> bool {
+    ping["pong"] == true && ping["engine"] == info()
+}
+
+fn validate(source: &str, strict: bool) -> Result<Value, String> {
+    let (_, ir) = song::compile_session(source).map_err(|e| e.message)?;
+    let caps = ir
+        .as_ref()
+        .map(render_plan::capabilities)
+        .unwrap_or(Value::Null);
+    if strict && caps["ignored"].as_array().is_some_and(|v| !v.is_empty()) {
+        return Err(format!("Unsupported controls: {}", caps["ignored"]));
+    }
+    Ok(json!({"ok":true,"format":if ir.is_some(){"v2"}else{"v1"},"capabilities":caps}))
+}
+
+pub fn local(name: &str, args: &Value) -> Option<Result<Value, String>> {
+    let text = |key: &str| {
+        args[key]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("missing required argument: {key}"))
+    };
+    Some(match name {
+        "engine_info" => Ok(info()),
+        "instrument_list" => Ok(instruments::list()),
+        "instrument_describe" => text("name").and_then(instruments::describe),
+        "song_analyze" => text("path").and_then(|p| {
+            let path = Path::new(p);
+            if !path.is_file() {
+                return Err("Expected a regular PCM16 WAV file".into());
+            }
+            analyze::analyze_wav(path)
+        }),
+        "song_validate" => text("source").and_then(|s| validate(s, args["strict"] == true)),
+        _ => return None,
+    })
+}

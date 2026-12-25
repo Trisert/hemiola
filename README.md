@@ -30,7 +30,27 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
    "hemiola": { "type": "local", "command": ["hem", "mcp"], "cwd": "~", "pool": true }
    (or use the absolute path ["<repo>/rust/target/release/hem", "mcp"]).
    Tools: hemiola_guide, session_list, song_status, song_source, song_reset, song_script, song_events,
-   song_render, song_snapshot_save/list/restore. The warm daemon starts automatically on first session/MCP call.
+   song_render, song_snapshot_save/list/restore. Native MCP also provides `engine_info`,
+   `instrument_list`, `instrument_describe {name}`, `song_validate {source,strict?}` and
+   `song_analyze {path}` (mono/stereo PCM16 WAV). Check `engine_info.compatible` before
+   editing. If false, preserve session sources and snapshots before migrating, or launch
+   both client and daemon with a fresh `SB_DAEMON_SOCK`. Native MCP refuses incompatible renders.
+
+   Native v2 projects can use 16 base instruments and 96 variations by name.
+   For custom sounds, declare `instruments` on the project:
+
+   ```js
+   // @hemiola 2
+   const proj = daw.project({
+     title: 'Calibration', bars: 1, tempo: 120,
+     instruments: [{name: 'glass', base: 'frosted_glass_chime', params: {attack: 0.03}}]
+   })
+   proj.channel('keys', {preset: 'glass', brightness: 0.7})
+   ```
+
+   Channel settings override project presets, which inherit from a built-in name.
+   `va_pad` now selects the analog pad (ID 7); use `warm_pad` to retain the previous FM sound.
+   Browser preview still uses the legacy bridge. Use native rendering to check the sound.
    A failed song_script rolls back: session state is unchanged.
 4. Check it (from the Hemiola root): hem doctor, then
    hem events runtime/examples/demo-song.js --format summary,
@@ -270,7 +290,7 @@ cargo build --release          # needs Rust 1.99.1, Blood 0.0.22 on PATH (build.
 cd .. && node tests/rust-host.mjs   # parity + daemon + MCP + serve E2E (uses rust/target/debug/hem)
 ```
 
-Full parity with the Node CLI: `events`, `render`, `analyze`, `scaffold`, `guide`, `describe`, `serve`, `doctor`, `daemon`, `session` (status/source/reset/events/script/render/snapshot), and `mcp` (11 tools). Demo Song JSON matches the Node runtime exactly (124 events); native vs wasm PCM differs by at most 1 LSB on 98/384000 samples. The Node CLI (`bin/hem.mjs`, aliases `hem`/`sb`) remains as reference and browser-runtime build tool; see `rust/README.md`.
+Full parity with the Node CLI: `events`, `render`, `analyze`, `scaffold`, `guide`, `describe`, `serve`, `doctor`, `daemon`, `session` (status/source/reset/events/script/render/snapshot), and `mcp` (16 native tools). Demo Song JSON matches the Node runtime exactly (124 events); native vs wasm PCM differs by at most 1 LSB on 98/384000 samples. The Node CLI (`bin/hem.mjs`, aliases `hem`/`sb`) remains as reference and browser-runtime build tool; see `rust/README.md`.
 
 ## Verified
 
@@ -279,7 +299,7 @@ Full parity with the Node CLI: `events`, `render`, `analyze`, `scaffold`, `guide
 - `tests/e2e.mjs`: Chromium headless — `wasmReady=true`, `runtimeReady=true`, `engineMode=wasm`, mini-notation 124 events, editor rerun, Play advances transport, AudioContext running, meter active, error path clean.
 - `tests/cli.mjs`: doctor → scaffold → events → render → analyze — **CLI PASSED**.
 - `tests/daemon-mcp.mjs`: auto-start, warm session, apply, failed rollback, snapshot restore, cached render, MCP initialize/tools/list/tools/call — **DAEMON + MCP PASSED**.
-- `tests/rust-host.mjs`: Rust host full parity — 124 events identical to Node runtime, groove/swing/humanize parity (189 events, deterministic, identical Node/Rust), native render 384000 frames @ 48 kHz peak 0.9307, 10 ms end fade, guide/describe/analyze/scaffold, guide text identical to Node, user-relative errors, sha256 sourceHash, silent-render failure, daemon start/stop shapes + autostart race, MCP 11 tools, static serve + `/songs/` route, Node serve hardening — **RUST HOST PASSED**; `cargo test --lib` 34 tests passed.
+- `tests/rust-host.mjs`: Rust host full parity — 124 events identical to Node runtime, groove/swing/humanize parity (189 events, deterministic, identical Node/Rust), native render 384000 frames @ 48 kHz peak 0.9307, 10 ms end fade, guide/describe/analyze/scaffold, guide text identical to Node, user-relative errors, sha256 sourceHash, silent-render failure, daemon start/stop shapes + autostart race, MCP 16 tools, static serve + `/songs/` route, Node serve hardening — **RUST HOST PASSED**; `cargo test --lib` 34 tests passed.
 - `spikes/mini-ps/run.mjs`: mini-notation in PsychoScript works.
 - `spikes/audio-wasm/test-wasm.mjs`: Blood `pkg/audio` compiles to wasm32 with zero imports.
 

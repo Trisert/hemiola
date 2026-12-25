@@ -218,7 +218,7 @@ try {
   mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   const tl = await call('tools/list');
   const names = tl.result.tools.map((t) => t.name);
-  assert(names.length === 11 && names.includes('hemiola_guide') && names.includes('song_script'), 'mcp tools/list');
+  assert(names.length === 16 && names.includes('hemiola_guide') && names.includes('song_script'), 'mcp tools/list');
   const mcpGuide = await call('tools/call', { name: 'hemiola_guide', arguments: { topic: 'start' } });
   assert(!mcpGuide.result.isError && JSON.parse(mcpGuide.result.content[0].text).guide.includes('Hemiola'), 'mcp guide');
   const mcpStatus = JSON.parse((await call('tools/call', { name: 'song_status', arguments: {} })).result.content[0].text);
@@ -234,7 +234,19 @@ try {
   const mcpRestore = JSON.parse((await call('tools/call', { name: 'song_snapshot_restore', arguments: { id: 'base' } })).result.content[0].text);
   assert(mcpRestore.tempo === 120, 'mcp snapshot restore');
   const mcpWav = path.join(tmpDir, 'mcp.wav');
+  const invoke = async (name, args = {}) => JSON.parse((await call('tools/call', {name, arguments: args})).result.content[0].text);
+  assert((await invoke('engine_info')).compatible, 'daemon engine handshake');
+  assert((await invoke('instrument_list')).count === 112, 'catalog');
+  assert((await invoke('instrument_describe',{name:'va_pad'})).baseId === 7, 'VA alias');
+  const project = fs.readFileSync(path.join(root, 'examples/v2-headless.js'), 'utf8')
+    .replace('daw.project({', `daw.project({ instruments: [{name:'probe',base:'frosted_glass_chime',params:{attack:0.03}}],`)
+    .replace("'fm_lead'", "'probe'");
+  const validated = await invoke('song_validate', {source:project, strict:true});
+  assert(validated.ok && validated.format === 'v2', JSON.stringify(validated));
+  const invalid = await invoke('song_validate', {source:project.replace('attack:0.03','attack:6')});
+  assert(invalid.error?.includes('attack'), 'reject invalid instrument');
   const mcpRender = JSON.parse((await call('tools/call', { name: 'song_render', arguments: { out: mcpWav } })).result.content[0].text);
+  assert((await invoke('song_analyze',{path:mcpWav})).frames === 384000, 'MCP analysis');
   assert(mcpRender.frames === 384000 && fs.existsSync(mcpWav), 'mcp song_render');
   mcp.stdin.end();
   mcp.kill('SIGTERM');
