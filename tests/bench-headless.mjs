@@ -27,20 +27,13 @@ const HMP2_HEADER_BYTES = 32;
 const HMP2_CHANNEL_BYTES = 64;
 const HMP2_FX_BYTES = 64;
 const HMP2_EVENT_BYTES = 32;
-const HMP2_AUTO_BYTES = 16;
-const HMP2_CH_EXT_BYTES = 32;
-const HMP2_BUS_BYTES = 32;
 const HMP2_SAMPLE_RATE = 48000;
-const HMP2_MAX_FRAMES = 28_800_000;
 const HMP2_MAX_CHANNELS = 16;
-const HMP2_MAX_BUSES = 16;
 const HMP2_MAX_EVENTS = 65536;
-const HMP2_MAX_AUTOMATIONS = 65536;
 const DEFAULT_WARMUP = 5;
 const DEFAULT_RUNS = 30;
 const MAX_WARMUP = 10_000;
 const MAX_RUNS = 100_000;
-const EPS = 1e-6;
 
 const DEFAULT_FX = Object.freeze({
   reverbTime: 2.0,
@@ -64,16 +57,6 @@ const DEFAULT_FX = Object.freeze({
 const isFmPreset = (preset) => preset >= 0 && preset <= 3;
 const isPluckPreset = (preset) => preset === 8 || preset === 9;
 const isSupportedPreset = (preset) => isFmPreset(preset) || isPluckPreset(preset);
-
-function inRange(value, lo, hi) {
-  return Number.isFinite(value) && value >= lo - EPS && value <= hi + EPS;
-}
-
-function assertInRange(value, lo, hi, label) {
-  if (!inRange(value, lo, hi)) {
-    throw new Error(`${label} out of range [${lo}, ${hi}]: ${value}`);
-  }
-}
 
 function assertNoNul(value, label) {
   if (typeof value !== 'string' || value.length === 0 || value.includes('\0')) {
@@ -355,6 +338,7 @@ function main() {
   assertFileAccess(spikeBin, fs.constants.X_OK, 'SPIKE_BIN');
 
   const bloodSha256 = sha256Hex(fs.readFileSync(bloodLib));
+  const spikeSha256 = sha256Hex(fs.readFileSync(spikeBin));
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hemiola-bench-headless-'));
   let cleaned = false;
   const cleanup = () => {
@@ -407,6 +391,9 @@ function main() {
         `rust-dsp-spike bench (${subset.name})`,
       );
       const metrics = parseSpikeBenchOutput(stdout, subset.sha256);
+      if (!metrics.numerics.totalSamples || metrics.numerics.nonFinite || !metrics.blood.peak || !metrics.rust.peak) {
+        throw new Error(`Invalid benchmark output for ${subset.name}`);
+      }
       results.push({
         subset: subset.name,
         channels: subset.channels,
@@ -424,6 +411,7 @@ function main() {
         spikeBin,
         bloodLib,
         bloodSha256,
+        spikeSha256,
         warmup,
         runs,
       },

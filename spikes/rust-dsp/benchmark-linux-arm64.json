@@ -1,0 +1,177 @@
+{
+  "example": "examples/v2-headless.js",
+  "env": {
+    "bloodSha256": "d44e2317d6453cad7dfd047b23754b5c963642396674ed23e720ac23b03d03c6",
+    "spikeSha256": "d522d4e6fda1af0f75e531f078fdd55b8cb53259ea4de25a7e9ee82f10d19f82",
+    "warmup": 5,
+    "runs": 20
+  },
+  "host": {
+    "platform": "linux",
+    "arch": "arm64",
+    "node": "v24.12.0",
+    "cpu": "Neoverse-N1"
+  },
+  "source": {
+    "version": 2,
+    "sha256": "98aefaffea4dc556d7a98533de352f8976fa4d046c0ee72bfe2af8a796204b26",
+    "bytes": 10160,
+    "frames": 837818,
+    "channels": 5,
+    "buses": 1,
+    "events": 296,
+    "automations": 5
+  },
+  "benchmarks": [
+    {
+      "subset": "fm",
+      "channels": [
+        {
+          "subsetIndex": 0,
+          "sourceIndex": 3,
+          "preset": 2
+        }
+      ],
+      "events": 128,
+      "frames": 837818,
+      "sha256": "69cf6bcb7124d0989459304aa24cfa58abf4e52cce0192f06cdc66026f4c179c",
+      "config": {
+        "frames": 837818,
+        "channels": 1,
+        "events": 128,
+        "stem": -1,
+        "warmup": 5,
+        "runs": 20,
+        "rtol": 0.001,
+        "atol": 1e-05
+      },
+      "rust": {
+        "medianMs": 420.541,
+        "p95Ms": 812.685,
+        "peak": 0.45510048
+      },
+      "blood": {
+        "medianMs": 1122.396,
+        "p95Ms": 2123.806,
+        "peak": 0.28809458
+      },
+      "ceiling": 0.89125091,
+      "numerics": {
+        "maxAbs": 0.607445,
+        "maxRel": 1.99973989,
+        "overTol": 33507400,
+        "totalSamples": 33512720,
+        "nonFinite": 0
+      }
+    },
+    {
+      "subset": "pluck",
+      "channels": [
+        {
+          "subsetIndex": 0,
+          "sourceIndex": 2,
+          "preset": 8
+        }
+      ],
+      "events": 32,
+      "frames": 837818,
+      "sha256": "0dcd5f4f608dce5694a1fb12f953d547365ded0350b9de8627881c25c808c607",
+      "config": {
+        "frames": 837818,
+        "channels": 1,
+        "events": 32,
+        "stem": -1,
+        "warmup": 5,
+        "runs": 20,
+        "rtol": 0.001,
+        "atol": 1e-05
+      },
+      "rust": {
+        "medianMs": 75.75,
+        "p95Ms": 89.293,
+        "peak": 0.37911826
+      },
+      "blood": {
+        "medianMs": 569.345,
+        "p95Ms": 691.114,
+        "peak": 0.14748812
+      },
+      "ceiling": 0.89125091,
+      "numerics": {
+        "maxAbs": 0.4735561,
+        "maxRel": 1.99988079,
+        "overTol": 32936360,
+        "totalSamples": 33512720,
+        "nonFinite": 0
+      }
+    },
+    {
+      "subset": "combined",
+      "channels": [
+        {
+          "subsetIndex": 0,
+          "sourceIndex": 2,
+          "preset": 8
+        },
+        {
+          "subsetIndex": 1,
+          "sourceIndex": 3,
+          "preset": 2
+        }
+      ],
+      "events": 160,
+      "frames": 837818,
+      "sha256": "941d43ba3001b55bbb2e2bee3a03966bba37d12114c9e22884ddb0a6c3cd88cd",
+      "config": {
+        "frames": 837818,
+        "channels": 2,
+        "events": 160,
+        "stem": -1,
+        "warmup": 5,
+        "runs": 20,
+        "rtol": 0.001,
+        "atol": 1e-05
+      },
+      "rust": {
+        "medianMs": 488.256,
+        "p95Ms": 583.638,
+        "peak": 0.70546186
+      },
+      "blood": {
+        "medianMs": 1314.65,
+        "p95Ms": 1574.027,
+        "peak": 0.31516814
+      },
+      "ceiling": 0.89125091,
+      "numerics": {
+        "maxAbs": 0.8310709,
+        "maxRel": 1.99999809,
+        "overTol": 33508720,
+        "totalSamples": 33512720,
+        "nonFinite": 0
+      }
+    }
+  ],
+  "fullNative": {
+    "warmup": 2,
+    "runs": 10,
+    "medianMs": 2268.31,
+    "renderMs": [
+      2229.51,
+      2203.44,
+      2228.2,
+      2328.1,
+      2311.74,
+      2330.11,
+      2273.81,
+      2255.84,
+      2262.81,
+      2395.64
+    ]
+  },
+  "notes": [
+    "Shared Linux ARM64 host; timing variability is expected.",
+    "Rust is a reduced research prototype. It is not sonically equivalent to the production Blood DSP.",
+    "Full native timing uses the CLI renderMs metric, excluding script compilation and WAV writing."
+  ]
+}

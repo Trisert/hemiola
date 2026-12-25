@@ -359,6 +359,7 @@ fn cmd_plan(args: &[String]) -> Result<(), String> {
             .map_err(|issues| issues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
         plan["capabilities"] = render_plan::capabilities(&ir_value);
         enforce_strict(&plan["capabilities"], strict)?;
+        render_plan::pack_project(&ir_value)?;
         print_json(&plan);
     } else {
         let compiled = song::compile_song(&source)?;

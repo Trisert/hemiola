@@ -32,3 +32,19 @@ Per riproducibilità riportare hash HMP2, hash/versione della `.so`, commit/tool
 ## Licenze
 
 Il codice di questo spike è originale e usa solo la standard library Rust. Non copia `pkg/audio`, né dipende dal binario principale. La `.so` Blood resta un input esterno da usare secondo la sua licenza e distribuzione; lo spike non la ridistribuisce.
+
+
+## Confronto sui dati di esempio
+
+Dalla radice del repository, dopo aver compilato host e spike in release su Linux:
+
+```sh
+RUNS=20 node tests/bench-headless.mjs > benchmark.json
+```
+
+Il test estrae dal piano di `examples/v2-headless.js` tre sottoinsiemi: FM, pluck, entrambi. Conserva eventi, frequenze, livelli e tempi. Rimuove automazioni, bus, override ADSR, filtri e send, disabilita il compressore e riduce il piano alla versione 1 comune. Il test esegue cinque passaggi di riscaldamento e alterna l’ordine dei motori. Mediana e p95 usano interpolazione lineare. I tempi includono l’inizializzazione interna e la validazione di Blood; il parser Rust è esterno alla misura. Le differenze di timbro, complessità delle voci e pipeline impediscono un confronto delle prestazioni dei soli linguaggi. Non viene esportato audio.
+
+
+### Risultati Linux ARM64
+
+[Misure e hash](benchmark-linux-arm64.json) sul Neoverse N1 condiviso, 837.818 frame (17,45 s). Con 20 misure per caso, il prototipo ridotto Rust ha impiegato 421 ms per FM, 76 ms per pluck e 488 ms per entrambi (mediane). Blood ha impiegato rispettivamente 1.122, 569 e 1.315 ms. Su ciascun sottoinsieme oltre il 98% dei campioni è fuori tolleranza: i due motori producono segnali diversi. Questi risultati non dimostrano un vantaggio a parità di DSP. La misura separata del progetto completo in Blood (296 eventi, mixer e automazioni) ha dato una mediana di 2.268 ms su 10 render dopo 2 riscaldamenti, escludendo compilazione del sorgente e scrittura del WAV.

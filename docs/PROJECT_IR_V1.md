@@ -118,7 +118,7 @@ channels, patterns) and references are checked in Rust with precise error paths.
 - sends, buses, mixer master, clip sends and automation targets are validated and shown in
   `hem plan`, but not audible yet; automation is ignored by the bridge.
 
-Engine S2 (`docs/ENGINE_V2.md`) will render `HMP2` directly in stereo with mixer/sends/automation.
+Native rendering uses HMP2 directly in stereo. `proj.bus(id, {bus, gainDb, pan, insert})` can target another bus by ID, including one declared later. Omit `bus` to route to master. The host rejects cycles and unknown parents. Each of up to 16 buses can use `insert: {cutoff: 6800, drive: 0.1, comp: {threshDb: -12, ratio: 3}}`. Shared sends tap post-fader channels before bus inserts. Native `hem check --strict` reports unsupported insert keys. For HMP2 v2 field ranges and channel ADSR/echo see `docs/ENGINE_V2.md`.
 
 
 ## Studio edits in the native v2 source

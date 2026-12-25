@@ -102,12 +102,14 @@ fn benchmark(args: &[String]) -> Result<(), String> {
 fn peak(x: &[f32]) -> f32 { x.iter().fold(0.0f32, |p, v| p.max(v.abs())) }
 fn percentile(v: &[f64], q: f64) -> f64 {
     let mut s = v.to_vec(); s.sort_by(f64::total_cmp);
-    s[((s.len() - 1) as f64 * q).ceil() as usize]
+    let rank = (s.len()-1) as f64 * q;
+    let lower = rank.floor() as usize;
+    s[lower] + (s[rank.ceil() as usize] - s[lower]) * rank.fract()
 }
 fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 
 #[cfg(unix)]
-struct Blood { handle: *mut std::ffi::c_void, render: unsafe extern "C" fn(*const u8, u32, *mut f32, u32, u32, i32) -> u32 }
+struct Blood { handle: *mut std::ffi::c_void, render: unsafe extern "C" fn(*const u8, usize, *mut f32, usize, u32, i32) -> u32, last_trap: unsafe extern "C" fn() -> i32 }
 #[cfg(unix)]
 impl Blood {
     fn open(path: &str) -> Result<Self, String> {
@@ -120,12 +122,19 @@ impl Blood {
             let handle = dlopen(p.as_ptr(), 2);
             if handle.is_null() { return Err(format!("dlopen fallita: {}", std::ffi::CStr::from_ptr(dlerror()).to_string_lossy())); }
             let f = dlsym(handle, sym.as_ptr());
-            if f.is_null() { return Err("simbolo render_project assente".into()); }
-            Ok(Self { handle, render: std::mem::transmute(f) })
+            let trap = dlsym(handle, c"blood_last_trap_code".as_ptr());
+            if f.is_null() || trap.is_null() {
+                unsafe extern "C" { fn dlclose(h: *mut c_void) -> i32; }
+                dlclose(handle);
+                return Err("simbolo render_project o blood_last_trap_code assente".into());
+            }
+            Ok(Self { handle, render: std::mem::transmute(f), last_trap: std::mem::transmute(trap) })
         }
     }
     fn call(&mut self, hmp: &[u8], out: &mut [f32], stem: i32) -> Result<(), String> {
-        let code = unsafe { (self.render)(hmp.as_ptr(), hmp.len() as u32, out.as_mut_ptr(), out.len() as u32, 48_000, stem) };
+        let code = unsafe { (self.render)(hmp.as_ptr(), hmp.len(), out.as_mut_ptr(), out.len(), 48_000, stem) };
+        let trap = unsafe { (self.last_trap)() };
+        if trap != 0 { return Err(format!("Blood trap {trap}")); }
         if code == 0 { Ok(()) } else { Err(format!("Blood render_project ritorna {code}")) }
     }
 }
