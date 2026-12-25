@@ -1,5 +1,23 @@
 # PCM16 sampling (native DSP 2.3)
 
+## Embedded acoustic instruments (2.3.1)
+
+Use the preset name directly, for example `p.channel('keys',{preset:'studio_upright',sampleRelease:0.45,gainDb:-7})`. No sample directory or download is required. `instrument_list` identifies these entries with `kind:"acoustic"`. `sampleAttack` and `sampleRelease` control the sampler envelope in seconds. Use `tune` in semitones.
+
+| Preset | Playing technique |
+|---|---|
+| `studio_upright` | Upright piano, three recorded dynamics (thresholds 0.49 and 0.79) |
+| `concert_harp` | Finger-plucked harp |
+| `chamber_strings` | Sustained cellos and violins with vibrato |
+| `string_bass` | Pizzicato double bass, two alternating takes per key zone |
+| `silver_glock` | Struck metal bars, best in the upper register |
+| `forest_horn` | Sustained French horn |
+| `wood_flute` | Solo flute with vibrato |
+
+These are finite recordings. Long notes may finish before note-off. Use the native renderer for auditioning.
+
+## Custom samples
+
 Use `engine_info` to discover `sampleRoot`. Place only authorized WAVs there, in a directory you control. The default is `~/.local/share/hemiola/samples`. Set `HEMIOLA_SAMPLES` to an absolute path for both MCP and its daemon to override it. Use relative filenames without symlinks or `..`.
 
 ```js
@@ -20,4 +38,6 @@ p.clip('probe',{bar:0})
 
 Use `song_validate` with `strict:true`, then `song_script`, `song_render`, `song_analyze`. A source snapshot references external files; changing them changes the next render. `hem pack` embeds rendered sample audio, so protect and license the packed file accordingly. Native rendering is authoritative; browser preview uses the older bridge.
 
-Limits: mono or stereo PCM16 WAV, 8–192 kHz, 16 MiB per file. Stereo is averaged before pan. Up to 32 zones per channel, 16 million decoded source frames and 16 million output frames summed across sampled channels, 64 million playback iterations per plan.
+Set `minVelocity` / `maxVelocity` (inclusive 0–1) on a zone to select a recording by note intensity. The first matching zone wins. Matching zones with the same positive `roundRobin` group alternate per MIDI key and channel. For `loop:true`, `loopStart` is a frame offset from the beginning of the slice in playback order: the attack plays once. `pingPong:true` alternates direction without repeating the endpoints.
+
+Limits: mono or stereo PCM16 WAV, 8–192 kHz, 16 MiB per file. Stereo is averaged before pan. Up to 96 zones per channel, 16 million decoded source frames and 32 million output frames summed across sampled channels, 64 million playback iterations per plan.

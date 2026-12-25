@@ -1,0 +1,807 @@
+{
+  "studio_upright": {
+    "description": "Upright piano, three hammer dynamics",
+    "params": {
+      "sampler": {
+        "attack": 0.0008,
+        "release": 0.35,
+        "zones": [
+          {
+            "file": "@bank:0:84000",
+            "root": 33,
+            "low": 0,
+            "high": 37,
+            "minVelocity": 0,
+            "maxVelocity": 0.49
+          },
+          {
+            "file": "@bank:168000:84000",
+            "root": 33,
+            "low": 0,
+            "high": 37,
+            "minVelocity": 0.49,
+            "maxVelocity": 0.79
+          },
+          {
+            "file": "@bank:336000:84000",
+            "root": 33,
+            "low": 0,
+            "high": 37,
+            "minVelocity": 0.79,
+            "maxVelocity": 1
+          },
+          {
+            "file": "@bank:504000:84000",
+            "root": 41,
+            "low": 38,
+            "high": 45,
+            "minVelocity": 0,
+            "maxVelocity": 0.49
+          },
+          {
+            "file": "@bank:672000:84000",
+            "root": 41,
+            "low": 38,
+            "high": 45,
+            "minVelocity": 0.49,
+            "maxVelocity": 0.79
+          },
+          {
+            "file": "@bank:840000:84000",
+            "root": 41,
+            "low": 38,
+            "high": 45,
+            "minVelocity": 0.79,
+            "maxVelocity": 1
+          },
+          {
+            "file": "@bank:1008000:84000",
+            "root": 49,
+            "low": 46,
+            "high": 51,
+            "minVelocity": 0,
+            "maxVelocity": 0.49
+          },
+          {
+            "file": "@bank:1176000:84000",
+            "root": 49,
+            "low": 46,
+            "high": 51,
+            "minVelocity": 0.49,
+            "maxVelocity": 0.79
+          },
+          {
+            "file": "@bank:1344000:84000",
+            "root": 49,
+            "low": 46,
+            "high": 51,
+            "minVelocity": 0.79,
+            "maxVelocity": 1
+          },
+          {
+            "file": "@bank:1512000:84000",
+            "root": 53,
+            "low": 52,
+            "high": 55,
+            "minVelocity": 0,
+            "maxVelocity": 0.49
+          },
+          {
+            "file": "@bank:1680000:84000",
+            "root": 53,
+            "low": 52,
+            "high": 55,
+            "minVelocity": 0.49,
+            "maxVelocity": 0.79
+          },
+          {
+            "file": "@bank:1848000:84000",
+            "root": 53,
+            "low": 52,
+            "high": 55,
+            "minVelocity": 0.79,
+            "maxVelocity": 1
+          },
+          {
+            "file": "@bank:2016000:84000",
+            "root": 57,
+            "low": 56,
+            "high": 59,
+            "minVelocity": 0,
+            "maxVelocity": 0.49
+          },
+          {
+            "file": "@bank:2184000:84000",
+            "root": 57,
+            "low": 56,
+            "high": 59,
+            "minVelocity": 0.49,
+            "maxVelocity": 0.79
+          },
+          {
+            "file": "@bank:2352000:84000",
+            "root": 57,
+            "low": 56,
+            "high": 59,
+            "minVelocity": 0.79,
+            "maxVelocity": 1
+          },
+          {
+            "file": "@bank:2520000:84000",
+            "root": 61,
+            "low": 60,
+            "high": 63,
+            "minVelocity": 0,
+            "maxVelocity": 0.49
+          },
+          {
+            "file": "@bank:2688000:84000",
+            "root": 61,
+            "low": 60,
+            "high": 63,
+            "minVelocity": 0.49,
+            "maxVelocity": 0.79
+          },
+          {
+            "file": "@bank:2856000:84000",
+            "root": 61,
+            "low": 60,
+            "high": 63,
+            "minVelocity": 0.79,
+            "maxVelocity": 1
+          },
+          {
+            "file": "@bank:3024000:84000",
+            "root": 65,
+            "low": 64,
+            "high": 67,
+            "minVelocity": 0,
+            "maxVelocity": 0.49
+          },
+          {
+            "file": "@bank:3192000:84000",
+            "root": 65,
+            "low": 64,
+            "high": 67,
+            "minVelocity": 0.49,
+            "maxVelocity": 0.79
+          },
+          {
+            "file": "@bank:3360000:84000",
+            "root": 65,
+            "low": 64,
+            "high": 67,
+            "minVelocity": 0.79,
+            "maxVelocity": 1
+          },
+          {
+            "file": "@bank:3528000:84000",
+            "root": 69,
+            "low": 68,
+            "high": 71,
+            "minVelocity": 0,
+            "maxVelocity": 0.49
+          },
+          {
+            "file": "@bank:3696000:84000",
+            "root": 69,
+            "low": 68,
+            "high": 71,
+            "minVelocity": 0.49,
+            "maxVelocity": 0.79
+          },
+          {
+            "file": "@bank:3864000:84000",
+            "root": 69,
+            "low": 68,
+            "high": 71,
+            "minVelocity": 0.79,
+            "maxVelocity": 1
+          },
+          {
+            "file": "@bank:4032000:84000",
+            "root": 73,
+            "low": 72,
+            "high": 75,
+            "minVelocity": 0,
+            "maxVelocity": 0.49
+          },
+          {
+            "file": "@bank:4200000:84000",
+            "root": 73,
+            "low": 72,
+            "high": 75,
+            "minVelocity": 0.49,
+            "maxVelocity": 0.79
+          },
+          {
+            "file": "@bank:4368000:84000",
+            "root": 73,
+            "low": 72,
+            "high": 75,
+            "minVelocity": 0.79,
+            "maxVelocity": 1
+          },
+          {
+            "file": "@bank:4536000:84000",
+            "root": 77,
+            "low": 76,
+            "high": 79,
+            "minVelocity": 0,
+            "maxVelocity": 0.49
+          },
+          {
+            "file": "@bank:4704000:84000",
+            "root": 77,
+            "low": 76,
+            "high": 79,
+            "minVelocity": 0.49,
+            "maxVelocity": 0.79
+          },
+          {
+            "file": "@bank:4872000:84000",
+            "root": 77,
+            "low": 76,
+            "high": 79,
+            "minVelocity": 0.79,
+            "maxVelocity": 1
+          },
+          {
+            "file": "@bank:5040000:84000",
+            "root": 81,
+            "low": 80,
+            "high": 83,
+            "minVelocity": 0,
+            "maxVelocity": 0.49
+          },
+          {
+            "file": "@bank:5208000:84000",
+            "root": 81,
+            "low": 80,
+            "high": 83,
+            "minVelocity": 0.49,
+            "maxVelocity": 0.79
+          },
+          {
+            "file": "@bank:5376000:84000",
+            "root": 81,
+            "low": 80,
+            "high": 83,
+            "minVelocity": 0.79,
+            "maxVelocity": 1
+          },
+          {
+            "file": "@bank:5544000:84000",
+            "root": 85,
+            "low": 84,
+            "high": 87,
+            "minVelocity": 0,
+            "maxVelocity": 0.49
+          },
+          {
+            "file": "@bank:5712000:84000",
+            "root": 85,
+            "low": 84,
+            "high": 87,
+            "minVelocity": 0.49,
+            "maxVelocity": 0.79
+          },
+          {
+            "file": "@bank:5880000:84000",
+            "root": 85,
+            "low": 84,
+            "high": 87,
+            "minVelocity": 0.79,
+            "maxVelocity": 1
+          },
+          {
+            "file": "@bank:6048000:84000",
+            "root": 89,
+            "low": 88,
+            "high": 127,
+            "minVelocity": 0,
+            "maxVelocity": 0.49
+          },
+          {
+            "file": "@bank:6216000:84000",
+            "root": 89,
+            "low": 88,
+            "high": 127,
+            "minVelocity": 0.49,
+            "maxVelocity": 0.79
+          },
+          {
+            "file": "@bank:6384000:84000",
+            "root": 89,
+            "low": 88,
+            "high": 127,
+            "minVelocity": 0.79,
+            "maxVelocity": 1
+          }
+        ]
+      }
+    }
+  },
+  "concert_harp": {
+    "description": "Concert harp, finger-plucked strings",
+    "params": {
+      "sampler": {
+        "attack": 0.0008,
+        "release": 0.43,
+        "zones": [
+          {
+            "file": "@bank:6552000:72000",
+            "root": 45,
+            "low": 0,
+            "high": 48
+          },
+          {
+            "file": "@bank:6696000:72000",
+            "root": 52,
+            "low": 49,
+            "high": 55
+          },
+          {
+            "file": "@bank:6840000:72000",
+            "root": 59,
+            "low": 56,
+            "high": 62
+          },
+          {
+            "file": "@bank:6984000:72000",
+            "root": 65,
+            "low": 63,
+            "high": 67
+          },
+          {
+            "file": "@bank:7128000:72000",
+            "root": 69,
+            "low": 68,
+            "high": 70
+          },
+          {
+            "file": "@bank:7272000:72000",
+            "root": 72,
+            "low": 71,
+            "high": 74
+          },
+          {
+            "file": "@bank:7416000:72000",
+            "root": 76,
+            "low": 75,
+            "high": 77
+          },
+          {
+            "file": "@bank:7560000:72000",
+            "root": 79,
+            "low": 78,
+            "high": 81
+          },
+          {
+            "file": "@bank:7704000:72000",
+            "root": 83,
+            "low": 82,
+            "high": 86
+          },
+          {
+            "file": "@bank:7848000:56128",
+            "root": 89,
+            "low": 87,
+            "high": 127
+          }
+        ]
+      }
+    }
+  },
+  "chamber_strings": {
+    "description": "Bowed cellos and violins with vibrato",
+    "params": {
+      "sampler": {
+        "attack": 0.0008,
+        "release": 0.38,
+        "zones": [
+          {
+            "file": "@bank:7960256:112800",
+            "root": 36,
+            "low": 0,
+            "high": 39
+          },
+          {
+            "file": "@bank:8185856:112800",
+            "root": 43,
+            "low": 40,
+            "high": 45
+          },
+          {
+            "file": "@bank:8411456:112800",
+            "root": 47,
+            "low": 46,
+            "high": 48
+          },
+          {
+            "file": "@bank:8637056:112800",
+            "root": 50,
+            "low": 49,
+            "high": 51
+          },
+          {
+            "file": "@bank:8862656:112800",
+            "root": 53,
+            "low": 52,
+            "high": 55
+          },
+          {
+            "file": "@bank:9088256:112800",
+            "root": 57,
+            "low": 56,
+            "high": 58
+          },
+          {
+            "file": "@bank:9313856:112800",
+            "root": 59,
+            "low": 59,
+            "high": 60
+          },
+          {
+            "file": "@bank:9539456:112800",
+            "root": 62,
+            "low": 61,
+            "high": 64
+          },
+          {
+            "file": "@bank:9765056:112800",
+            "root": 66,
+            "low": 65,
+            "high": 67
+          },
+          {
+            "file": "@bank:9990656:112800",
+            "root": 69,
+            "low": 68,
+            "high": 70
+          },
+          {
+            "file": "@bank:10216256:112800",
+            "root": 72,
+            "low": 71,
+            "high": 74
+          },
+          {
+            "file": "@bank:10441856:112800",
+            "root": 76,
+            "low": 75,
+            "high": 77
+          },
+          {
+            "file": "@bank:10667456:112800",
+            "root": 79,
+            "low": 78,
+            "high": 81
+          },
+          {
+            "file": "@bank:10893056:112800",
+            "root": 83,
+            "low": 82,
+            "high": 84
+          },
+          {
+            "file": "@bank:11118656:112800",
+            "root": 86,
+            "low": 85,
+            "high": 127
+          }
+        ]
+      }
+    }
+  },
+  "string_bass": {
+    "description": "Pizzicato double bass, alternating takes",
+    "params": {
+      "sampler": {
+        "attack": 0.0008,
+        "release": 0.27,
+        "zones": [
+          {
+            "file": "@bank:11344256:48000",
+            "root": 28,
+            "low": 0,
+            "high": 29,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:11440256:48000",
+            "root": 28,
+            "low": 0,
+            "high": 29,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:11536256:23066",
+            "root": 31,
+            "low": 30,
+            "high": 32,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:11582388:32724",
+            "root": 31,
+            "low": 30,
+            "high": 32,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:11647836:46833",
+            "root": 34,
+            "low": 33,
+            "high": 35,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:11741502:44390",
+            "root": 34,
+            "low": 33,
+            "high": 35,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:11830282:36819",
+            "root": 36,
+            "low": 36,
+            "high": 37,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:11903920:48000",
+            "root": 36,
+            "low": 36,
+            "high": 37,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:11999920:48000",
+            "root": 38,
+            "low": 38,
+            "high": 39,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:12095920:48000",
+            "root": 38,
+            "low": 38,
+            "high": 39,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:12191920:40034",
+            "root": 40,
+            "low": 40,
+            "high": 41,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:12271988:42883",
+            "root": 40,
+            "low": 40,
+            "high": 41,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:12357754:48000",
+            "root": 42,
+            "low": 42,
+            "high": 43,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:12453754:48000",
+            "root": 42,
+            "low": 42,
+            "high": 43,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:12549754:48000",
+            "root": 45,
+            "low": 44,
+            "high": 47,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:12645754:48000",
+            "root": 45,
+            "low": 44,
+            "high": 47,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:12741754:48000",
+            "root": 49,
+            "low": 48,
+            "high": 50,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:12837754:48000",
+            "root": 49,
+            "low": 48,
+            "high": 50,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:12933754:48000",
+            "root": 52,
+            "low": 51,
+            "high": 127,
+            "roundRobin": 1
+          },
+          {
+            "file": "@bank:13029754:48000",
+            "root": 52,
+            "low": 51,
+            "high": 127,
+            "roundRobin": 1
+          }
+        ]
+      }
+    }
+  },
+  "silver_glock": {
+    "description": "Glockenspiel with naturally ringing bars",
+    "params": {
+      "sampler": {
+        "attack": 0.0008,
+        "release": 0.63,
+        "zones": [
+          {
+            "file": "@bank:13125754:64800",
+            "root": 79,
+            "low": 0,
+            "high": 81
+          },
+          {
+            "file": "@bank:13255354:64800",
+            "root": 84,
+            "low": 82,
+            "high": 87
+          },
+          {
+            "file": "@bank:13384954:64800",
+            "root": 91,
+            "low": 88,
+            "high": 93
+          },
+          {
+            "file": "@bank:13514554:64800",
+            "root": 96,
+            "low": 94,
+            "high": 99
+          },
+          {
+            "file": "@bank:13644154:64800",
+            "root": 103,
+            "low": 100,
+            "high": 105
+          },
+          {
+            "file": "@bank:13773754:64800",
+            "root": 108,
+            "low": 106,
+            "high": 127
+          }
+        ]
+      }
+    }
+  },
+  "forest_horn": {
+    "description": "Sustained French horn",
+    "params": {
+      "sampler": {
+        "attack": 0.0008,
+        "release": 0.24,
+        "zones": [
+          {
+            "file": "@bank:13903354:84000",
+            "root": 43,
+            "low": 0,
+            "high": 44
+          },
+          {
+            "file": "@bank:14071354:84000",
+            "root": 46,
+            "low": 45,
+            "high": 48
+          },
+          {
+            "file": "@bank:14239354:84000",
+            "root": 50,
+            "low": 49,
+            "high": 51
+          },
+          {
+            "file": "@bank:14407354:84000",
+            "root": 53,
+            "low": 52,
+            "high": 55
+          },
+          {
+            "file": "@bank:14575354:84000",
+            "root": 57,
+            "low": 56,
+            "high": 58
+          },
+          {
+            "file": "@bank:14743354:84000",
+            "root": 60,
+            "low": 59,
+            "high": 67
+          },
+          {
+            "file": "@bank:14911354:84000",
+            "root": 74,
+            "low": 68,
+            "high": 127
+          }
+        ]
+      }
+    }
+  },
+  "wood_flute": {
+    "description": "Solo flute with vibrato",
+    "params": {
+      "sampler": {
+        "attack": 0.0008,
+        "release": 0.19,
+        "zones": [
+          {
+            "file": "@bank:15079354:84000",
+            "root": 60,
+            "low": 0,
+            "high": 62
+          },
+          {
+            "file": "@bank:15247354:84000",
+            "root": 64,
+            "low": 63,
+            "high": 66
+          },
+          {
+            "file": "@bank:15415354:84000",
+            "root": 69,
+            "low": 67,
+            "high": 70
+          },
+          {
+            "file": "@bank:15583354:84000",
+            "root": 72,
+            "low": 71,
+            "high": 74
+          },
+          {
+            "file": "@bank:15751354:84000",
+            "root": 76,
+            "low": 75,
+            "high": 78
+          },
+          {
+            "file": "@bank:15919354:84000",
+            "root": 81,
+            "low": 79,
+            "high": 82
+          },
+          {
+            "file": "@bank:16087354:84000",
+            "root": 84,
+            "low": 83,
+            "high": 86
+          },
+          {
+            "file": "@bank:16255354:84000",
+            "root": 88,
+            "low": 87,
+            "high": 127
+          }
+        ]
+      }
+    }
+  }
+}

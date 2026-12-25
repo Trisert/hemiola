@@ -6,13 +6,25 @@ use std::path::Path;
 mod wav;
 
 const SR: f64 = 48_000.0;
-const MAX_ZONES: usize = 32;
+const MAX_ZONES: usize = 96;
 const MAX_SRC: usize = 16_000_000;
-const MAX_OUT: usize = 16_000_000;
+const MAX_OUT: usize = 32_000_000;
 const MAX_WORK: usize = 64_000_000;
 const SAMPLER_KEYS: &[&str] = &["zones", "synthMix", "gain", "attack", "release"];
 const ZONE_KEYS: &[&str] = &[
-    "file", "root", "low", "high", "start", "end", "loop", "reverse",
+    "file",
+    "root",
+    "low",
+    "high",
+    "start",
+    "end",
+    "loop",
+    "loopStart",
+    "pingPong",
+    "reverse",
+    "minVelocity",
+    "maxVelocity",
+    "roundRobin",
 ];
 
 struct Zone {
@@ -24,7 +36,12 @@ struct Zone {
     start: usize,
     end: usize,
     looped: bool,
+    loop_start: usize,
+    ping_pong: bool,
     rev: bool,
+    min_velocity: f64,
+    max_velocity: f64,
+    round_robin: u64,
 }
 
 struct Sampler {
@@ -87,6 +104,87 @@ fn opt_bool(m: &Map<String, Value>, k: &str, def: bool, ctx: &str) -> Result<boo
         .ok_or_else(|| format!("{ctx}.{k}: expected boolean"))
 }
 
+fn parse_layer_fields(zm: &Map<String, Value>, ctx: &str) -> Result<(f64, f64, u64), String> {
+    let min_velocity = opt_f64(zm, "minVelocity", 0.0, 0.0, 1.0, ctx)?;
+    let max_velocity = opt_f64(zm, "maxVelocity", 1.0, 0.0, 1.0, ctx)?;
+    if min_velocity > max_velocity {
+        return Err(format!(
+            "{ctx}: minVelocity ({min_velocity}) > maxVelocity ({max_velocity})"
+        ));
+    }
+    let round_robin = opt_u64(zm, "roundRobin", 0, 0, u64::MAX, ctx)?;
+    Ok((min_velocity, max_velocity, round_robin))
+}
+
+fn event_velocity(gain: f32) -> f64 {
+    (gain as f64).clamp(0.0, 1.0)
+}
+
+fn zone_matches(z: &Zone, midi: f64, vel: f64) -> bool {
+    midi >= z.low as f64 && midi <= z.high as f64 && vel >= z.min_velocity && vel <= z.max_velocity
+}
+
+fn select_zone<'a>(
+    zones: &'a [Zone],
+    midi: f64,
+    vel: f64,
+    rr_counts: &mut HashMap<(i32, u64), usize>,
+) -> Option<&'a Zone> {
+    let first = zones.iter().find(|z| zone_matches(z, midi, vel))?;
+    if first.round_robin == 0 {
+        return Some(first);
+    }
+    let group = first.round_robin;
+    let count = zones
+        .iter()
+        .filter(|z| z.round_robin == group && zone_matches(z, midi, vel))
+        .count();
+    let slot = rr_counts.entry((midi as i32, group)).or_insert(0);
+    let pick = *slot % count;
+    *slot = slot.wrapping_add(1);
+    zones
+        .iter()
+        .filter(|z| z.round_robin == group && zone_matches(z, midi, vel))
+        .nth(pick)
+}
+
+fn load_sample(root: &Path, file: &str) -> Result<(u32, Vec<f32>), String> {
+    let Some(pair) = file.strip_prefix("@bank:") else {
+        return wav::load(root, file);
+    };
+    static BANK: &[u8] = include_bytes!("../../acoustic/voices.pcm");
+    let (a, b) = pair.split_once(':').ok_or("invalid bank reference")?;
+    let offset = a.parse::<usize>().map_err(|_| "invalid offset")?;
+    let frames = b.parse::<usize>().map_err(|_| "invalid frame count")?;
+    if offset % 2 != 0 || frames == 0 || frames > 120_000 {
+        return Err("invalid sample range".into());
+    }
+    let end = offset
+        .checked_add(frames * 2)
+        .ok_or("invalid sample range")?;
+    let data = BANK.get(offset..end).ok_or("invalid bank offset")?;
+    Ok((
+        24000,
+        data.chunks_exact(2)
+            .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.)
+            .collect(),
+    ))
+}
+
+// The attack plays once. The repeating part is measured in playback order,
+// so the same offsets work for a reversed slice.
+fn loop_position(pos: f64, start: usize, len: usize, bounce: bool) -> f64 {
+    let first = start as f64;
+    if bounce && pos > (len - 1) as f64 {
+        let span = (len - 1 - start) as f64;
+        first + span - ((pos - first) % (2.0 * span) - span).abs()
+    } else if pos >= len as f64 {
+        first + (pos - first) % (len - start) as f64
+    } else {
+        pos
+    }
+}
+
 fn parse_sampler(
     val: &Value,
     root: &Path,
@@ -132,8 +230,9 @@ fn parse_sampler(
             .map_err(|_| format!("{zctx}.start: overflow"))?;
         let looped = opt_bool(zm, "loop", false, &zctx)?;
         let rev = opt_bool(zm, "reverse", false, &zctx)?;
+        let (min_velocity, max_velocity, round_robin) = parse_layer_fields(zm, &zctx)?;
         if !cache.contains_key(&file) {
-            let (sr, data) = wav::load(root, &file).map_err(|e| format!("{zctx}.file: {e}"))?;
+            let (sr, data) = load_sample(root, &file).map_err(|e| format!("{zctx}.file: {e}"))?;
             if sr == 0 {
                 return Err(format!("{zctx}.file: invalid sample rate 0"));
             }
@@ -154,6 +253,14 @@ fn parse_sampler(
                 data.len()
             ));
         }
+        let loop_start = opt_u64(zm, "loopStart", 0, 0, (end - start - 1) as u64, &zctx)? as usize;
+        let ping_pong = opt_bool(zm, "pingPong", false, &zctx)?;
+        if !looped && (ping_pong || loop_start != 0) {
+            return Err(format!("{zctx}: loopStart and pingPong require loop:true"));
+        }
+        if ping_pong && end - start - loop_start < 2 {
+            return Err(format!("{zctx}: pingPong needs at least two loop frames"));
+        }
         zones.push(Zone {
             file,
             sr,
@@ -163,7 +270,12 @@ fn parse_sampler(
             start,
             end,
             looped,
+            loop_start,
+            ping_pong,
             rev,
+            min_velocity,
+            max_velocity,
+            round_robin,
         });
     }
     Ok(Sampler {
@@ -217,23 +329,21 @@ pub(super) fn prepare(
         let atk_f = (s.attack * SR).round() as usize;
         let rel_f = (s.release * SR).round() as usize;
         let mut buf = vec![0.0f32; frames];
+        let mut rr_counts = HashMap::new();
         for ev in plan.events.iter().filter(|e| e.channel == ch_id) {
             let freq = ev.freq as f64;
             if !freq.is_finite() || freq <= 0.0 || !ev.gain.is_finite() {
                 return Err(format!("channels[{i}]: invalid event freq/gain"));
             }
-            let midi = (69.0 + 12.0 * (freq / 440.0).log2()).round();
-            let Some(z) = s
-                .zones
-                .iter()
-                .find(|z| midi >= z.low as f64 && midi <= z.high as f64)
-            else {
-                continue;
-            };
             let start_f = ev.frame as usize;
             if start_f >= frames {
                 continue;
             }
+            let midi = (69.0 + 12.0 * (freq / 440.0).log2()).round();
+            let vel = event_velocity(ev.gain);
+            let Some(z) = select_zone(&s.zones, midi, vel, &mut rr_counts) else {
+                continue;
+            };
             let gate = ev.length as usize;
             let end_t = gate.saturating_add(rel_f).min(frames - start_f);
             let step = (z.sr as f64 / SR)
@@ -261,13 +371,18 @@ pub(super) fn prepare(
                 if work > MAX_WORK {
                     return Err("sampler playback work limit exceeded".to_string());
                 }
-                let p0 = (pos.floor() as usize).min(len - 1);
-                let frac = pos - p0 as f64;
+                let phase = if z.looped {
+                    loop_position(pos, z.loop_start, len, z.ping_pong)
+                } else {
+                    pos
+                };
+                let p0 = (phase.floor() as usize).min(len - 1);
+                let frac = phase - p0 as f64;
                 let s0 = at(p0);
                 let s1 = if p0 + 1 < len {
                     at(p0 + 1)
                 } else if z.looped {
-                    at(0)
+                    at(z.loop_start)
                 } else {
                     0.0
                 };
@@ -284,9 +399,6 @@ pub(super) fn prepare(
                 };
                 buf[start_f + t] += ((s0 + (s1 - s0) * frac) * amp * env) as f32;
                 pos += step;
-                if z.looped && pos >= len_f {
-                    pos %= len_f;
-                }
             }
         }
         mixes[i] = Some(s.synth_mix);
@@ -302,4 +414,219 @@ pub(super) fn prepare(
             _ => true,
         });
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obj(entries: &[(&str, Value)]) -> Map<String, Value> {
+        entries
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect()
+    }
+
+    fn zone(
+        file: &str,
+        low: u8,
+        high: u8,
+        min_velocity: f64,
+        max_velocity: f64,
+        round_robin: u64,
+    ) -> Zone {
+        Zone {
+            file: file.to_string(),
+            sr: 48_000,
+            root: 60,
+            low,
+            high,
+            start: 0,
+            end: 1,
+            looped: false,
+            loop_start: 0,
+            ping_pong: false,
+            rev: false,
+            min_velocity,
+            max_velocity,
+            round_robin,
+        }
+    }
+
+    #[test]
+    fn loop_skips_attack_and_bounces_without_repeating_endpoints() {
+        let seq = |b| {
+            (0..10)
+                .map(|p| loop_position(p as f64, 2, 5, b) as usize)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(seq(false), [0, 1, 2, 3, 4, 2, 3, 4, 2, 3]);
+        assert_eq!(seq(true), [0, 1, 2, 3, 4, 3, 2, 3, 4, 3]);
+        assert_eq!(loop_position(4.5, 2, 5, true), 3.5);
+    }
+
+    #[test]
+    fn max_zones_is_96() {
+        assert_eq!(MAX_ZONES, 96);
+    }
+
+    #[test]
+    fn parse_layer_fields_defaults_and_validation() {
+        let empty = obj(&[]);
+        assert_eq!(parse_layer_fields(&empty, "z").unwrap(), (0.0, 1.0, 0));
+
+        let valid = obj(&[
+            ("file", Value::from("a.wav")),
+            ("minVelocity", Value::from(0.25)),
+            ("maxVelocity", Value::from(0.75)),
+            ("roundRobin", Value::from(2)),
+        ]);
+        check_keys(&valid, ZONE_KEYS, "z").unwrap();
+        assert_eq!(parse_layer_fields(&valid, "z").unwrap(), (0.25, 0.75, 2));
+
+        let eq_vel = obj(&[
+            ("minVelocity", Value::from(0.5)),
+            ("maxVelocity", Value::from(0.5)),
+        ]);
+        assert_eq!(parse_layer_fields(&eq_vel, "z").unwrap(), (0.5, 0.5, 0));
+
+        let inverted = obj(&[
+            ("minVelocity", Value::from(0.8)),
+            ("maxVelocity", Value::from(0.2)),
+        ]);
+        assert!(parse_layer_fields(&inverted, "z").is_err());
+
+        let high_vel = obj(&[("maxVelocity", Value::from(1.1))]);
+        assert!(parse_layer_fields(&high_vel, "z").is_err());
+
+        let neg_vel = obj(&[("minVelocity", Value::from(-0.1))]);
+        assert!(parse_layer_fields(&neg_vel, "z").is_err());
+
+        let neg_rr = obj(&[("roundRobin", Value::from(-1))]);
+        assert!(parse_layer_fields(&neg_rr, "z").is_err());
+
+        let frac_rr = obj(&[("roundRobin", Value::from(1.5))]);
+        assert!(parse_layer_fields(&frac_rr, "z").is_err());
+    }
+
+    #[test]
+    fn velocity_layers_inclusive_and_clamped() {
+        let zones = [
+            zone("soft", 0, 127, 0.0, 0.5, 0),
+            zone("hard", 0, 127, 0.5, 1.0, 0),
+        ];
+        let mut rr = HashMap::new();
+        assert_eq!(
+            select_zone(&zones, 60.0, event_velocity(-0.2), &mut rr)
+                .unwrap()
+                .file,
+            "soft"
+        );
+        assert_eq!(
+            select_zone(&zones, 60.0, event_velocity(0.5), &mut rr)
+                .unwrap()
+                .file,
+            "soft"
+        );
+        assert_eq!(
+            select_zone(&zones, 60.0, event_velocity(0.51), &mut rr)
+                .unwrap()
+                .file,
+            "hard"
+        );
+        assert_eq!(
+            select_zone(&zones, 60.0, event_velocity(1.8), &mut rr)
+                .unwrap()
+                .file,
+            "hard"
+        );
+
+        let narrow = [zone("mid", 60, 60, 0.4, 0.6, 0)];
+        assert!(select_zone(&narrow, 60.0, 0.39, &mut rr).is_none());
+        assert_eq!(
+            select_zone(&narrow, 60.0, 0.4, &mut rr).unwrap().file,
+            "mid"
+        );
+        assert_eq!(
+            select_zone(&narrow, 60.0, 0.6, &mut rr).unwrap().file,
+            "mid"
+        );
+        assert!(select_zone(&narrow, 60.0, 0.61, &mut rr).is_none());
+    }
+
+    #[test]
+    fn ungrouped_preserves_first_match() {
+        let zones = [
+            zone("first", 0, 127, 0.0, 1.0, 0),
+            zone("second", 0, 127, 0.0, 1.0, 1),
+            zone("third", 0, 127, 0.0, 1.0, 1),
+        ];
+        let mut rr = HashMap::new();
+        for _ in 0..4 {
+            assert_eq!(
+                select_zone(&zones, 60.0, 0.8, &mut rr).unwrap().file,
+                "first"
+            );
+        }
+        assert!(rr.is_empty());
+    }
+
+    #[test]
+    fn round_robin_cycles_per_midi_note_and_group() {
+        let zones = [
+            zone("a1", 0, 127, 0.0, 1.0, 1),
+            zone("b1", 0, 127, 0.0, 1.0, 2),
+            zone("a2", 0, 127, 0.0, 1.0, 1),
+        ];
+        let mut rr = HashMap::new();
+        assert_eq!(select_zone(&zones, 60.0, 0.8, &mut rr).unwrap().file, "a1");
+        assert_eq!(select_zone(&zones, 62.0, 0.8, &mut rr).unwrap().file, "a1");
+        assert_eq!(select_zone(&zones, 60.0, 0.8, &mut rr).unwrap().file, "a2");
+        assert_eq!(select_zone(&zones, 60.0, 0.8, &mut rr).unwrap().file, "a1");
+        assert_eq!(select_zone(&zones, 62.0, 0.8, &mut rr).unwrap().file, "a2");
+
+        let mut rr_ch2 = HashMap::new();
+        assert_eq!(
+            select_zone(&zones, 60.0, 0.8, &mut rr_ch2).unwrap().file,
+            "a1"
+        );
+
+        let vel_groups = [
+            zone("s1", 0, 127, 0.0, 0.5, 1),
+            zone("s2", 0, 127, 0.0, 0.5, 1),
+            zone("h1", 0, 127, 0.5, 1.0, 2),
+            zone("h2", 0, 127, 0.5, 1.0, 2),
+        ];
+        let mut rr_groups = HashMap::new();
+        assert_eq!(
+            select_zone(&vel_groups, 60.0, 0.3, &mut rr_groups)
+                .unwrap()
+                .file,
+            "s1"
+        );
+        assert_eq!(
+            select_zone(&vel_groups, 60.0, 0.9, &mut rr_groups)
+                .unwrap()
+                .file,
+            "h1"
+        );
+        assert_eq!(
+            select_zone(&vel_groups, 60.0, 0.3, &mut rr_groups)
+                .unwrap()
+                .file,
+            "s2"
+        );
+        assert_eq!(
+            select_zone(&vel_groups, 60.0, 0.9, &mut rr_groups)
+                .unwrap()
+                .file,
+            "h2"
+        );
+        assert_eq!(
+            select_zone(&vel_groups, 60.0, 0.3, &mut rr_groups)
+                .unwrap()
+                .file,
+            "s1"
+        );
+    }
 }

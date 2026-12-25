@@ -2,6 +2,15 @@
 
 Hemiola is licensed under **AGPL-3.0-or-later** (see `LICENSE`).
 
+## Acoustic recordings — VSCO 2 Community Edition (CC0 1.0)
+
+The embedded sample bank uses individual notes from [VS Chamber Orchestra:
+Community Edition](https://github.com/sgossner/VSCO-2-CE/tree/440300901dfe9275fd84e0b7763af1f8443ae62e)
+by Versilian Studios. Recorded by Sam Gossner and Simon Dalzell; sample
+cutting by Elan Hickler/Soundemote. [CC0 dedication](https://creativecommons.org/publicdomain/zero/1.0/).
+The notes were downmixed, resampled, trimmed, filtered, faded and gain matched.
+See `rust/acoustic/SOURCES.txt` for original paths and object IDs.
+
 ## Strudel (AGPL-3.0-or-later)
 
 The following directories contain code derived from / vendored from Strudel

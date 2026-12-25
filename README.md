@@ -68,7 +68,7 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
 
 With the current skill installed, say **“Aggiorna Hemiola”** or **“Update Hemiola”** to your agent. For a native source installation on `main`, the agent runs `hem update`, refreshes the skill, reconnects MCP and checks `engine_info`. The updater stages a separate build, tests it and preserves the previous daemon. `--check` inspects Git; `--rollback` switches the executable back. [Prerequisites, release installs, session safety and recovery](skills/hemiola/references/update.md).
 
-DSP 2.3 supports [WAV samples, key zones, slices, loops, reverse and hybrid instruments](skills/hemiola/references/sampler.md).
+DSP 2.3.1 embeds seven acoustic instruments from 105 individual CC0 recordings: upright piano, harp, strings, pizzicato double bass, glockenspiel, French horn and flute. Try `p.channel('keys', {preset:'studio_upright'})`. [Sampler guide: velocity layers, alternate takes, loops and custom WAVs](skills/hemiola/references/sampler.md).
 
 `hem version` reports the host and DSP. MCP agents can call `engine_update_check` and, on explicit request, `engine_update` with `action: "apply"` or `"rollback"` and `confirm: true`.
 

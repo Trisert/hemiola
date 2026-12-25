@@ -238,7 +238,7 @@ try {
   const mcpWav = path.join(tmpDir, 'mcp.wav');
   const invoke = async (name, args = {}) => JSON.parse((await call('tools/call', {name, arguments: args})).result.content[0].text);
   assert((await invoke('engine_info')).compatible, 'daemon engine handshake');
-  assert((await invoke('instrument_list')).count === 112, 'catalog');
+  assert((await invoke('instrument_list')).count === 119, 'catalog');
   assert((await invoke('instrument_describe',{name:'va_pad'})).baseId === 7, 'VA alias');
   const project = fs.readFileSync(path.join(root, 'examples/v2-headless.js'), 'utf8')
     .replace('daw.project({', `daw.project({ instruments: [{name:'probe',base:'frosted_glass_chime',params:{attack:0.03}}],`)

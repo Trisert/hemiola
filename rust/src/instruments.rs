@@ -438,7 +438,21 @@ fn catalog() -> &'static Catalog {
     CATALOG.get_or_init(parse_catalog)
 }
 
+fn acoustic() -> &'static BTreeMap<String, Value> {
+    static BANK: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
+    BANK.get_or_init(|| {
+        serde_json::from_str(include_str!("../acoustic/bank.json")).expect("acoustic bank manifest")
+    })
+}
+
 fn lookup_builtin(norm: &str) -> Option<ResolvedInstrument> {
+    if let Some(item) = acoustic().get(norm) {
+        return Some(ResolvedInstrument {
+            // The sampler removes the carrier events before packing.
+            base: "bell",
+            params: item["params"].as_object()?.clone(),
+        });
+    }
     if let Some(&idx) = catalog().by_name.get(norm) {
         let entry = &catalog().entries[idx];
         return Some(ResolvedInstrument {
@@ -538,6 +552,9 @@ pub fn list() -> Value {
             "description": p.description,
         }));
     }
+    for (name, item) in acoustic() {
+        instruments.push(json!({"name":name,"kind":"acoustic","description":item["description"]}));
+    }
     json!({
         "count": instruments.len(),
         "instruments": instruments,
@@ -546,6 +563,16 @@ pub fn list() -> Value {
 
 pub fn describe(name: &str) -> Result<Value, String> {
     let norm = normalize(name);
+    if let Some(item) = acoustic().get(&norm) {
+        let s = &item["params"]["sampler"];
+        return Ok(
+            json!({"name":norm,"kind":"acoustic","description":item["description"],
+            "recordings":s["zones"].as_array().unwrap().len(),"source":"VSCO 2 CE (CC0)",
+            "parameters":{"tune":{"min":-24,"max":24,"unit":"semitones"},
+            "sampleAttack":{"default":s["attack"],"min":0,"max":10,"unit":"seconds"},
+            "sampleRelease":{"default":s["release"],"min":0,"max":10,"unit":"seconds"}}}),
+        );
+    }
     if let Some(&idx) = catalog().by_name.get(&norm) {
         let entry = &catalog().entries[idx];
         let base_id = stock_spec(entry.base).map(|s| s.id).unwrap_or(0);
@@ -620,7 +647,17 @@ pub fn resolve(ir: &Value) -> Result<Value, String> {
             }
             Some(_) => return Err(format!("channels[{i}].params must be an object")),
         };
-        let merged = merge_params(&resolved.params, &explicit);
+        let mut merged = merge_params(&resolved.params, &explicit);
+        if resolved.params.contains_key("sampler") {
+            if explicit.contains_key("sampler") {
+                return Err("Use either an acoustic preset or a custom sampler".into());
+            }
+            for (key, field) in [("sampleAttack", "attack"), ("sampleRelease", "release")] {
+                if let Some(v) = merged.remove(key) {
+                    merged.get_mut("sampler").unwrap()[field] = v;
+                }
+            }
+        }
         if !merged.is_empty() || had_params {
             obj.insert("params".into(), Value::Object(merged));
         }
@@ -673,8 +710,8 @@ mod tests {
     fn list_contains_16_stock_and_96_variants() {
         let v = list();
         let arr = v["instruments"].as_array().unwrap();
-        assert_eq!(v["count"].as_u64(), Some(112));
-        assert_eq!(arr.len(), 112);
+        assert_eq!(v["count"].as_u64(), Some(119));
+        assert_eq!(arr.len(), 119);
         let expected_stock = [
             "bell",
             "epiano",
@@ -702,7 +739,7 @@ mod tests {
                     .is_some_and(|s| !s.is_empty())
             );
         }
-        for item in &arr[16..] {
+        for item in &arr[16..112] {
             let base = item["base"].as_str().unwrap();
             assert!(expected_stock.contains(&base));
             assert!(item["name"].as_str().is_some_and(|s| !s.is_empty()));
