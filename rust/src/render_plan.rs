@@ -1029,6 +1029,14 @@ pub fn pack_project(ir: &Value) -> Result<Vec<u8>, String> {
         let (_,pcm)=planes.iter_mut().find(|(id,_)|*id==motion.channel).ok_or("missing sample plane")?;
         vibrato::apply(pcm,&motion.starts,motion.cents,motion.hz,motion.delay);
     }
+    if let Some(channels) = ir["channels"].as_array() {
+        for (i,ch) in channels.iter().enumerate() {
+            if let Some(v)=ch["params"].get("convolution") {
+                let (_,pcm)=planes.iter_mut().find(|(id,_)|*id as usize==i).ok_or("convolution requires a sampled channel")?;
+                sampler::acoustic::apply(&sample_root().ok_or("missing sample root")?,v,pcm)?;
+            }
+        }
+    }
     let mut bytes = plan.pack()?;
     crate::routing::append(ir, &mut bytes)?;
     if !planes.is_empty() {
@@ -1132,7 +1140,7 @@ pub fn capabilities(ir: &Value) -> Value {
                             "resonance",
                             "tune",
                             "tuneSemitones",
-                            "attack", "decay", "sustain", "release", "delay", "delayFeedback", "delayMix", "sampler", "expression",
+                            "attack", "decay", "sustain", "release", "delay", "delayFeedback", "delayMix", "sampler", "expression", "convolution",
                         ]
                         .contains(&key.as_str())
                     {
@@ -1229,7 +1237,7 @@ pub fn capabilities(ir: &Value) -> Value {
             "frames": MAX_FRAMES
         },
         "supported": [
-            "16 base instruments, 96 variants, 7 acoustic instruments, SF2, expression (articulation, phrasing, sampler vibrato), PCM16 WAV sample zones, slices, loops, reverse and synthMix",
+            "16 base instruments, 96 variants, 7 acoustic instruments, SF2, SFZ regions, convolution, expression (articulation, phrasing, sampler vibrato), PCM16 WAV sample zones, slices, loops, reverse and synthMix",
             "channel ADSR and echo, nested stereo buses with lowpass, drive and compressor",
             "channel mute/solo/gain/pan/macros/cutoff/resonance/tune/sends",
             "playlist repeat/transpose/gain/mute and deterministic bridge-compatible groove (swing/humanize/humanizeGain/accent)",

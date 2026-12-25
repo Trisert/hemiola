@@ -17,7 +17,7 @@ defaults:
     shell: bash
 
 env:
-  BLOOD_VERSION: "0.0.22"
+  BLOOD_VERSION: "0.0.23"
 
 jobs:
   build:
@@ -67,7 +67,7 @@ jobs:
           fi
           version="$("$RUNNER_TEMP/blood/blood" --version)"
           echo "$version"
-          [[ "$version" == *"0.0.22"* ]] || { echo "unexpected Blood version: $version" >&2; exit 1; }
+          [[ "$version" == *"0.0.23"* ]] || { echo "unexpected Blood version: $version" >&2; exit 1; }
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
 
       - name: Build native host

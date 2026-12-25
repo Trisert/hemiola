@@ -18,9 +18,9 @@ if (!bin) {
   console.error('missing rust/target/{debug,release}/hem — run `cargo build` or `cargo build --release` in rust/ first');
   process.exit(1);
 }
-const sock = `/tmp/opencode/hem-rust-host-${process.pid}.sock`;
+const sock = `${process.env.TMPDIR || "/tmp/opencode"}/hem-rust-host-${process.pid}.sock`;
 const env = { ...process.env, SB_DAEMON_SOCK: sock };
-const tmpDir = `/tmp/opencode/hem-rust-host-${process.pid}`;
+const tmpDir = `${process.env.TMPDIR || "/tmp/opencode"}/hem-rust-host-${process.pid}`;
 fs.rmSync(tmpDir, { recursive: true, force: true });
 fs.mkdirSync(tmpDir, { recursive: true });
 for (const f of [sock, sock + '.pid', sock + '.log']) { try { fs.unlinkSync(f); } catch {} }
@@ -265,7 +265,7 @@ try {
   console.log('daemon start/stop shapes OK');
 
   // concurrent first calls on a fresh socket must start exactly one daemon
-  const raceSock = `/tmp/opencode/hem-race-${process.pid}.sock`;
+  const raceSock = `${process.env.TMPDIR || "/tmp/opencode"}/hem-race-${process.pid}.sock`;
   for (const f of [raceSock, raceSock + '.pid', raceSock + '.log', raceSock + '.lock']) { try { fs.unlinkSync(f); } catch {} }
   const raceEnv = { ...env, SB_DAEMON_SOCK: raceSock };
   const results = await Promise.all(Array.from({ length: 6 }, () => exeAsync(['session', 'status'], { env: raceEnv })));

@@ -35,8 +35,8 @@ SIL Open Font License 1.1, sourced from the Rune / OpenCode theme assets
 ## Other tools
 
 - **PsychoScript** (https://github.com/anomalyco/psychoscript) — MIT, npm dependency `psychoscript`.
-- **Blood** (https://github.com/anomalyco/blood), release **v0.0.22**
-  (commit `0d07ddcf89721ce27cff19f8a346029fc0f28937`) — MIT. Used as the
+- **Blood** (https://github.com/anomalyco/blood), release **v0.0.23**
+  (commit `f3fc22cb0beab5bef698feaf274a7d472deb61af`) — MIT. Used as the
   compiler and its `pkg/audio` package is compiled into the native engine
   cdylib and WebAssembly engine. The full MIT permission notice follows.
 

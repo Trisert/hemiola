@@ -68,3 +68,16 @@ All settings are opt-in. Natural preserves durations. `staccato` uses 48% gate, 
 `phraseBeats` (1–128, default 8) measures phrases from beat zero. `arc` (0–0.6) scales attack velocity from 1−arc at the edges to 1+arc at the center. `breathMs` (0–500) shortens the last gate before a new phrase, retaining at least 35% of the inter-onset interval when creating space. Release tails may continue. Both default to zero.
 
 Vibrato modulates the sampled plane as a whole (embedded, WAV or SF2), before Blood mixing. Depth 0–60 cents (default 0), rate 2–9 Hz (5.3), delay 0–1000 ms (180). Each attack retriggers the envelope. For independent voices use separate channels. Synth-only channels support gate and dynamics, but reject nonzero vibrato depth.
+
+## SFZ and convolution (native 2.6)
+
+```js
+p.channel('reeds', {
+  sampler:{sfz:'Winter26/ClarinetSus.sfz',gain:0.92,release:0.23},
+  convolution:{ir:'Winter26/SmallHall.wav',mix:0.19}
+})
+```
+
+Install the optional Winter26 directory under `engine_info.sampleRoot` or use your own files. Blood 0.0.23 parses self-contained SFZ maps (UTF-8, max 256 KiB, 1–96 regions); WAVs are relative to the map. Only key center/ranges, velocity ranges, volume and simple complete round-robin sequences are mapped to Hemiola zones. Use directory separators at the end of `default_path`. No includes. Unsupported opcodes can be ignored; embedded envelopes, loops, CC and simultaneous layered regions are not reproduced. Use standard PCM16 WAV and trusted files. SFZ uses the first matching region or rotates through matching equal-length sequences ordered by position. The SFZ file must remain available when rendering.
+
+Convolution works on the sampled component (WAV, SFZ, SF2 or embedded), after vibrato and before pan, sends and inserts. IR: sample-root-relative 48 kHz PCM16 WAV, downmixed to mono, max 96,000 frames. Cost cap per channel: project frames × ceil(IR frames / 1024) ≤ 400 million. `mix` 0–1 (default 0.2) is linear wet fraction. Allow room in the arrangement for tails; project duration is unchanged. Check levels after loading each IR.

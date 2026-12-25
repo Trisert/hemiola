@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const PREPEND_REL: &[&str] = &[".cargo/bin", ".blood/toolchains/v0.0.22", ".local/bin"];
+const PREPEND_REL: &[&str] = &[".cargo/bin", ".blood/toolchains/v0.0.23", ".local/bin"];
 const MCP_TIMEOUT: Duration = Duration::from_secs(15);
 
 const MAX_ERR_BYTES: usize = 1024;

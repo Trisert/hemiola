@@ -18,7 +18,7 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
    mkdir -p ~/.local/bin && ln -sf "$PWD/hemiola-<platform>/rust/target/release/hem" ~/.local/bin/hem
    Only if there is no release or no matching asset for this platform, clone and build from source:
    git clone https://github.com/Trisert/hemiola.git && cd hemiola
-   # install Rust 1.99.1 (rustup reads rust/rust-toolchain.toml) and Blood 0.0.22 on PATH
+   # install Rust 1.99.1 (rustup reads rust/rust-toolchain.toml) and Blood 0.0.23 on PATH
    cd rust && cargo build --release && cd ..   # builds libhem_engine.so + rust/target/release/hem
    mkdir -p ~/.local/bin && ln -sf "$PWD/rust/target/release/hem" ~/.local/bin/hem
 2. Add the skill: copy skills/hemiola from the extracted release (or clone) into your agent's skills folder
@@ -94,7 +94,7 @@ Use the extracted directory as the Hemiola root (or set `HEMIOLA_ROOT` to it if 
 
 ## Build from source (native Rust host)
 
-Requirements: **Rust 1.99.1** (pinned by `rust/rust-toolchain.toml`; rustup selects it automatically once installed) and **Blood 0.0.22** on PATH (matching `engine/package.lock`). `build.rs` fetches the locked Blood `audio` package and builds the native engine automatically. **No Node.js or npm is needed at runtime.**
+Requirements: **Rust 1.99.1** (pinned by `rust/rust-toolchain.toml`; rustup selects it automatically once installed) and **Blood 0.0.23** on PATH (matching `engine/package.lock`). `build.rs` fetches the locked Blood `audio` package and builds the native engine automatically. **No Node.js or npm is needed at runtime.**
 
 ```sh
 git clone https://github.com/Trisert/hemiola.git
@@ -133,7 +133,7 @@ npm link                                  # puts `hem` (and `sb`) on PATH; or sy
 
 Only one `hem` can win on PATH; pick either the native binary (`rust/target/release/hem`) or the Node link. Node is also used by the test suite.
 
-**Optional rebuild tools:** **Blood 0.0.22** (engine wasm) and **Bun** (browser runtime bundle). `engine.wasm`, `song-runtime.js` and the vendored runtime are committed, so a normal install does not need them.
+**Optional rebuild tools:** **Blood 0.0.23** (engine wasm) and **Bun** (browser runtime bundle). `engine.wasm`, `song-runtime.js` and the vendored runtime are committed, so a normal install does not need them.
 
 ```sh
 # rebuild engine wasm (uses Blood pkg/audio; blood pkg fetch installs the locked audio package)
@@ -286,7 +286,7 @@ Hemiola is built to be learned from the tool, not only from the README:
 
 ```sh
 cd rust
-cargo build --release          # needs Rust 1.99.1, Blood 0.0.22 on PATH (build.rs builds libhem_engine.so)
+cargo build --release          # needs Rust 1.99.1, Blood 0.0.23 on PATH (build.rs builds libhem_engine.so)
 ./target/release/hem doctor
 ./target/release/hem events ../runtime/examples/demo-song.js --format summary
 ./target/release/hem render ../runtime/examples/demo-song.js -o ../out/demo-rs.wav
@@ -318,3 +318,5 @@ Full parity with the Node CLI: `events`, `render`, `analyze`, `scaffold`, `guide
 DSP 2.4 also loads local SoundFont 2 banks. Discover patches with `soundfont_list` and use `sampler:{sf2:'Chamber.sf2',bank:1,program:0}`. See the [sampler guide](skills/hemiola/references/sampler.md) for export and playback limits.
 
 DSP 2.5 adds optional channel `expression` to native v2 projects: articulation, phrase dynamics, breathing gaps and delayed sampled vibrato. See the [performance controls](skills/hemiola/references/sampler.md#channel-expression-native-25-v2-projects).
+
+DSP 2.6 uses Blood 0.0.23 for [SFZ region import and sampled-channel convolution](skills/hemiola/references/sampler.md#sfz-and-convolution-native-26). See [audio integration notes](docs/BLOOD_AUDIO.md) for boundaries and verification.

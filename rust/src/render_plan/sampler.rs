@@ -3,6 +3,7 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::Path;
 
+pub(crate) mod acoustic;
 pub(crate) mod sf2;
 mod wav;
 
@@ -13,6 +14,7 @@ const MAX_OUT: usize = 32_000_000;
 const MAX_WORK: usize = 64_000_000;
 const SAMPLER_KEYS: &[&str] = &["zones", "synthMix", "gain", "attack", "release"];
 const ZONE_KEYS: &[&str] = &[
+    "volumeDb",
     "file",
     "root",
     "low",
@@ -29,6 +31,7 @@ const ZONE_KEYS: &[&str] = &[
 ];
 
 struct Zone {
+    level: f64,
     file: String,
     sr: u32,
     root: u8,
@@ -263,6 +266,7 @@ fn parse_sampler(
             return Err(format!("{zctx}: pingPong needs at least two loop frames"));
         }
         zones.push(Zone {
+            level: 10f64.powf(opt_f64(zm, "volumeDb", 0., -144., 48., &zctx)? / 20.),
             file,
             sr,
             root: root_key,
@@ -326,6 +330,14 @@ pub(super) fn prepare(
             mixes[i] = Some(0.0);
             continue;
         }
+        let expanded;
+        let sfz = sval.get("sfz").is_some();
+        let sval = if sfz {
+            expanded = acoustic::expand(root, sval)?;
+            &expanded
+        } else {
+            sval
+        };
         let s = parse_sampler(
             sval,
             root,
@@ -352,6 +364,11 @@ pub(super) fn prepare(
             }
             let midi = (69.0 + 12.0 * (freq / 440.0).log2()).round();
             let vel = event_velocity(ev.gain);
+            let vel = if sfz {
+                (vel * 127.).round().max(1.) / 127.
+            } else {
+                vel
+            };
             let Some(z) = select_zone(&s.zones, midi, vel, &mut rr_counts) else {
                 continue;
             };
@@ -366,7 +383,7 @@ pub(super) fn prepare(
             let sl = &cache[&z.file].1[z.start..z.end];
             let len = sl.len();
             let len_f = len as f64;
-            let amp = ev.gain as f64 * s.gain;
+            let amp = ev.gain as f64 * s.gain * z.level;
             let gate_lvl = if atk_f > 0 && gate < atk_f {
                 gate as f64 / atk_f as f64
             } else {
@@ -447,6 +464,7 @@ mod tests {
         round_robin: u64,
     ) -> Zone {
         Zone {
+            level: 1.,
             file: file.to_string(),
             sr: 48_000,
             root: 60,

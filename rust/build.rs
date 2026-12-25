@@ -22,9 +22,7 @@ fn watch_blood_sources(dir: &Path, watched_dirs: &mut BTreeSet<PathBuf>) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            // The cache root is deliberately not traversed: only the locked
-            // audio package is watched below. This avoids duplicate and broad
-            // watches on engine/.blood.
+            // Exclude legacy workspace caches; dependencies are pinned by the lock.
             if path.file_name().is_some_and(|name| name == ".blood") {
                 continue;
             }
@@ -48,8 +46,8 @@ fn main() {
         .expect("failed to query Blood version");
     let version = String::from_utf8_lossy(&version.stdout);
     assert!(
-        version.contains("0.0.22"),
-        "Hemiola requires pinned Blood 0.0.22, found: {}",
+        version.contains("0.0.23"),
+        "Hemiola requires pinned Blood 0.0.23, found: {}",
         version.trim()
     );
     println!("cargo:rerun-if-changed=../engine/engine.blood");
@@ -96,8 +94,7 @@ fn main() {
     // Track directories containing local .blood files (Cargo notices additions
     // as well as edits), excluding .blood cache internals. Then watch only the
     // exact package directory selected by the lock; no duplicate cache traversal.
-    let mut watched_dirs = BTreeSet::new();
-    watch_blood_sources(&engine_dir, &mut watched_dirs);
+    // as well as edits), excluding legacy cache internals.
     for dir in watched_dirs {
         println!("cargo:rerun-if-changed={}", dir.display());
     }
@@ -107,15 +104,9 @@ fn main() {
         .find_map(|line| line.trim().strip_prefix("hash: \"blake3:"))
         .and_then(|value| value.strip_suffix('"'))
         .expect("package.lock has no BLAKE3 package hash");
-    let package_sources = engine_dir
-        .join(".blood/pkgs")
-        .join(locked_hash);
-    assert!(
-        package_sources.is_dir(),
-        "Blood did not materialize locked package sources at {}",
-        package_sources.display()
-    );
-    println!("cargo:rerun-if-changed={}", package_sources.display());
+    // Blood 0.0.23 stores packages outside the workspace. The frozen lock
+    // identifies immutable contents; pkg fetch and check verify availability.
+    assert_eq!(locked_hash.len(), 64, "invalid Blood package digest");
 
     let status = Command::new(&blood)
         .args(["build", "engine.main", "--emit", "cdylib", "-o"])

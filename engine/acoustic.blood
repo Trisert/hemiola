@@ -1,0 +1,104 @@
+namespace engine
+
+fn ac_write_u32_le(mut out: [u8], off: u64, v: u32) {
+    out[off] = (v & 0xFFu32).to_u8()
+    out[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    out[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    out[off + 3u64] = ((v >> 24u32) & 0xFFu32).to_u8()
+}
+
+fn ac_write_f32_le(mut out: [u8], off: u64, v: f32) {
+    ac_write_u32_le(mut out, off, std.f32.to_bits(v))
+}
+
+// Parse SFZ UTF-8 text via audio.parse_sfz and emit little-endian binary records:
+//   u32 count
+//   count * {
+//     u32 root, low, high, lovel, hivel, seq_length, seq_position
+//     f32 volumeDb
+//     u32 pathLen
+//     [u8; pathLen] UTF-8 sample path (normalized, traversal-free relative path)
+//   }
+// Export ABI: hem_sfz(textPtr, textLen, outPtr, outLen) -> u32 bytes written (0 on error).
+@export("hem_sfz")
+pub fn hem_sfz(text: [u8], mut out: [u8]) -> u32 {
+    let out_len: u64 = out.len()
+    if out_len < 4u64 { return 0u32 }
+
+    let raw = std.bytes.Bytes.with_capacity(text.len())
+    raw.push_bytes(text)
+    let src: str = try {
+        (move raw).into_str()?
+    } catch {
+        std.Malformed { .. } => return 0u32
+    }
+
+    let def: audio.SfzDef = audio.parse_sfz(src)
+    let count: u64 = def.regions.len()
+    let max_u32: u64 = std.u32.MAX.to_u64()
+    if count > max_u32 { return 0u32 }
+
+    ac_write_u32_le(mut out, 0u64, count.to_u32())
+    let pos: u64 = 4u64
+    let path_count: u64 = def.sample_paths.len()
+
+    let i: u64 = 0u64
+    while i < count {
+        let reg = def.regions[i]
+        if reg.sample_id >= path_count { return 0u32 }
+        let path: str = def.sample_paths[reg.sample_id].clone()
+        let plen: u64 = path.len()
+        if plen > max_u32 { return 0u32 }
+        if pos > out_len || out_len - pos < 36u64 || out_len - pos - 36u64 < plen {
+            return 0u32
+        }
+        ac_write_u32_le(mut out, pos, reg.pitch_keycenter.to_u32())
+        ac_write_u32_le(mut out, pos + 4u64, reg.lokey.to_u32())
+        ac_write_u32_le(mut out, pos + 8u64, reg.hikey.to_u32())
+        ac_write_u32_le(mut out, pos + 12u64, reg.lovel.to_u32())
+        ac_write_u32_le(mut out, pos + 16u64, reg.hivel.to_u32())
+        ac_write_u32_le(mut out, pos + 20u64, reg.seq_length)
+        ac_write_u32_le(mut out, pos + 24u64, reg.seq_position)
+        ac_write_f32_le(mut out, pos + 28u64, reg.volume)
+        ac_write_u32_le(mut out, pos + 32u64, plen.to_u32())
+        pos += 36u64
+        let j: u64 = 0u64
+        while j < plen {
+            out[pos + j] = path.byte(j)
+            j += 1u64
+        }
+        pos += plen
+        if pos > max_u32 { return 0u32 }
+        i += 1u64
+    }
+    pos.to_u32()
+}
+
+// Same-length mono FFT convolution via audio.Convolver (default block size 1024).
+// Non-finite input and IR samples are sanitized to 0.0 by Convolver.
+// Export ABI: hem_convolve(inPtr, inLen, irPtr, irLen, outPtr, outLen) -> u32
+//   0 = ok, 1 = input/out length mismatch, 2 = IR exceeds CONVOLVER_MAX_IR_SAMPLES.
+@export("hem_convolve")
+pub fn hem_convolve(input: [f32], ir: [f32], mut out: [f32]) -> u32 {
+    let n: u64 = input.len()
+    if n != out.len() { return 1u32 }
+    if n == 0u64 { return 0u32 }
+    if ir.len() > audio.CONVOLVER_MAX_IR_SAMPLES { return 2u32 }
+
+    let conv: audio.Convolver = audio.Convolver.new(ir, 0u64)
+    let block: u64 = conv.block_size()
+    let tmp: Vec<f32> = Vec.filled(block, 0.0f32)
+    let off: u64 = 0u64
+    while off < n {
+        let take: u64 = if n - off < block { n - off } else { block }
+        let end: u64 = off + take
+        conv.process_block(input[off..end], mut tmp)
+        let i: u64 = 0u64
+        while i < take {
+            out[off + i] = tmp[i]
+            i += 1u64
+        }
+        off += take
+    }
+    0u32
+}

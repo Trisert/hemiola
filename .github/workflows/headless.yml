@@ -17,7 +17,7 @@ defaults:
     shell: bash
 
 env:
-  BLOOD_VERSION: "0.0.22"
+  BLOOD_VERSION: "0.0.23"
   RUST_VERSION: "1.99.1"
   NODE_VERSION: "24"
 
