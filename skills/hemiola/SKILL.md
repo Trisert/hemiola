@@ -15,6 +15,8 @@ Hemiola turns a **PsychoScript** song script (Strudel patterns + mini-notation) 
 
 **Start from a scaffold, compile to check events, then render and analyze.** Never guess event counts or audio levels: return real numbers.
 
+Use `hem version` and `hem update --check` or `engine_update_check` for status. Only after an explicit request use `hem update` or `engine_update` with `action` and `confirm:true`.
+
 ## Setup check
 
 The default host is the **native Rust host**: `cd rust && cargo build --release --locked` (needs Rust 1.99.1 + Blood 0.0.22 on PATH) → `rust/target/release/hem`, symlinked as `hem`. No Node/npm needed at runtime; full CLI, daemon/sessions/MCP/serve.
@@ -49,7 +51,7 @@ hem daemon stop
 ```
 
 - A failed `session script` leaves the session unchanged and returns `rolledBack: true`.
-- `session render` caches PCM per revision (`cached: true` on repeat).
+- `session render` caches PCM per revision except for sampled projects, which reload external files.
 - MCP stdio server: `hem mcp` — tools `hemiola_guide`, `session_list`, `song_status`, `song_source`, `song_reset`, `song_script`, `song_events`, `song_render`, `song_snapshot_save`, `song_snapshot_list`, `song_snapshot_restore`.
 
 ## Legacy v1 song script contract
@@ -103,11 +105,11 @@ const tracks = [
 - Scripts are recompiled whole on every Run — no REPL cell semantics.
 - Keep arrangements alive: contrast sections, add fills/stops, use accents + swing/humanize on drums/plucks, and give chord symbols the exact notes you play (see `references/patterns.md`).
 - Engine sample rate is fixed at **48000 Hz**; `audio.SR` voices require it.
-- No samples, effects, MIDI or live input yet; sound is 4 `pkg/audio` voices (FM, PluckVoice, CinemaDrum, ChipOsc hat).
-- Dependencies: native host needs Rust 1.99.1 + Blood 0.0.19+ at build time (no Node/npm at runtime). Node host needs `npm --prefix runtime install` (psychoscript + fraction.js). Blood and Bun are only needed to rebuild engine/browser bundle.
+- Legacy v1 uses four voices. Native v2 projects support PCM16 WAV sampling and mixer effects on DSP 2.3.
+- Dependencies: native host needs Rust 1.99.1 + Blood 0.0.22 at build time (no Node/npm at runtime). Node host needs `npm --prefix runtime install` (psychoscript + fraction.js).
 
 More detail: [references/scripting.md](references/scripting.md) · [references/patterns.md](references/patterns.md) · [references/daemon-mcp.md](references/daemon-mcp.md) · [references/project-ir.md](references/project-ir.md)
 - Native MCP: check `engine_info.compatible` before composing. Preserve old sessions on mismatch.
   Discover presets via `instrument_list` and `instrument_describe {name}`. Use
   `song_validate {source,strict:true}` before `song_script`, then `song_analyze {path}`
-  on the rendered PCM16 WAV. These five tools require the updated native host.
+  on the rendered PCM16 WAV. These tools require the updated native host.

@@ -6,7 +6,7 @@ pub fn info() -> Value {
     json!({"hostVersion":env!("CARGO_PKG_VERSION"),"protocol":1,
            "backend":"Blood","bloodVersion":"0.0.22","dspVersion":"2.3.0","hmp2":[1,2],
            "sampleRoot":render_plan::sample_root(),"sampler":"PCM16 WAV",
-           "projectChannels":2,"legacyChannels":1,"catalogVersion":1})
+           "projectChannels":2,"legacyChannels":1,"catalogVersion":1,"nativeUpdater":true})
 }
 
 pub fn compatible(ping: &Value) -> bool {
@@ -34,6 +34,14 @@ pub fn local(name: &str, args: &Value) -> Option<Result<Value, String>> {
     };
     Some(match name {
         "engine_info" => Ok(info()),
+        "engine_update_check" => crate::update::run("check"),
+        "engine_update" => match (args["confirm"].as_bool(), args["action"].as_str()) {
+            (Some(true), Some(action @ ("apply" | "rollback"))) => crate::update::run(action),
+            _ => Err(
+                "Explicit update request required: action apply or rollback and confirm:true"
+                    .into(),
+            ),
+        },
         "instrument_list" => Ok(instruments::list()),
         "instrument_describe" => text("name").and_then(instruments::describe),
         "song_analyze" => text("path").and_then(|p| {

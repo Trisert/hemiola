@@ -350,6 +350,16 @@ fn tools() -> Value {
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
+            "name": "engine_update_check",
+            "description": "Check the managed source installation against the official main branch.",
+            "inputSchema": {"type":"object","properties":{},"additionalProperties":false}
+        },
+        {
+            "name": "engine_update",
+            "description": "Only on explicit user request: build and apply a native update, or switch to the previous launcher. Reconnect MCP using the returned launcher.",
+            "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":["apply","rollback"]},"confirm":{"type":"boolean","const":true}},"required":["action","confirm"],"additionalProperties":false}
+        },
+        {
             "name": "instrument_list",
             "description": "List available instruments supported by the engine.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
@@ -624,10 +634,10 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_has_16_expected_tools() {
+    fn tools_list_has_18_expected_tools() {
         let tools = tools();
         let arr = tools.as_array().expect("tools array");
-        assert_eq!(arr.len(), 16);
+        assert_eq!(arr.len(), 18);
         let names: Vec<&str> = arr
             .iter()
             .map(|t| t["name"].as_str().expect("tool name"))
@@ -638,6 +648,8 @@ mod tests {
                 "session_list",
                 "hemiola_guide",
                 "engine_info",
+                "engine_update_check",
+                "engine_update",
                 "instrument_list",
                 "instrument_describe",
                 "song_analyze",
@@ -682,7 +694,7 @@ mod tests {
         assert_eq!(ping, json!({"jsonrpc":"2.0","id":3,"result":{}}));
 
         let list = call(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#, deps_failing_ensure());
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 18);
     }
 
     #[test]

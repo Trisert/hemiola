@@ -635,6 +635,8 @@ fn help() {
   hem describe <command|topic>\n\
   hem serve [port]\n\
   hem doctor\n\
+  hem version\n\
+  hem update [--check | --rollback | --local]\n\
 \n\
   hem daemon start|stop|status\n\
   hem session list|status|source|reset|events|script|render|snapshot [--name N]\n\
@@ -648,6 +650,21 @@ fn run() -> Result<(), String> {
     let cmd = args.first().map(String::as_str).unwrap_or("help");
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
     match cmd {
+        "version" | "--version" | "-V" => {
+            print_json(&hemiola::agent::info());
+            Ok(())
+        }
+        "update" => {
+            let action = match rest {
+                [] => "apply",
+                [arg] if arg=="--check" => "check",
+                [arg] if arg=="--rollback" => "rollback",
+                [arg] if arg=="--local" => "local",
+                _ => return Err("usage: hem update [--check | --rollback | --local]".into()),
+            };
+            print_json(&hemiola::update::run(action)?);
+            Ok(())
+        }
         "events" => cmd_events(rest),
         "pack" => cmd_pack(rest),
         "plan" => cmd_plan(rest),

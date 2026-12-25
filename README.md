@@ -66,9 +66,11 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
 
 ## Update Hemiola
 
-With the current skill installed, say **“Aggiorna Hemiola”** or **“Update Hemiola”** to your agent. For a native source installation on `main`, the agent runs `python3 scripts/update.py --apply`, refreshes the skill, reconnects MCP and checks `engine_info`. The updater stages a separate build, tests it and preserves the previous daemon. `--check` inspects Git; `--rollback` switches the executable back. [Prerequisites, release installs, session safety and recovery](skills/hemiola/references/update.md).
+With the current skill installed, say **“Aggiorna Hemiola”** or **“Update Hemiola”** to your agent. For a native source installation on `main`, the agent runs `hem update`, refreshes the skill, reconnects MCP and checks `engine_info`. The updater stages a separate build, tests it and preserves the previous daemon. `--check` inspects Git; `--rollback` switches the executable back. [Prerequisites, release installs, session safety and recovery](skills/hemiola/references/update.md).
 
 DSP 2.3 supports [WAV samples, key zones, slices, loops, reverse and hybrid instruments](skills/hemiola/references/sampler.md).
+
+`hem version` reports the host and DSP. MCP agents can call `engine_update_check` and, on explicit request, `engine_update` with `action: "apply"` or `"rollback"` and `confirm: true`.
 
 ## Install from a release (recommended)
 
@@ -265,7 +267,7 @@ const tracks = [
 - Mini-notation and Strudel core combinators/controls are supported.
 - Optional per-track groove (deterministic, part of the Song JSON): `swing` (0..0.5 fraction of an eighth step; 0.33 ≈ triplet swing), `humanize` (0..0.25 s timing jitter), `humanizeGain` (0..1 gain variation). Use `.gain("0.9 0.5 ...")` for per-event accents.
 - Optional per-track engine/FX: FM envelope `attack`, `decay`, `sustain`, `release`; `cutoff` (Hz 2-pole low-pass); mono echo `delay` (s), `delayFeedback` (0..0.9), `delayMix` (0..1). Engine ABI uses 64-byte records; browser/CLI/native share the same event JSON.
-- No samples/MIDI yet (synth voices + per-event envelope/filter/echo); scripts are recompiled whole on every Run.
+- Native v2 supports PCM16 WAV sampling; MIDI remains unavailable; scripts are recompiled whole on every Run.
 - More examples: `examples/minimal.js`, `examples/ambient.js`, `examples/breakbeat.js`, `examples/groove.js` (swing/humanize/accents + A/B sections).
 
 ## Teaching agents
@@ -296,7 +298,7 @@ cargo build --release          # needs Rust 1.99.1, Blood 0.0.22 on PATH (build.
 cd .. && node tests/rust-host.mjs   # parity + daemon + MCP + serve E2E (uses rust/target/debug/hem)
 ```
 
-Full parity with the Node CLI: `events`, `render`, `analyze`, `scaffold`, `guide`, `describe`, `serve`, `doctor`, `daemon`, `session` (status/source/reset/events/script/render/snapshot), and `mcp` (16 native tools). Demo Song JSON matches the Node runtime exactly (124 events); native vs wasm PCM differs by at most 1 LSB on 98/384000 samples. The Node CLI (`bin/hem.mjs`, aliases `hem`/`sb`) remains as reference and browser-runtime build tool; see `rust/README.md`.
+Full parity with the Node CLI: `events`, `render`, `analyze`, `scaffold`, `guide`, `describe`, `serve`, `doctor`, `daemon`, `session` (status/source/reset/events/script/render/snapshot), and `mcp` (18 native tools). Demo Song JSON matches the Node runtime exactly (124 events); native vs wasm PCM differs by at most 1 LSB on 98/384000 samples. The Node CLI (`bin/hem.mjs`, aliases `hem`/`sb`) remains as reference and browser-runtime build tool; see `rust/README.md`.
 
 ## Verified
 
@@ -305,7 +307,7 @@ Full parity with the Node CLI: `events`, `render`, `analyze`, `scaffold`, `guide
 - `tests/e2e.mjs`: Chromium headless — `wasmReady=true`, `runtimeReady=true`, `engineMode=wasm`, mini-notation 124 events, editor rerun, Play advances transport, AudioContext running, meter active, error path clean.
 - `tests/cli.mjs`: doctor → scaffold → events → render → analyze — **CLI PASSED**.
 - `tests/daemon-mcp.mjs`: auto-start, warm session, apply, failed rollback, snapshot restore, cached render, MCP initialize/tools/list/tools/call — **DAEMON + MCP PASSED**.
-- `tests/rust-host.mjs`: Rust host full parity — 124 events identical to Node runtime, groove/swing/humanize parity (189 events, deterministic, identical Node/Rust), native render 384000 frames @ 48 kHz peak 0.9307, 10 ms end fade, guide/describe/analyze/scaffold, guide text identical to Node, user-relative errors, sha256 sourceHash, silent-render failure, daemon start/stop shapes + autostart race, MCP 16 tools, static serve + `/songs/` route, Node serve hardening — **RUST HOST PASSED**; `cargo test --lib` 34 tests passed.
+- `tests/rust-host.mjs`: Rust host full parity — 124 events identical to Node runtime, groove/swing/humanize parity (189 events, deterministic, identical Node/Rust), native render 384000 frames @ 48 kHz peak 0.9307, 10 ms end fade, guide/describe/analyze/scaffold, guide text identical to Node, user-relative errors, sha256 sourceHash, silent-render failure, daemon start/stop shapes + autostart race, MCP 18 tools, static serve + `/songs/` route, Node serve hardening — **RUST HOST PASSED**; `cargo test --lib` 34 tests passed.
 - `spikes/mini-ps/run.mjs`: mini-notation in PsychoScript works.
 - `spikes/audio-wasm/test-wasm.mjs`: Blood `pkg/audio` compiles to wasm32 with zero imports.
 
