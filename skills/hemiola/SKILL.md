@@ -113,3 +113,9 @@ More detail: [references/scripting.md](references/scripting.md) · [references/p
   Discover presets via `instrument_list` and `instrument_describe {name}`. Use
   `song_validate {source,strict:true}` before `song_script`, then `song_analyze {path}`
   on the rendered PCM16 WAV. These tools require the updated native host.
+
+## Efficient iteration
+
+- Start with `song_status` or `song_events {format:"summary"}`. Request full event JSON only for note-level diagnostics, and filter locally before sending results to the model. For a known preset use `instrument_describe`; avoid re-listing the catalog on every turn.
+- When the client supports scripting, keep `song_source` in a local variable, apply a targeted edit once, validate strictly, and pass the same string to `song_script` with the original `rev`. Return just the changed passage, diagnostics, revision and metrics to the model. Never drop validation or revision guards to save tokens.
+- Reuse the session for mix analysis. A sampled project reopens external assets on render. Avoid sequential identical bounces; compare saved WAVs instead. Keep independent agents on separate sessions and bound their requested output.

@@ -1,0 +1,6 @@
+Package {
+    name: "sfz_player"
+    entry: "sfz_player.main"
+    ffi: Ffi { symbols: ["sfz_player_render_stereo"] }
+    deps: [Dep { name: "audio", source: .Blood, caps: [.Fs] }]
+}

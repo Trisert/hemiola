@@ -1,0 +1,142 @@
+/// Standalone opt-in Blood SfzPlayer prototype for benchmarking native sinc
+/// interpolation and stereo preservation via a bounded-block @export ABI.
+namespace sfz_player
+
+priv const DEFAULT_BLOCK_FRAMES: u64 = 512u64
+priv const MAX_BLOCK_FRAMES: u64 = 4096u64
+priv const PLAYER_SEED: u64 = 0x5F21_0001u64
+
+priv fn valid_midi_u8(v: u8) -> bool {
+    v <= 127u8
+}
+
+/// Renders one note from a single-sample SFZ definition and predecoded mono PCM
+/// into caller-owned interleaved stereo `[L0, R0, L1, R1, ...]` output using
+/// `audio.SfzPlayer` and bounded-block rendering.
+///
+/// `max_block_frames == 0` uses `DEFAULT_BLOCK_FRAMES` (512); values above
+/// `MAX_BLOCK_FRAMES` (4096) are clamped.
+///
+/// Return status:
+///   0 = ok
+///   1 = invalid sample rate (`src_sample_rate == 0` or `out_sample_rate == 0`)
+///   2 = invalid mono sample length (`0` or `> u64.MAX / 2`)
+///   3 = odd stereo output buffer length (`out.len() % 2 != 0`)
+///   4 = invalid UTF-8 in `sfz_text`
+///   5 = SFZ must have >= 1 region, 0 rejected paths, and exactly 1 sample path
+///   6 = invalid MIDI value (`key > 127` or `vel > 127`)
+///   7 = no SFZ region matched the note
+@export("sfz_player_render_stereo")
+pub fn sfz_player_render_stereo(
+    sfz_text: [u8],
+    mono_sample: [f32],
+    src_sample_rate: u32,
+    out_sample_rate: u32,
+    key: u8,
+    vel: u8,
+    gain_db: f32,
+    pan: f32,
+    cc1: f32,
+    detune_cents: f32,
+    max_block_frames: u32,
+    mut out: [f32],
+) -> u32 {
+    if src_sample_rate == 0u32 || out_sample_rate == 0u32 { return 1u32 }
+    let n_mono: u64 = mono_sample.len()
+    if n_mono == 0u64 || n_mono > (std.u64.MAX / 2u64) { return 2u32 }
+    let out_len: u64 = out.len()
+    if out_len % 2u64 != 0u64 { return 3u32 }
+    if !valid_midi_u8(key) || !valid_midi_u8(vel) { return 6u32 }
+
+    let raw = std.bytes.Bytes.with_capacity(sfz_text.len())
+    raw.push_bytes(sfz_text)
+    let src: str = try {
+        (move raw).into_str()?
+    } catch {
+        std.Malformed { .. } => return 4u32
+    }
+
+    let def: audio.SfzDef = audio.parse_sfz(src)
+    let region_count: u64 = def.regions.len()
+    if region_count == 0u64 || def.rejected_paths > 0u64 || def.sample_paths.len() != 1u64 {
+        return 5u32
+    }
+
+    let total_frames: u64 = out_len / 2u64
+    if total_frames == 0u64 { return 0u32 }
+
+    let stereo: Vec<f32> = Vec.filled(n_mono * 2u64, 0.0f32)
+    let i: u64 = 0u64
+    while i < n_mono {
+        let s: f32 = mono_sample[i]
+        let dst: u64 = i * 2u64
+        stereo[dst] = s
+        stereo[dst + 1u64] = s
+        i += 1u64
+    }
+
+    let samples: Vec<audio.Buffer> = [audio.Buffer { sample_rate: src_sample_rate, samples: move stereo }]
+    let bank: audio.SfzBank = audio.SfzBank.new(move def, move samples)
+
+    let max_voices: u64 = if region_count > audio.SFZ_DEFAULT_MAX_VOICES {
+        audio.SFZ_DEFAULT_MAX_VOICES
+    } else {
+        region_count
+    }
+    let player: audio.SfzPlayer = audio.SfzPlayer.new(out_sample_rate, max_voices, PLAYER_SEED)
+    let note: audio.SfzNote = audio.SfzNote {
+        key,
+        vel,
+        gain_db,
+        pan,
+        cc1,
+        detune_cents,
+    }
+    if player.note_on(bank, note) == 0u64 {
+        return 7u32
+    }
+
+    let cap_cfg: u64 = if max_block_frames == 0u32 {
+        DEFAULT_BLOCK_FRAMES
+    } else if max_block_frames.to_u64() > MAX_BLOCK_FRAMES {
+        MAX_BLOCK_FRAMES
+    } else {
+        max_block_frames.to_u64()
+    }
+    let block_cap: u64 = if total_frames < cap_cfg { total_frames } else { cap_cfg }
+    let block: Vec<f32> = Vec.filled(block_cap * 2u64, 0.0f32)
+
+    let done: u64 = 0u64
+    while done < total_frames {
+        let rem: u64 = total_frames - done
+        let take: u64 = if rem < block_cap { rem } else { block_cap }
+        let take_f: u64 = take * 2u64
+        let out_base: u64 = done * 2u64
+
+        if player.active_voices() == 0u64 {
+            let z: u64 = out_base
+            while z < out_len {
+                out[z] = 0.0f32
+                z += 1u64
+            }
+            break
+        }
+
+        let z: u64 = 0u64
+        while z < take_f {
+            block[z] = 0.0f32
+            z += 1u64
+        }
+        player.render_stereo_add(bank, mut block, 0u64, take)
+
+        let k: u64 = 0u64
+        while k < take_f {
+            out[out_base + k] = block[k]
+            k += 1u64
+        }
+        done += take
+    }
+    0u32
+}
+
+pub fn main() -> u8 { 0u8 }
