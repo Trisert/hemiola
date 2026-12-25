@@ -316,3 +316,5 @@ Full parity with the Node CLI: `events`, `render`, `analyze`, `scaffold`, `guide
 **AGPL-3.0-or-later** — see `LICENSE` and `THIRD_PARTY_NOTICES.md` (Strudel is AGPL-3.0-or-later; fonts are SIL OFL 1.1).
 
 DSP 2.4 also loads local SoundFont 2 banks. Discover patches with `soundfont_list` and use `sampler:{sf2:'Chamber.sf2',bank:1,program:0}`. See the [sampler guide](skills/hemiola/references/sampler.md) for export and playback limits.
+
+DSP 2.5 adds optional channel `expression` to native v2 projects: articulation, phrase dynamics, breathing gaps and delayed sampled vibrato. See the [performance controls](skills/hemiola/references/sampler.md#channel-expression-native-25-v2-projects).

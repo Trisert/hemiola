@@ -53,3 +53,18 @@ p.channel('keys',{sampler:{sf2:'Chamber.sf2',bank:1,program:0,gain:1},pan:-0.2})
 Use a relative path, bank 0–128 (128 percussion), program 0–127, gain 0–8. Unknown combinations fail. Use a separate channel for each patch. RustySynth renders dry at 48 kHz, with 64 voices per channel and 16-frame blocks; pitches round to MIDI keys. Stereo patches fold to mono before Blood pan and effects. The project limit is 256 MiB of unique fonts plus the shared sample plane limits above. Use trusted banks only; parsing is in-process. No SF3.
 
 From the repository, `node scripts/export-sf2.mjs ~/.local/share/hemiola/samples/Chamber.sf2` creates a portable CC0 example without overwriting an existing file. Bank 0 has the seven embedded instruments (first take only); bank 1 layers piano/glock and strings/horn. Node is only needed to export the example.
+
+## Channel expression (native 2.5, v2 projects)
+
+```js
+p.channel('wind', {preset:'wood_flute', expression:{
+  articulation:'legato', phraseBeats:8, arc:0.18, breathMs:140,
+  vibratoCents:12, vibratoHz:5.2, vibratoDelayMs:190
+}})
+```
+
+All settings are opt-in. Natural preserves durations. `staccato` uses 48% gate, `tenuto` 106%, `marcato` 80% with 14% extra velocity. `legato` extends gates to overlap by 10 ms if the next attack is within 100 ms of release. Attacks within 25 ms form a chord. These are performance adjustments, not recorded transitions.
+
+`phraseBeats` (1–128, default 8) measures phrases from beat zero. `arc` (0–0.6) scales attack velocity from 1−arc at the edges to 1+arc at the center. `breathMs` (0–500) shortens the last gate before a new phrase, retaining at least 35% of the inter-onset interval when creating space. Release tails may continue. Both default to zero.
+
+Vibrato modulates the sampled plane as a whole (embedded, WAV or SF2), before Blood mixing. Depth 0–60 cents (default 0), rate 2–9 Hz (5.3), delay 0–1000 ms (180). Each attack retriggers the envelope. For independent voices use separate channels. Synth-only channels support gate and dynamics, but reject nonzero vibrato depth.

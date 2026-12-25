@@ -4,9 +4,9 @@ use std::path::Path;
 
 pub fn info() -> Value {
     json!({"hostVersion":env!("CARGO_PKG_VERSION"),"protocol":1,
-           "backend":"Blood","bloodVersion":"0.0.22","dspVersion":"2.4.0","hmp2":[1,2],
+           "backend":"Blood","bloodVersion":"0.0.22","dspVersion":"2.5.0","hmp2":[1,2],
            "sampleRoot":render_plan::sample_root(),"sampler":"PCM16 WAV, SF2",
-           "projectChannels":2,"legacyChannels":1,"catalogVersion":2,"nativeUpdater":true})
+           "projectChannels":2,"legacyChannels":1,"expression":true,"catalogVersion":2,"nativeUpdater":true})
 }
 
 pub fn compatible(ping: &Value) -> bool {
