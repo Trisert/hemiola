@@ -3,7 +3,7 @@ use super::*;
 use blake3::Hash;
 use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 pub(super) type Sample = (u32, Arc<Vec<f32>>, Hash);
-type Plane = (Arc<Vec<f32>>, usize);
+type Plane = (Arc<super::Pages>, usize);
 struct Lru<T> {
     items: VecDeque<(Hash, T, usize)>,
     bytes: usize,
@@ -135,11 +135,15 @@ pub(super) fn get(key: Option<Hash>) -> Option<Plane> {
         hit
     })
 }
-pub(super) fn put(key: Option<Hash>, pcm: &Arc<Vec<f32>>, work: usize) {
+pub(super) fn put(key: Option<Hash>, pcm: &Arc<super::Pages>, work: usize) {
     if let Some(k) = key {
         CACHE.with_borrow_mut(|c| {
             if let Some(c) = c {
-                c.planes.insert(k, (pcm.clone(), work), pcm.capacity() * 4)
+                c.planes.insert(
+                    k,
+                    (pcm.clone(), work),
+                    pcm.size() * 4 + std::mem::size_of_val(pcm.0.as_slice()),
+                )
             }
         })
     }

@@ -135,7 +135,7 @@ pub fn lanes_new(buf: [u8], au_off: u64, ac: u64, channels: u64) -> HLanes {
     let inv_ramp: Vec<f32> = Vec.filled(num_lanes, 0.0)
     let log_ratio: Vec<f32> = Vec.filled(num_lanes, 0.0)
     let has_hmp2: bool = false
-    if channels <= 16u64 {
+    if channels <= 256u64 {
         let fx_off: u64 = 32u64 + channels * 64u64
         if au_off >= fx_off + 64u64 && buf.len() >= au_off + ac * 16u64 {
             if ln_u32(buf, 0u64) == 0x32504D48u32 && ln_u16(buf, 4u64) == 1u32 && ln_u32(buf, 8u64).to_u64() == buf.len() {

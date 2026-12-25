@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::engine::{render_project, render_song, round2, round4, write_wav, write_wav_channels, ENGINE_SR};
+use crate::engine::{render_cached, render_song, round2, round4, write_wav, write_wav_channels, ENGINE_SR};
 use crate::song::{compile_song, compile_session};
 
 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
@@ -42,12 +42,14 @@ pub struct Session {
     pub pcm_cache: Option<Vec<f32>>,
     pub pcm_stats: Option<Value>,
     pub pcm_stem: Option<i32>,
+    pcm_key: Option<blake3::Hash>,
 }
 
 pub struct Store {
     pub sessions: BTreeMap<String, Session>,
     snapshot_bytes: usize,
     cache_bytes: usize,
+    premaster: crate::engine::Premaster,
 }
 
 pub(crate) fn now_iso() -> String {
@@ -164,7 +166,7 @@ fn compile_error_value(err: &crate::song::CompileError) -> Value {
 
 impl Store {
     pub fn new() -> Self {
-        Store { sessions: BTreeMap::new(), snapshot_bytes: 0, cache_bytes: 0 }
+        Store { sessions: BTreeMap::new(), snapshot_bytes: 0, cache_bytes: 0, premaster: Default::default() }
     }
 
     fn check_capacity(&self, name:&str) -> Result<(), String> {
@@ -210,7 +212,7 @@ impl Store {
             next_snap: 1,
             pcm_cache: None,
             pcm_stats: None,
-            pcm_stem: None,
+            pcm_stem: None, pcm_key: None,
         };
         self.sessions.insert(name.to_string(), session);
         Ok(())
@@ -295,7 +297,7 @@ impl Store {
             next_snap,
             pcm_cache: None,
             pcm_stats: None,
-            pcm_stem: None,
+            pcm_stem: None, pcm_key: None,
         };
         self.sessions.insert(name.to_string(), session);
         let mut out = Self::status_of(self.sessions.get(name).unwrap());
@@ -351,9 +353,13 @@ impl Store {
             s.compile_ms = compile_ms;
             s.rev += 1;
             s.updated_at = now;
-            s.pcm_cache = None;
-            s.pcm_stats = None;
-            s.pcm_stem = None;
+            // V2 PCM remains eligible only after comparing the complete new plan.
+            if s.ir.is_none() || s.pcm_key.is_none() {
+                s.pcm_cache = None;
+                s.pcm_stats = None;
+                s.pcm_stem = None;
+                s.pcm_key = None;
+            }
         } else {
             if self.sessions.len() >= MAX_SESSIONS {
                 return Err(format!("session limit exceeded ({MAX_SESSIONS})"));
@@ -371,7 +377,7 @@ impl Store {
                 next_snap: 1,
                 pcm_cache: None,
                 pcm_stats: None,
-                pcm_stem: None,
+                pcm_stem: None, pcm_key: None,
             };
             self.sessions.insert(name.to_string(), session);
         }
@@ -421,8 +427,9 @@ impl Store {
         let t0 = std::time::Instant::now();
         // Ensure cache exists.
         // A sample file can change without a new source revision.
-        let external = self.sessions[name].ir.as_ref().is_some_and(crate::render_plan::uses_samples);
-        let cache_hit = !external
+        let packed = self.sessions[name].ir.as_ref().map(crate::render_plan::pack_project).transpose()?;
+        let key = packed.as_deref().map(blake3::hash);
+        let cache_hit = key == self.sessions[name].pcm_key
             && self.sessions.get(name).unwrap().pcm_cache.is_some()
             && self.sessions.get(name).unwrap().pcm_stem == Some(render_stem);
         let rendered_ms;
@@ -430,15 +437,15 @@ impl Store {
         let mut sample_rate = ENGINE_SR;
         if !cache_hit {
             let current = &self.sessions[name];
-            let rendered = if let Some(ir) = &current.ir {
-                render_project(ir, render_stem)?
+            let rendered = if let Some(bytes) = packed.as_deref() {
+                render_cached(bytes, render_stem, Some(&mut self.premaster))?
             } else {
                 render_song(&current.song)?
             };
             let needed = rendered.pcm.len() * 4;
             self.cache_bytes = self.sessions.iter().filter(|(id,_)|id.as_str()!=name)
                 .filter_map(|(_,s)|s.pcm_cache.as_ref()).map(|pcm|pcm.len()*4).sum();
-            if !external && needed <= MAX_CACHE_BYTES {
+            if needed <= MAX_CACHE_BYTES {
                 for (id, cached) in &mut self.sessions {
                     if self.cache_bytes + needed <= MAX_CACHE_BYTES {break;}
                     if id != name && let Some(pcm) = cached.pcm_cache.take() {
@@ -461,6 +468,7 @@ impl Store {
             });
             let s = self.sessions.get_mut(name).unwrap();
             self.cache_bytes = self.cache_bytes.saturating_add(rendered.pcm.len() * 4);
+            s.pcm_key = key;
             s.pcm_cache = Some(rendered.pcm);
             s.pcm_stats = Some(stats);
             s.pcm_stem = Some(render_stem);
@@ -494,6 +502,7 @@ impl Store {
             "wav": abs.display().to_string(),
             "wavBytes": wav_bytes,
             "cached": cache_hit,
+            "premasterReused": is_v2 && !cache_hit && self.premaster.reused,
         });
         if let (Some(obj), Some(st)) = (result.as_object_mut(), stats.as_object()) {
             for (k, v) in st {
@@ -501,7 +510,7 @@ impl Store {
             }
         }
         if let Some(ir) = &s.ir {result["capabilities"] = crate::render_plan::capabilities(ir);}
-        if external || pcm.len()*4 > MAX_CACHE_BYTES {
+        if pcm.len()*4 > MAX_CACHE_BYTES {
             self.cache_bytes = self.cache_bytes.saturating_sub(pcm.len()*4);
             let current = self.sessions.get_mut(name).unwrap();
             current.pcm_cache = None;

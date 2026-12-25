@@ -14,8 +14,8 @@ function record(row){rows.push(row);fs.writeFileSync(join(dir,'results.json'),JS
 function run(id,source,expectReject=false){
   const file=join(dir,id+'.js'),out=join(dir,id+'.wav');fs.writeFileSync(file,source);
   const args=expectReject?['check',file,'--strict']:['render',file,'--strict','-o',out];
-  const r=spawnSync(meter,[hem,...args],{env,encoding:'utf8',timeout:180000,maxBuffer:16000000});
-  if(expectReject){const reason=JSON.parse(r.stdout).errors?.[0]?.message;if(!r.status||!reason?.includes('1..16 channels'))throw Error(id+': '+reason);record({id,rejected:reason});return;}
+  const r=spawnSync(meter,[hem,...args],{env,encoding:'utf8',timeout:600000,maxBuffer:16000000});
+  if(expectReject){const reason=JSON.parse(r.stdout).errors?.[0]?.message;if(!r.status||!reason?.includes('1..256 channels'))throw Error(id+': '+reason);record({id,rejected:reason});return;}
   if(r.status!==0)throw Error(id+': '+(r.error||r.stderr.slice(-500)));
   const [wall,cpu,kib]=r.stderr.trim().split('\n').at(-1).split(' ').map(Number);
   const {events,peak,rms,compileMs,renderMs}=JSON.parse(r.stdout);
@@ -52,10 +52,19 @@ function batch(label,count,width,generate,masterFx){const sum=new Float64Array(f
  const a=rows.filter(x=>x.id.startsWith(label+'-'));
  record({id:label,tracks:count,passes:a.length,wall:(performance.now()-start)/1000,cpu:a.reduce((s,x)=>s+x.cpu,0),peakMiB:Math.max(...a.map(x=>x.peakMiB)),events:a.slice(0,-1).reduce((s,x)=>s+x.events,0),rail:a.reduce((s,x)=>s+x.rail,0)});
 }
-for(const n of [17,36,134])run('limit'+n,live(0,n,1),true);
+if(process.argv.includes('--native')){
+ run('limit257',live(0,257,1),true);
+ run('live134native',live(0,134,4));
+}else for(const n of [257])run('limit'+n,live(0,n,1),true);
 for(const [n,v] of [[4,4],[8,4],[16,4],[16,8]])run(`native${n}x${v}`,live(0,n,v));
 for(let i=0;i<36;i++)mono(`in${i}.wav`,t=>0.14*Math.sin(2*Math.PI*(75+17*i)*t/sr)*Math.exp(-((t+137*i)%12000)/5100));
 run('channels16wav',fl(0,16,false));
+if(process.argv.includes('--native')){
+  run('flDryNative',fl(0,36,false));
+  run('flFxNative',fl(0,36,true));
+  console.log(rows.map(({id,wall,cpu,peakMiB,rail,events})=>[id,wall,cpu,peakMiB,rail,events]));
+  process.exit(0);
+}
 batch('flDry',36,4,(i,n)=>fl(i,n,false),false);
 batch('flFx',36,4,(i,n)=>fl(i,n,true),true);
 batch('live134',134,16,(i,n)=>live(i,n,4),false);

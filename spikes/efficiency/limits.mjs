@@ -34,5 +34,6 @@ for(let i=0;i<16;i++){
  p.pattern(id,{bars:1}).notes(id,[{beat:0,dur:1,midi:50+i}])
  p.clip(id,{bar:0,repeat:${bars}})
 }`;
-test('sample16x42',sampled(21),'sampler output frame limit');
-test('sample16x40',sampled(20));console.log(rows);
+test('sample16x42',sampled(21));
+test('sample16x40',sampled(20));
+test('sample16x192',sampled(96));console.log(rows);

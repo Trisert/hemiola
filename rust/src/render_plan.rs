@@ -530,8 +530,8 @@ impl RenderPlan {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        if chs.is_empty() || chs.len() > 16 {
-            return Err("HMP2 requires 1..16 channels".into());
+        if chs.is_empty() || chs.len() > 256 {
+            return Err("HMP2 requires 1..256 channels".into());
         }
         let mut ids = BTreeMap::<String, u16>::new();
         let mut grooves = Vec::<Groove>::with_capacity(chs.len());
@@ -1031,16 +1031,29 @@ pub fn pack_project(ir: &Value) -> Result<Vec<u8>, String> {
     let mut bytes = plan.pack()?;
     crate::routing::append(ir, &mut bytes)?;
     if !planes.is_empty() {
-        bytes[6] |= 4;
-        let table = bytes.len();
-        bytes.resize(table + plan.channels.len()*4, 0);
-        for (index, pcm) in planes {
-            let offset = bytes.len() as u32;
-            put_u32(&mut bytes, table + index as usize * 4, offset);
-            bytes.reserve(pcm.len()*4);
-            for &value in pcm.iter() {
-                if !(-128.0..=128.0).contains(&value) { return Err("sampler overload".into()); }
-                bytes.extend_from_slice(&value.to_le_bytes());
+        let frames=plan.frames as usize;
+        let paged=frames*planes.len()>32_000_000;
+        bytes[6] |= if paged {8}else{4};
+        let table=bytes.len();
+        let stride=if paged {frames.div_ceil(sampler::PAGE)}else{1};
+        bytes.resize(table+plan.channels.len()*stride*4,0);
+        for (index,pcm) in planes {
+            let mut offsets=std::collections::HashMap::new();
+            for (j,block) in pcm.0.iter().enumerate(){
+                if paged && block.is_none(){continue;}
+                if paged || j==0 {
+                    let offset=bytes.len() as u32;
+                    let entry=table+(index as usize*stride+j)*4;
+                    if paged && let Some(data)=block {
+                        let addr=std::sync::Arc::as_ptr(data);
+                        if let Some(&prior)=offsets.get(&addr){put_u32(&mut bytes,entry,prior);continue;}
+                        offsets.insert(addr,offset);
+                    }
+                    put_u32(&mut bytes,entry,offset);
+                }
+                let n=if paged {sampler::PAGE}else{sampler::PAGE.min(frames-j*sampler::PAGE)};
+                if let Some(data)=block {for sample in &data[..n]{bytes.extend_from_slice(&sample.to_le_bytes());}}
+                else {bytes.resize(bytes.len()+4*n,0);}
             }
         }
         let total = bytes.len().next_multiple_of(8);
@@ -1222,7 +1235,7 @@ pub fn capabilities(ir: &Value) -> Value {
         "version": if crate::routing::extended(ir) {2} else {1},
         "sampleRate": 48000,
         "limits": {
-            "channels": [1, 16],
+            "channels": [1, 256], "voices":1024, "buses":128, "sampleBlockFrames":4096,
             "events": MAX_EVENTS,
             "automation": MAX_AUTOMATION,
             "frames": MAX_FRAMES
@@ -1291,6 +1304,67 @@ mod tests {
         });
         assert!(pack_project(&ir).is_err());
         assert!(capabilities(&ir)["ignored"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn voice_65_does_not_replace_the_first_note() {
+        let mut ir=json!({"irVersion":1,"meta":{"title":"pool","tempo":120,"bars":1,"durationSec":0.1},
+            "channels":[{"id":"a","synth":"bell"}],
+            "patterns":{"p":{"bars":1,"notes":[]}},
+            "playlist":[{"pattern":"p","bar":0}]});
+        let notes=ir["patterns"]["p"]["notes"].as_array_mut().unwrap();
+        for i in 0..65 {
+            notes.push(json!({"ch":"a","beat":0,"dur":0.25,"midi":60,"freq":440,"vel":if i==0 {0.8}else{0.00001}}));
+        }
+        let plan=pack_project(&ir).unwrap();
+        assert_eq!(rd_u32(&plan,24),65);
+        let mut cache=crate::engine::Premaster::default();
+        let mix=crate::engine::render_cached(&plan,-1,Some(&mut cache)).unwrap();
+        assert!(mix.peak>0.01);
+        assert!(!cache.reused);
+        ir["mixer"]=json!({"master":{"gainDb":-3,"ceilingDb":-2}});
+        let changed=pack_project(&ir).unwrap();
+        let warm=crate::engine::render_cached(&changed,-1,Some(&mut cache)).unwrap();
+        assert!(cache.reused);
+        assert_ne!(warm.pcm,mix.pcm);
+        assert_eq!(warm.pcm,crate::engine::render_packed(&changed,-1).unwrap().pcm);
+        ir["patterns"]["p"]["notes"][0]["vel"]=json!(0.4);
+        crate::engine::render_cached(&pack_project(&ir).unwrap(),-1,Some(&mut cache)).unwrap();
+        assert!(!cache.reused);
+    }
+
+    #[test]
+    fn sparse_page_boundaries_and_validation() {
+        let ir=json!({"irVersion":1,"meta":{"title":"page","tempo":120,"bars":1,"durationSec":0.25},
+            "channels":[{"id":"a","synth":"bell"}],"patterns":{},"playlist":[],"automation":[]});
+        let mut dense=pack_project(&ir).unwrap();
+        let mut sparse=dense.clone();
+        let table=dense.len();
+        dense[6]|=4;
+        sparse[6]|=8;
+        dense.resize(table+4+12000*4,0);
+        sparse.resize(table+12+2*4096*4,0);
+        put_u32(&mut dense,table,(table+4) as u32);
+        put_u32(&mut sparse,table,(table+12) as u32);
+        put_u32(&mut sparse,table+8,(table+12+4096*4) as u32);
+        for i in [4095,8192,11921] {
+            put_f32(&mut dense,table+4+i*4,0.25);
+            put_f32(&mut sparse,table+12+(if i<4096 {i}else{i-4096})*4,0.25);
+        }
+        for bytes in [&mut dense,&mut sparse] {
+            bytes.resize(bytes.len().next_multiple_of(8),0);
+            let len=bytes.len() as u32;
+            put_u32(bytes,8,len);
+        }
+        let render=|b:&[u8]| crate::engine::render_packed(b,-1);
+        let reference=render(&dense).unwrap();
+        assert!(reference.peak>0.);
+        assert_eq!(render(&sparse).unwrap().pcm,reference.pcm);
+        put_u32(&mut sparse,table+4,u32::MAX);
+        assert!(render(&sparse).is_err());
+        put_u32(&mut sparse,table+4,0);
+        put_f32(&mut sparse,table+12,f32::NAN);
+        assert!(render(&sparse).is_err());
     }
 
     #[test]

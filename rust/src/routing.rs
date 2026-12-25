@@ -1,7 +1,7 @@
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
-const MAX_BUSES: usize = 16;
+const MAX_BUSES: usize = 128;
 const MASTER_INDEX: u32 = u32::MAX;
 const DEFAULT_DELAY_FEEDBACK: f32 = 0.35;
 const DEFAULT_DELAY_MIX: f32 = 0.3;
@@ -174,7 +174,7 @@ fn parse_buses(ir: &Value) -> Result<(Vec<Bus>, BTreeMap<String, u32>), String> 
         return Ok((Vec::new(), BTreeMap::new()));
     }
     if arr.len() > MAX_BUSES {
-        return Err("HMP2 supports at most 16 buses".into());
+        return Err("HMP2 supports at most 128 buses".into());
     }
 
     let mut raw = Vec::<RawBus>::with_capacity(arr.len());
@@ -814,7 +814,7 @@ mod tests {
             assert_eq!(buf, orig);
         }
 
-        let too_many: Vec<Value> = (0..17).map(|i| json!({"id": format!("b{i}")})).collect();
+        let too_many: Vec<Value> = (0..129).map(|i| json!({"id": format!("b{i}")})).collect();
         let ir = json!({"mixer": {"buses": too_many}, "channels": [{"id": "c"}]});
         let mut buf = make_v1(1, 0, 0);
         assert!(append(&ir, &mut buf).is_err());

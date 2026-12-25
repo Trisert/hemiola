@@ -11,9 +11,74 @@ use std::sync::Arc;
 
 const SR: f64 = 48_000.0;
 const MAX_ZONES: usize = 96;
-const MAX_SRC: usize = 16_000_000;
-const MAX_OUT: usize = 32_000_000;
-const MAX_WORK: usize = 64_000_000;
+const MAX_SRC: usize = 32_000_000;
+pub(super) const PAGE: usize = 4096;
+use std::sync::atomic::{AtomicUsize, Ordering};
+struct Budget(AtomicUsize);
+impl Budget {
+    fn reserve(&self, n: usize) -> Result<(), String> {
+        if self.0.fetch_add(n, Ordering::Relaxed) + n > 64_000_000 {
+            Err("sampler output frame limit exceeded".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+pub(super) struct Pages(pub(super) Vec<Option<Arc<[f32]>>>);
+impl Pages {
+    fn new(frames: usize) -> Self {
+        Self(vec![None; frames.div_ceil(PAGE)])
+    }
+    fn page(&mut self, j: usize, budget: &Budget) -> Result<&mut [f32], String> {
+        let slot = &mut self.0[j];
+        if slot.is_none() {
+            budget.reserve(PAGE)?;
+            *slot = Some(vec![0.; PAGE].into());
+        }
+        Ok(Arc::get_mut(slot.as_mut().unwrap()).expect("unsealed page"))
+    }
+    fn size(&self) -> usize {
+        self.0
+            .iter()
+            .flatten()
+            .map(Arc::as_ptr)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            * PAGE
+    }
+    fn finish(mut self, budget: &Budget) -> Result<Arc<Self>, String> {
+        if self
+            .0
+            .iter()
+            .flatten()
+            .flat_map(|x| x.iter())
+            .any(|x| !(-128.0..=128.0).contains(x))
+        {
+            return Err("sampler overload".into());
+        }
+        // Intern identical blocks only after every overlapping voice has been summed.
+        // A digest collision cannot change audio; compare floats before sharing.
+        let mut unique = HashMap::<blake3::Hash, Arc<[f32]>>::new();
+        let mut bytes = [0u8; PAGE * 4];
+        for page in self.0.iter_mut().flatten() {
+            for (dst, sample) in bytes.chunks_exact_mut(4).zip(page.iter()) {
+                dst.copy_from_slice(&sample.to_le_bytes());
+            }
+            let hash = blake3::hash(&bytes);
+            if let Some(old) = unique.get(&hash)
+                && old.as_ref() == page.as_ref()
+            {
+                *page = old.clone();
+                budget.0.fetch_sub(PAGE, Ordering::Relaxed);
+            } else {
+                unique.insert(hash, page.clone());
+            }
+        }
+        Ok(Arc::new(self))
+    }
+}
+
+const MAX_WORK: usize = 192_000_000;
 const SAMPLER_KEYS: &[&str] = &["zones", "synthMix", "gain", "attack", "release"];
 const ZONE_KEYS: &[&str] = &[
     "volumeDb",
@@ -297,12 +362,106 @@ fn parse_sampler(
     })
 }
 
+fn play(
+    plan: &RenderPlan,
+    i: usize,
+    s: &Sampler,
+    sfz: bool,
+    cache: &HashMap<String, reuse::Sample>,
+    work: &mut usize,
+    mut add: impl FnMut(usize, f32) -> Result<(), String>,
+) -> Result<(), String> {
+    let frames = plan.frames as usize;
+    let ch_id = i as u16;
+    let tune = plan.channels[i].tune as f64;
+    let atk_f = (s.attack * SR).round() as usize;
+    let rel_f = (s.release * SR).round() as usize;
+
+    let mut rr_counts = HashMap::new();
+    for ev in plan.events.iter().filter(|e| e.channel == ch_id) {
+        let freq = ev.freq as f64;
+        if !freq.is_finite() || freq <= 0.0 || !ev.gain.is_finite() {
+            return Err(format!("channels[{i}]: invalid event freq/gain"));
+        }
+        let start_f = ev.frame as usize;
+        if start_f >= frames {
+            continue;
+        }
+        let midi = (69.0 + 12.0 * (freq / 440.0).log2()).round();
+        let vel = event_velocity(ev.gain);
+        let vel = if sfz {
+            (vel * 127.).round().max(1.) / 127.
+        } else {
+            vel
+        };
+        let Some(z) = select_zone(&s.zones, midi, vel, &mut rr_counts) else {
+            continue;
+        };
+        let gate = ev.length as usize;
+        let end_t = gate.saturating_add(rel_f).min(frames - start_f);
+        let step =
+            (z.sr as f64 / SR) * (freq / 440.0) * 2f64.powf((69.0 - z.root as f64 + tune) / 12.0);
+        if !step.is_finite() || step <= 0.0 {
+            return Err(format!("channels[{i}]: invalid resample step"));
+        }
+        let sl = &cache[&z.file].1[z.start..z.end];
+        let len = sl.len();
+        let len_f = len as f64;
+        let amp = ev.gain as f64 * s.gain * z.level;
+        let gate_lvl = if atk_f > 0 && gate < atk_f {
+            gate as f64 / atk_f as f64
+        } else {
+            1.0
+        };
+        let at = |idx: usize| -> f64 { sl[if z.rev { len - 1 - idx } else { idx }] as f64 };
+        let mut pos = 0.0f64;
+        for t in 0..end_t {
+            if !z.looped && pos >= len_f {
+                break;
+            }
+            *work += 1;
+            if *work > MAX_WORK {
+                return Err("sampler playback work limit exceeded".to_string());
+            }
+            let phase = if z.looped {
+                loop_position(pos, z.loop_start, len, z.ping_pong)
+            } else {
+                pos
+            };
+            let p0 = (phase.floor() as usize).min(len - 1);
+            let frac = phase - p0 as f64;
+            let s0 = at(p0);
+            let s1 = if p0 + 1 < len {
+                at(p0 + 1)
+            } else if z.looped {
+                at(z.loop_start)
+            } else {
+                0.0
+            };
+            let env = if t < gate {
+                if atk_f > 0 && t < atk_f {
+                    t as f64 / atk_f as f64
+                } else {
+                    1.0
+                }
+            } else if rel_f > 0 {
+                gate_lvl * (1.0 - (t - gate) as f64 / rel_f as f64).max(0.0)
+            } else {
+                0.0
+            };
+            add(start_f + t, ((s0 + (s1 - s0) * frac) * amp * env) as f32)?;
+            pos += step;
+        }
+    }
+
+    Ok(())
+}
 pub(super) fn prepare(
     ir: &Value,
     plan: &mut RenderPlan,
     root: &Path,
     motions: &[super::expression::Motion],
-) -> Result<Vec<(u16, Arc<Vec<f32>>)>, String> {
+) -> Result<Vec<(u16, Arc<Pages>)>, String> {
     let Some(chans) = ir.get("channels") else {
         return Ok(Vec::new());
     };
@@ -310,7 +469,8 @@ pub(super) fn prepare(
     let frames = plan.frames as usize;
     let mut cache = HashMap::new();
     let mut total_src = 0usize;
-    let mut total_out = 0usize;
+    let budget = Budget(AtomicUsize::new(0));
+    let mut jobs = Vec::new();
     let mut work = 0usize;
     let mut fonts = sf2::Library::new();
     let mut mixes = vec![None; plan.channels.len()];
@@ -330,10 +490,7 @@ pub(super) fn prepare(
         if !tune.is_finite() {
             return Err(format!("channels[{i}]: non-finite tune"));
         }
-        total_out = total_out
-            .checked_add(frames)
-            .filter(|n| *n <= MAX_OUT)
-            .ok_or("sampler output frame limit exceeded")?;
+
         let expanded;
         let sfz = sval.get("sfz").is_some();
         let sval = if sfz {
@@ -367,113 +524,93 @@ pub(super) fn prepare(
             assets.push(*hash);
         }
         let key = reuse::key(plan, i, &ch["params"], sval, assets.into_iter());
-        let before = work;
         if let Some((pcm, cost)) = reuse::get(key) {
+            budget.reserve(pcm.size())?;
             work += cost;
-            if work > MAX_WORK {
-                return Err("sampler playback work limit exceeded".into());
-            }
             out.push((ch_id, pcm));
             continue;
         }
+        let motion = motions.iter().find(|m| m.channel == ch_id);
+        if motion.is_none()
+            && impulse.is_none()
+            && let Some(s) = parsed
+        {
+            jobs.push((i, s, sfz, key));
+            continue;
+        }
+        let before = work;
         let mut buf = if let Some(s) = parsed {
-            let atk_f = (s.attack * SR).round() as usize;
-            let rel_f = (s.release * SR).round() as usize;
-            let mut buf = vec![0.0f32; frames];
-            let mut rr_counts = HashMap::new();
-            for ev in plan.events.iter().filter(|e| e.channel == ch_id) {
-                let freq = ev.freq as f64;
-                if !freq.is_finite() || freq <= 0.0 || !ev.gain.is_finite() {
-                    return Err(format!("channels[{i}]: invalid event freq/gain"));
-                }
-                let start_f = ev.frame as usize;
-                if start_f >= frames {
-                    continue;
-                }
-                let midi = (69.0 + 12.0 * (freq / 440.0).log2()).round();
-                let vel = event_velocity(ev.gain);
-                let vel = if sfz {
-                    (vel * 127.).round().max(1.) / 127.
-                } else {
-                    vel
-                };
-                let Some(z) = select_zone(&s.zones, midi, vel, &mut rr_counts) else {
-                    continue;
-                };
-                let gate = ev.length as usize;
-                let end_t = gate.saturating_add(rel_f).min(frames - start_f);
-                let step = (z.sr as f64 / SR)
-                    * (freq / 440.0)
-                    * 2f64.powf((69.0 - z.root as f64 + tune) / 12.0);
-                if !step.is_finite() || step <= 0.0 {
-                    return Err(format!("channels[{i}]: invalid resample step"));
-                }
-                let sl = &cache[&z.file].1[z.start..z.end];
-                let len = sl.len();
-                let len_f = len as f64;
-                let amp = ev.gain as f64 * s.gain * z.level;
-                let gate_lvl = if atk_f > 0 && gate < atk_f {
-                    gate as f64 / atk_f as f64
-                } else {
-                    1.0
-                };
-                let at = |idx: usize| -> f64 { sl[if z.rev { len - 1 - idx } else { idx }] as f64 };
-                let mut pos = 0.0f64;
-                for t in 0..end_t {
-                    if !z.looped && pos >= len_f {
-                        break;
-                    }
-                    work += 1;
-                    if work > MAX_WORK {
-                        return Err("sampler playback work limit exceeded".to_string());
-                    }
-                    let phase = if z.looped {
-                        loop_position(pos, z.loop_start, len, z.ping_pong)
-                    } else {
-                        pos
-                    };
-                    let p0 = (phase.floor() as usize).min(len - 1);
-                    let frac = phase - p0 as f64;
-                    let s0 = at(p0);
-                    let s1 = if p0 + 1 < len {
-                        at(p0 + 1)
-                    } else if z.looped {
-                        at(z.loop_start)
-                    } else {
-                        0.0
-                    };
-                    let env = if t < gate {
-                        if atk_f > 0 && t < atk_f {
-                            t as f64 / atk_f as f64
-                        } else {
-                            1.0
-                        }
-                    } else if rel_f > 0 {
-                        gate_lvl * (1.0 - (t - gate) as f64 / rel_f as f64).max(0.0)
-                    } else {
-                        0.0
-                    };
-                    buf[start_f + t] += ((s0 + (s1 - s0) * frac) * amp * env) as f32;
-                    pos += step;
-                }
-            }
-            buf
+            let mut dense = vec![0.; frames];
+            play(plan, i, &s, sfz, &cache, &mut work, |idx, x| {
+                dense[idx] += x;
+                Ok(())
+            })?;
+            dense
         } else {
             fonts.render(root, sval, plan, i)?
         };
-        if let Some(m) = motions.iter().find(|m| m.channel == ch_id) {
+        if let Some(m) = motion {
             super::vibrato::apply(&mut buf, &m.starts, m.cents, m.hz, m.delay);
         }
         if let Some(((_, ir, _), mix)) = impulse {
             acoustic::wet(&mut buf, &ir, mix)?;
         }
-        if buf.iter().any(|v| !(-128.0..=128.0).contains(v)) {
-            return Err("sampler overload".into());
+        let mut pages = Pages::new(frames);
+        for (j, chunk) in buf.chunks(PAGE).enumerate() {
+            if chunk.iter().any(|&v| v != 0.) {
+                pages.page(j, &budget)?[..chunk.len()].copy_from_slice(chunk);
+            }
         }
-        let pcm = Arc::new(buf);
+        let pcm = pages.finish(&budget)?;
         reuse::put(key, &pcm, work - before);
         out.push((ch_id, pcm));
     }
+    if work > MAX_WORK {
+        return Err("sampler playback work limit exceeded".into());
+    }
+    // Only Rust resampling runs concurrently; Blood and LRU stay on their owner thread.
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4);
+    let run =
+        |(i, s, sfz, key): &(usize, Sampler, bool, Option<blake3::Hash>)| -> Result<_, String> {
+            let mut pages = Pages::new(frames);
+            let mut cost = 0;
+            play(plan, *i, s, *sfz, &cache, &mut cost, |idx, x| {
+                if x != 0. {
+                    pages.page(idx / PAGE, &budget)?[idx % PAGE] += x;
+                }
+                Ok(())
+            })?;
+            Ok((*i as u16, pages.finish(&budget)?, cost, *key))
+        };
+    for batch in jobs.chunks(workers) {
+        let results = std::thread::scope(|scope| -> Result<Vec<_>, String> {
+            let mut handles = Vec::new();
+            for job in &batch[1..] {
+                let f = &run;
+                handles.push(
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || f(job))
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            let mut results = vec![run(&batch[0])?];
+            for h in handles {
+                results.push(h.join().map_err(|_| "sample worker failed")??);
+            }
+            Ok(results)
+        })?;
+        for (ch, pcm, cost, key) in results {
+            work += cost;
+            if work > MAX_WORK {
+                return Err("sampler playback work limit exceeded".into());
+            }
+            reuse::put(key, &pcm, cost);
+            out.push((ch, pcm));
+        }
+    }
+    out.sort_by_key(|x| x.0);
     plan.events
         .retain_mut(|ev| match mixes.get(ev.channel as usize) {
             Some(Some(mix)) if *mix == 0.0 => false,

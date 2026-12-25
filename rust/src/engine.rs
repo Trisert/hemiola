@@ -12,6 +12,7 @@ const MAX_FRAMES: usize = 28_800_000;
 const MAX_EVENTS: usize = 65_536;
 
 unsafe extern "C" {
+    fn render_staged(buf:*const u8,len:usize,out:*mut f32,samples:usize,sr:u32,stem:i32,mode:u32)->u32;
     fn blood_last_trap_code() -> i32;
     #[link_name = "render_project"]
     fn render_project_ffi(buf: *const u8, len: usize, out: *mut f32, samples: usize, sr: u32, stem: i32) -> u32;
@@ -95,33 +96,70 @@ pub fn render_project(ir: &Value, stem: i32) -> Result<Rendered, String> {
 }
 
 pub fn render_packed(bytes: &[u8], stem: i32) -> Result<Rendered, String> {
+    render_cached(bytes,stem,None)
+}
+
+#[derive(Default)]
+pub(crate) struct Premaster {
+    key: Option<blake3::Hash>,
+    pcm: Vec<f32>,
+    pub reused: bool,
+}
+
+pub(crate) fn render_cached(bytes:&[u8],stem:i32,cache:Option<&mut Premaster>)->Result<Rendered,String>{
     let header = bytes.get(..32).ok_or("truncated HMP2 header")?;
-    if &header[..4] != b"HMP2" || bytes.len() > 32 + 64 * 16 + 64 + 32 * 32 + MAX_EVENTS * 48 + 128_000_068 {
+    if &header[..4] != b"HMP2" || bytes.len() > 272_000_000 {
         return Err("invalid HMP2 buffer".into());
     }
     let frames = u32::from_le_bytes(header[12..16].try_into().unwrap()) as usize;
     let count = u16::from_le_bytes(header[20..22].try_into().unwrap());
-    if !(1..=16).contains(&count) || !(-1..i32::from(count)).contains(&stem) {
+    if !(1..=256).contains(&count) || !(-1..i32::from(count)).contains(&stem) {
         return Err(format!("invalid channel count or stem {stem} for {count} channels"));
     }
-    render_buffer(bytes, frames, Some(stem))
+    render_inner(bytes, frames, Some(stem),cache)
 }
 
 fn render_buffer(packed: &[u8], frames: usize, stem: Option<i32>) -> Result<Rendered, String> {
+    render_inner(packed,frames,stem,None)
+}
+
+fn render_inner(packed:&[u8],frames:usize,stem:Option<i32>,mut cache:Option<&mut Premaster>)->Result<Rendered,String>{
     if !(1..=MAX_FRAMES).contains(&frames) {
         return Err(format!("render requires 1..={MAX_FRAMES} frames (10 minutes at 48 kHz)"));
     }
     let sr = ENGINE_SR;
     let channels: u16 = if stem.is_some() { 2 } else { 1 };
     let samples = frames * usize::from(channels);
+    // The full plan, except fade/bypass and the four master floats, plus stem.
+    // Automation remains in the key: changes to its topology force a cold mix.
+    let mut mode = 0u32;
+    let mut key = None;
+    if let Some(c) = cache.as_deref_mut() {
+        c.reused = false;
+        if samples <= 16_777_216 && let Some(id) = stem {
+            let start = 32 + 64 * u16::from_le_bytes([packed[20],packed[21]]) as usize + 48;
+            if packed.len() < start+16 { return Err("truncated FX config".into()); }
+            let mut h = blake3::Hasher::new();
+            h.update(&id.to_le_bytes());
+            h.update(&packed[..6]);
+            h.update(&[packed[6]&!3]);
+            h.update(&packed[7..start]);
+            h.update(&packed[start+16..]);
+            key=Some(h.finalize());
+            mode=if c.key==key && c.pcm.len()==samples {2} else {1};
+        }
+    }
     let mut pcm = Vec::new();
-    pcm.try_reserve_exact(samples).map_err(|e| format!("allocate PCM: {e}"))?;
+    pcm.try_reserve_exact(if mode==0 {samples}else{2*samples}).map_err(|e| format!("allocate PCM: {e}"))?;
     pcm.resize(samples, 0f32);
+    if mode==1 {pcm.resize(samples*2,0.);}
+    if mode==2 {pcm.extend_from_slice(&cache.as_ref().unwrap().pcm);}
     let t0 = Instant::now();
     // SAFETY: slices live for the entire synchronous call, do not alias, and
     // both lengths count elements (stereo uses floats rather than frames).
     let (rc, trap) = unsafe {
         let rc = match stem {
+            Some(id) if mode!=0 => render_staged(packed.as_ptr(),packed.len(),pcm.as_mut_ptr(),pcm.len(),sr,id,mode),
             Some(id) => render_project_ffi(packed.as_ptr(), packed.len(), pcm.as_mut_ptr(), pcm.len(), sr, id),
             None => render_events(packed.as_ptr(), packed.len(), pcm.as_mut_ptr(), pcm.len(), sr),
         };
@@ -132,6 +170,16 @@ fn render_buffer(packed: &[u8], frames: usize, stem: Option<i32>) -> Result<Rend
     if rc != 0 {
         let op = if stem.is_some() { "render_project" } else { "render_events" };
         return Err(format!("{op} returned {rc}"));
+    }
+    if mode!=0 && let Some(c)=cache {
+        if mode==1 {
+            c.pcm=pcm.split_off(samples);
+            c.key=key;
+        } else {
+            c.reused=true;
+            pcm.truncate(samples);
+        }
+        pcm.shrink_to_fit();
     }
     let mut peak = 0f32;
     let mut sum_sq = 0f64;

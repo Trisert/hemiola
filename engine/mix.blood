@@ -320,11 +320,6 @@ pub fn HMix.channel(
 @budget(max_heap_allocs: 0)
 pub fn HMix.finish(
     mut m: HMix,
-    mg: f32,
-    threshold: f32,
-    ratio: f32,
-    ceiling: f32,
-    bypass_comp: bool,
     decay: f32,
     damp: f32,
     feedback: f32,
@@ -499,13 +494,28 @@ pub fn HMix.finish(
     let cho_out_r: f32 = m.cho_in_r * (1.0 - c_mix) + (cho_wr * 0.33333334) * c_mix
 
     // 4. Master sum + master gain.
-    let mg_c: f32 = mx_clamp(mg, 0.0, 2.0)
     let rev_ret: f32 = mx_clamp(reverb_return, 0.0, 1.5)
     let dly_ret: f32 = mx_clamp(delay_return, 0.0, 1.5)
     m.routes.finish()
-    let out_l: f32 = (m.routes.left + rev_l * rev_ret + tap_l * dly_ret + cho_out_l * m.chorus_return) * mg_c
-    let out_r: f32 = (m.routes.right + rev_r * rev_ret + tap_r * dly_ret + cho_out_r * m.chorus_return) * mg_c
+    m.left = m.routes.left + rev_l * rev_ret + tap_l * dly_ret + cho_out_l * m.chorus_return
+    m.right = m.routes.right + rev_r * rev_ret + tap_r * dly_ret + cho_out_r * m.chorus_return
 
+    // Clear per-frame accumulators for next frame.
+    m.bus_l = 0.0
+    m.bus_r = 0.0
+    m.rev_in_l = 0.0
+    m.rev_in_r = 0.0
+    m.dly_in_l = 0.0
+    m.dly_in_r = 0.0
+    m.cho_in_l = 0.0
+    m.cho_in_r = 0.0
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HMix.master(mut m: HMix,mg: f32,threshold: f32,ratio: f32,ceiling: f32,bypass_comp: bool) {
+    let mg_c: f32 = mx_clamp(mg,0.0,2.0)
+    let out_l: f32 = m.left * mg_c
+    let out_r: f32 = m.right * mg_c
     // 5. Master glue compressor (110 Hz sidechain HPF, stereo power-sum, 6 dB soft knee).
     let sc_l: f32 = mx_denorm(0.985704 * (m.comp_hp_l + out_l - m.comp_x1_l))
     let sc_r: f32 = mx_denorm(0.985704 * (m.comp_hp_r + out_r - m.comp_x1_r))
@@ -539,13 +549,4 @@ pub fn HMix.finish(
     m.left = mx_soft_limit(out_l, ceiling)
     m.right = mx_soft_limit(out_r, ceiling)
 
-    // Clear per-frame accumulators for next frame.
-    m.bus_l = 0.0
-    m.bus_r = 0.0
-    m.rev_in_l = 0.0
-    m.rev_in_r = 0.0
-    m.dly_in_l = 0.0
-    m.dly_in_r = 0.0
-    m.cho_in_l = 0.0
-    m.cho_in_r = 0.0
 }
