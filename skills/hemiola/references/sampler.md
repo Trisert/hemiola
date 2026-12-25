@@ -41,3 +41,15 @@ Use `song_validate` with `strict:true`, then `song_script`, `song_render`, `song
 Set `minVelocity` / `maxVelocity` (inclusive 0–1) on a zone to select a recording by note intensity. The first matching zone wins. Matching zones with the same positive `roundRobin` group alternate per MIDI key and channel. For `loop:true`, `loopStart` is a frame offset from the beginning of the slice in playback order: the attack plays once. `pingPong:true` alternates direction without repeating the endpoints.
 
 Limits: mono or stereo PCM16 WAV, 8–192 kHz, 16 MiB per file. Stereo is averaged before pan. Up to 96 zones per channel, 16 million decoded source frames and 32 million output frames summed across sampled channels, 64 million playback iterations per plan.
+
+## SoundFont 2 (native 2.4)
+
+Place trusted uncompressed `.sf2` files under `engine_info.sampleRoot`. Discover zero-based addresses with `soundfont_list {"file":"Chamber.sf2"}`. For example:
+
+```js
+p.channel('keys',{sampler:{sf2:'Chamber.sf2',bank:1,program:0,gain:1},pan:-0.2})
+```
+
+Use a relative path, bank 0–128 (128 percussion), program 0–127, gain 0–8. Unknown combinations fail. Use a separate channel for each patch. RustySynth renders dry at 48 kHz, with 64 voices per channel and 16-frame blocks; pitches round to MIDI keys. Stereo patches fold to mono before Blood pan and effects. The project limit is 256 MiB of unique fonts plus the shared sample plane limits above. Use trusted banks only; parsing is in-process. No SF3.
+
+From the repository, `node scripts/export-sf2.mjs ~/.local/share/hemiola/samples/Chamber.sf2` creates a portable CC0 example without overwriting an existing file. Bank 0 has the seven embedded instruments (first take only); bank 1 layers piano/glock and strings/horn. Node is only needed to export the example.

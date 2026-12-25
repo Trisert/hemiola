@@ -4,8 +4,8 @@ use std::path::Path;
 
 pub fn info() -> Value {
     json!({"hostVersion":env!("CARGO_PKG_VERSION"),"protocol":1,
-           "backend":"Blood","bloodVersion":"0.0.22","dspVersion":"2.3.1","hmp2":[1,2],
-           "sampleRoot":render_plan::sample_root(),"sampler":"PCM16 WAV",
+           "backend":"Blood","bloodVersion":"0.0.22","dspVersion":"2.4.0","hmp2":[1,2],
+           "sampleRoot":render_plan::sample_root(),"sampler":"PCM16 WAV, SF2",
            "projectChannels":2,"legacyChannels":1,"catalogVersion":2,"nativeUpdater":true})
 }
 
@@ -42,6 +42,7 @@ pub fn local(name: &str, args: &Value) -> Option<Result<Value, String>> {
                     .into(),
             ),
         },
+        "soundfont_list" => text("file").and_then(render_plan::sampler::sf2::list),
         "instrument_list" => Ok(instruments::list()),
         "instrument_describe" => text("name").and_then(instruments::describe),
         "song_analyze" => text("path").and_then(|p| {

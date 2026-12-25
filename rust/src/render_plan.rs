@@ -1004,7 +1004,7 @@ impl RenderPlan {
     }
 }
 
-mod sampler;
+pub(crate) mod sampler;
 
 pub fn uses_samples(ir: &Value) -> bool {
     ir["channels"].as_array().is_some_and(|chs| chs.iter().any(|c| c["params"].get("sampler").is_some()))

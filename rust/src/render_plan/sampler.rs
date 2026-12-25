@@ -3,6 +3,7 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::Path;
 
+pub(crate) mod sf2;
 mod wav;
 
 const SR: f64 = 48_000.0;
@@ -301,6 +302,7 @@ pub(super) fn prepare(
     let mut total_src = 0usize;
     let mut total_out = 0usize;
     let mut work = 0usize;
+    let mut fonts = sf2::Library::new();
     let mut mixes = vec![None; plan.channels.len()];
     let mut out = Vec::new();
     for (i, ch) in chans.iter().enumerate() {
@@ -314,6 +316,15 @@ pub(super) fn prepare(
         let tune = plan.channels[i].tune as f64;
         if !tune.is_finite() {
             return Err(format!("channels[{i}]: non-finite tune"));
+        }
+        if sval.get("sf2").is_some() {
+            total_out = total_out
+                .checked_add(frames)
+                .filter(|n| *n <= MAX_OUT)
+                .ok_or("sampler output frame limit exceeded")?;
+            out.push((ch_id, fonts.render(root, sval, plan, i)?));
+            mixes[i] = Some(0.0);
+            continue;
         }
         let s = parse_sampler(
             sval,

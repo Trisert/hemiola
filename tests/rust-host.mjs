@@ -218,7 +218,7 @@ try {
   mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   const tl = await call('tools/list');
   const names = tl.result.tools.map((t) => t.name);
-  assert(names.length === 18 && names.includes('engine_update') && names.includes('engine_update_check'), 'mcp tools/list');
+  assert(names.length === 19 && names.includes("soundfont_list") && names.includes('engine_update') && names.includes('engine_update_check'), 'mcp tools/list');
   const denied = await call('tools/call', {name:'engine_update',arguments:{action:'apply'}});
   assert(denied.result.isError && denied.result.content[0].text.includes('confirm:true'), 'update requires confirmation');
   const mcpGuide = await call('tools/call', { name: 'hemiola_guide', arguments: { topic: 'start' } });
