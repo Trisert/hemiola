@@ -410,7 +410,9 @@ impl Store {
         }
         let t0 = std::time::Instant::now();
         // Ensure cache exists.
-        let cache_hit = self.sessions.get(name).unwrap().pcm_cache.is_some()
+        // A sample file can change without a new source revision.
+        let cache_hit = !self.sessions[name].ir.as_ref().is_some_and(crate::render_plan::uses_samples)
+            && self.sessions.get(name).unwrap().pcm_cache.is_some()
             && self.sessions.get(name).unwrap().pcm_stem == Some(render_stem);
         let rendered_ms;
         let mut channels = if is_v2 { 2u16 } else { 1u16 };

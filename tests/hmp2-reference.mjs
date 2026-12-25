@@ -11,6 +11,51 @@ import { encodeWavStereo, packHmp2, renderHmp2, validateHmp2 } from '../lib/hmp2
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const silentProject={frames:256,flags:1,channels:[{}],fx:{},events:[],automations:[]};
 const pack=()=>packHmp2(silentProject);
+test('sampler zones, pitch, reverse loop, hybrid, confinement and native/WASM parity',async t=>{
+  if(!process.env.HEM_BIN||!process.env.HMP2_WASM) return t.skip('requires native and WASM');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hem-sample-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const src=path.join(dir,'probe.js'), packed=path.join(dir,'probe.hmp'), wav=path.join(dir,'out.wav');
+  const run=(...args)=>spawnSync(process.env.HEM_BIN,args,{encoding:'utf8',env:{...process.env,HEMIOLA_SAMPLES:dir}});
+  const file=path.join(dir,'probe.wav');
+  fs.writeFileSync(file,encodeWavStereo(Float32Array.from([0,.5,-.5,.25,.125,0].flatMap(x=>[x,x]))));
+  const zone={file:'probe.wav',low:69,root:69,start:1,end:5,reverse:true,loop:true};
+  function project(z,mix=0){
+    fs.writeFileSync(src,`// @hemiola 2
+const p=daw.project({title:'probe',tempo:120,bars:1})
+p.channel('a',{preset:'bell',sampler:{attack:0,release:0,synthMix:${mix},zones:[{file:'probe.wav',high:68},${JSON.stringify(z)}]}})
+p.pattern('test',{bars:1}).notes('a',[{beat:0,dur:0.25,note:'a4',vel:1}])
+p.clip('test',{bar:0})`);
+  }
+  function plan(z,mix){
+    project(z,mix);
+    const r=run('pack',src,'--strict','-o',packed);
+    assert.equal(r.status,0,r.stderr+r.stdout);
+    const b=fs.readFileSync(packed);
+    assert.equal(validateHmp2(b),0);
+    return b;
+  }
+  const b=plan(zone);
+  assert.equal(b.readUInt32LE(24),0);
+  const offset=b.readUInt32LE(160);
+  const samples=bytes=>Array.from({length:5},(_,i)=>bytes.readFloatLE(offset+i*4));
+  assert.deepEqual(samples(b),[.125,.25,-.5,.5,.125]);
+  const r=run('render',src,'-o',wav,'--strict');
+  assert.equal(r.status,0,r.stderr+r.stdout);
+  const {instance}=await WebAssembly.instantiate(fs.readFileSync(process.env.HMP2_WASM),{});
+  const actual=fs.readFileSync(wav),expected=encodeWavStereo(await renderHmp2(instance.exports,b));
+  assert.equal(actual.length,expected.length);
+  for(let i=44;i<actual.length;i+=2) assert(Math.abs(actual.readInt16LE(i)-expected.readInt16LE(i))<=1);
+  assert.deepEqual(samples(plan({...zone,root:57})),[.125,-.5,.125,-.5,.125]);
+  assert.equal(plan(zone,.5).readUInt32LE(24),1);
+  const bad=Buffer.from(b);bad.writeFloatLE(NaN,offset);
+  assert.equal(validateHmp2(bad),7);
+  fs.symlinkSync(file,path.join(dir,'alias.wav'));
+  for(const z of [{file:'../probe.wav'},{file:'alias.wav'},{file},{...zone,end:7},{...zone,foo:true}]){
+    project(z);
+    assert.notEqual(run('check',src,'--strict').status,0);
+  }
+});
 test('accent headroom survives the voice stage across all five engines',async t=>{
   if(!process.env.HMP2_WASM) return t.skip('set HMP2_WASM');
   const {instance}=await WebAssembly.instantiate(fs.readFileSync(process.env.HMP2_WASM),{});

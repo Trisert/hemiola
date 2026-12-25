@@ -37,7 +37,7 @@ pub fn render_project(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32) ->
     let version: u32 = h2_u16(buf,4)
     if h2_u32(buf, 0) != 0x32504D48u32 || (version != 1u32 && version != 2u32) { return 2 }
     let flags: u32 = h2_u16(buf, 6)
-    if flags > 3u32 { return 8 }
+    if flags > 7u32 { return 8 }
     let total: u64 = h2_u32(buf, 8).to_u64()
     let frames: u64 = h2_u32(buf, 12).to_u64()
     let sr: u32 = h2_u32(buf, 16)
@@ -58,6 +58,26 @@ pub fn render_project(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32) ->
     let end: u64 = au_off + ac * 16
     let ext: u64 = if version == 2u32 { end } else { 0u64 }
     if version == 2u32 { end += (channels.to_u64()+buses)*32u64 }
+    // Sample planes: absolute offsets in channel order, then packed mono floats.
+    let planes: u64 = end
+    if flags & 4u32 != 0u32 {
+        end += channels.to_u64()*4
+        if end > buf.len() { return 8 }
+        let count: u64 = 0
+        for i in 0..channels.to_u64() {
+            let offset: u64 = h2_u32(buf,planes+i*4).to_u64()
+            if offset != 0u64 {
+                if offset != end { return 2 }
+                count += frames
+                end += frames*4
+            }
+        }
+        if count == 0u64 || count > 16000000u64 { return 4 }
+        if end > buf.len() { return 2 }
+        for i in 0..count {
+            if !h2_between(h2_f32(buf,end-(i+1)*4),-128.0,128.0) { return 7 }
+        }
+    }
     let expected: u64 = h2_align8(end)
     if total != expected || total != buf.len() || total & 7u64 != 0u64 { return 2 }
     if !h2_zero(buf, end, total - end) { return 2 }
@@ -287,6 +307,10 @@ pub fn render_project(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32) ->
                 let cf: u32 = h2_u16(buf,cp+2)
                 let audible: bool = cf & 1u32 == 0u32 && (!has_solo || cf & 2u32 != 0u32) && (stem < 0 || ch == stem.to_u32())
                 if audible {
+                    if flags & 4u32 != 0u32 {
+                        let offset: u64 = h2_u32(buf,planes+ch.to_u64()*4).to_u64()
+                        if offset != 0u64 { chan_sample[ch.to_u64()] += h2_f32(buf,offset+frame*4) }
+                    }
                     let gain: f32 = lanes.value(ch,0u32,h2_f32(buf,cp+4))
                     let pan: f32 = lanes.value(ch,1u32,h2_f32(buf,cp+8))
                     let cutoff: f32 = lanes.value(ch,2u32,h2_f32(buf,cp+28))

@@ -1004,10 +1004,43 @@ impl RenderPlan {
     }
 }
 
+mod sampler;
+
+pub fn uses_samples(ir: &Value) -> bool {
+    ir["channels"].as_array().is_some_and(|chs| chs.iter().any(|c| c["params"].get("sampler").is_some()))
+}
+
+pub fn sample_root() -> Option<std::path::PathBuf> {
+    std::env::var_os("HEMIOLA_SAMPLES").filter(|p| !p.is_empty()).map(Into::into)
+        .or_else(|| std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join(".local/share/hemiola/samples")))
+}
+
 pub fn pack_project(ir: &Value) -> Result<Vec<u8>, String> {
     let ir = &crate::instruments::resolve(ir)?;
-    let mut bytes = RenderPlan::from_ir(ir)?.pack()?;
+    let mut plan = RenderPlan::from_ir(ir)?;
+    let planes = if uses_samples(ir) {
+        let root = sample_root().ok_or("Set HEMIOLA_SAMPLES to your sample library")?;
+        sampler::prepare(ir, &mut plan, &root)?
+    } else { Vec::new() };
+    let mut bytes = plan.pack()?;
     crate::routing::append(ir, &mut bytes)?;
+    if !planes.is_empty() {
+        bytes[6] |= 4;
+        let table = bytes.len();
+        bytes.resize(table + plan.channels.len()*4, 0);
+        for (index, pcm) in planes {
+            let offset = bytes.len() as u32;
+            put_u32(&mut bytes, table + index as usize * 4, offset);
+            bytes.reserve(pcm.len()*4);
+            for value in pcm {
+                if !(-128.0..=128.0).contains(&value) { return Err("sampler overload".into()); }
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let total = bytes.len().next_multiple_of(8);
+        bytes.resize(total, 0);
+        put_u32(&mut bytes, 8, total as u32);
+    }
     Ok(bytes)
 }
 
@@ -1092,7 +1125,7 @@ pub fn capabilities(ir: &Value) -> Value {
                             "resonance",
                             "tune",
                             "tuneSemitones",
-                            "attack", "decay", "sustain", "release", "delay", "delayFeedback", "delayMix",
+                            "attack", "decay", "sustain", "release", "delay", "delayFeedback", "delayMix", "sampler",
                         ]
                         .contains(&key.as_str())
                     {
@@ -1189,7 +1222,7 @@ pub fn capabilities(ir: &Value) -> Value {
             "frames": MAX_FRAMES
         },
         "supported": [
-            "16 preset ids and aliases",
+            "16 base instruments, 96 variants, PCM16 WAV sample zones, slices, loops, reverse and synthMix",
             "channel ADSR and echo, nested stereo buses with lowpass, drive and compressor",
             "channel mute/solo/gain/pan/macros/cutoff/resonance/tune/sends",
             "playlist repeat/transpose/gain/mute and deterministic bridge-compatible groove (swing/humanize/humanizeGain/accent)",

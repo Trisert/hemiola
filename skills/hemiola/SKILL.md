@@ -1,9 +1,13 @@
 ---
 name: hemiola
-description: Compose, render and iterate on songs with Hemiola (the `hem` CLI, Node or native Rust host), an agent-first Strudel-style pattern engine on PsychoScript + Blood. Use to write song scripts, produce WAV renders, preview in the browser workspace, or drive warm daemon sessions with snapshots, rollback and MCP tools.
+description: Update or roll back Hemiola ("Aggiorna Hemiola", "update Hemiola"), verify its MCP server, compose and render songs using hem, PsychoScript, Strudel, Blood, WAV samplers, sessions and snapshots.
 ---
 
 # Hemiola
+
+## Updating on request
+
+When asked “Aggiorna Hemiola” or “update Hemiola”, follow [the update procedure](references/update.md) immediately. Run the checks and the update, reconnect MCP and verify it. Never update during unrelated composition work. For a sampler project see [the sampler reference](references/sampler.md).
 
 Hemiola turns a **PsychoScript** song script (Strudel patterns + mini-notation) into timed events, rendered by **Blood** (`pkg/audio` voices, wasm32 or native cdylib) at 48 kHz.
 
@@ -13,7 +17,7 @@ Hemiola turns a **PsychoScript** song script (Strudel patterns + mini-notation) 
 
 ## Setup check
 
-The default host is the **native Rust host**: `cd rust && cargo build --release` (needs Rust 1.99.1 + Blood 0.0.19+ on PATH) → `rust/target/release/hem`, symlinked as `hem`. No Node/npm needed at runtime; full CLI, daemon/sessions/MCP/serve.
+The default host is the **native Rust host**: `cd rust && cargo build --release --locked` (needs Rust 1.99.1 + Blood 0.0.22 on PATH) → `rust/target/release/hem`, symlinked as `hem`. No Node/npm needed at runtime; full CLI, daemon/sessions/MCP/serve.
 
 The optional **Node host** (`bin/hem.mjs`) is the reference implementation and browser-runtime build tool: `npm --prefix runtime install && npm link`, or run `node <repo>/bin/hem.mjs`. It exposes the same `hem` CLI and JSON shapes.
 

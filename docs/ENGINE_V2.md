@@ -195,3 +195,7 @@ senza heap) e `release()` a fine gate. I drum nuovi sono ~40 righe ciascuno, `Co
 - **Semplicità**: niente bus routing arbitrario né automazione per-campione dei coefficienti filtro né
   lookahead limiter nella prima stesura: sono le semplificazioni rispetto alla proposta agy, scelte per stare
   nei budget di CPU/memoria e nella sintassi Blood; restano estendibili in HMP2 v2 via flags/reserved.
+
+### Optional PCM sample planes (DSP 2.3)
+
+Header flag `0x04` on either HMP2 version appends a table of `channelCount` little-endian u32 absolute byte offsets after the standard sections, including any v2 extension. Zero means no sample. Nonzero entries point to contiguous mono float32 planes in channel order, exactly `frames` values per plane, starting immediately after the table. Zero-pad the final size to 8 bytes. At least one plane is required; the total is limited to 16 million finite samples in [-128,128]. Older decoders reject the flag. Rust resolves local sample zones and renders the planes during packing. Blood adds them to synth output before the channel mixer in both native and WASM builds. Non-sampled projects retain their old layout.

@@ -96,7 +96,7 @@ pub fn render_project(ir: &Value, stem: i32) -> Result<Rendered, String> {
 
 pub fn render_packed(bytes: &[u8], stem: i32) -> Result<Rendered, String> {
     let header = bytes.get(..32).ok_or("truncated HMP2 header")?;
-    if &header[..4] != b"HMP2" || bytes.len() > 32 + 64 * 16 + 64 + 32 * 32 + MAX_EVENTS * 48 {
+    if &header[..4] != b"HMP2" || bytes.len() > 32 + 64 * 16 + 64 + 32 * 32 + MAX_EVENTS * 48 + 64_000_068 {
         return Err("invalid HMP2 buffer".into());
     }
     let frames = u32::from_le_bytes(header[12..16].try_into().unwrap()) as usize;

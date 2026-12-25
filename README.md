@@ -64,6 +64,12 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
 
 ![Hemiola UI](tests/screenshot.png)
 
+## Update Hemiola
+
+With the current skill installed, say **“Aggiorna Hemiola”** or **“Update Hemiola”** to your agent. For a native source installation on `main`, the agent runs `python3 scripts/update.py --apply`, refreshes the skill, reconnects MCP and checks `engine_info`. The updater stages a separate build, tests it and preserves the previous daemon. `--check` inspects Git; `--rollback` switches the executable back. [Prerequisites, release installs, session safety and recovery](skills/hemiola/references/update.md).
+
+DSP 2.3 supports [WAV samples, key zones, slices, loops, reverse and hybrid instruments](skills/hemiola/references/sampler.md).
+
 ## Install from a release (recommended)
 
 Download the tarball for your OS/arch from the [latest release](https://github.com/Trisert/hemiola/releases/latest):
