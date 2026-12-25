@@ -8,7 +8,7 @@ use std::time::Instant;
 
 pub const ENGINE_SR: u32 = 48000;
 
-const MAX_FRAMES: usize = 28_800_000;
+const MAX_FRAMES: usize = 43_200_000;
 const MAX_EVENTS: usize = 65_536;
 
 unsafe extern "C" {
@@ -125,7 +125,7 @@ fn render_buffer(packed: &[u8], frames: usize, stem: Option<i32>) -> Result<Rend
 
 fn render_inner(packed:&[u8],frames:usize,stem:Option<i32>,mut cache:Option<&mut Premaster>)->Result<Rendered,String>{
     if !(1..=MAX_FRAMES).contains(&frames) {
-        return Err(format!("render requires 1..={MAX_FRAMES} frames (10 minutes at 48 kHz)"));
+        return Err(format!("render requires 1..={MAX_FRAMES} frames (15 minutes at 48 kHz)"));
     }
     let sr = ENGINE_SR;
     let channels: u16 = if stem.is_some() { 2 } else { 1 };

@@ -1,10 +1,12 @@
 //! Backend-independent, bounded ProjectIR -> HMP2 render plan.
+mod unison;
+mod electronic;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_EVENTS: usize = 65_536;
 const MAX_AUTOMATION: usize = 65_536;
-const MAX_FRAMES: u64 = 28_800_000;
+const MAX_FRAMES: u64 = 43_200_000;
 const SAMPLE_RATE: f64 = 48_000.0;
 
 #[derive(Clone, Debug)]
@@ -386,7 +388,7 @@ impl RenderPlan {
         }
         let fr = (seconds * SAMPLE_RATE).round();
         if !fr.is_finite() || fr < 1.0 || fr > MAX_FRAMES as f64 {
-            return Err("duration exceeds HMP2 frame limit 1..28800000".into());
+            return Err("duration exceeds HMP2 frame limit 1..43200000".into());
         }
         let frames = fr as u32;
         let meta_swing = meta
@@ -1018,7 +1020,9 @@ pub fn sample_root() -> Option<std::path::PathBuf> {
 }
 
 pub fn pack_project(ir: &Value) -> Result<Vec<u8>, String> {
-    let ir = &crate::instruments::resolve(ir)?;
+    let mut resolved = crate::instruments::resolve(ir)?;
+    unison::expand(&mut resolved)?;
+    let ir = &resolved;
     let mut plan = RenderPlan::from_ir(ir)?;
     let motions=expression::prepare(ir,&mut plan)?;
     let planes = if uses_samples(ir) {
@@ -1030,6 +1034,7 @@ pub fn pack_project(ir: &Value) -> Result<Vec<u8>, String> {
     };
     let mut bytes = plan.pack()?;
     crate::routing::append(ir, &mut bytes)?;
+    electronic::apply(ir, &mut bytes)?;
     if !planes.is_empty() {
         let frames=plan.frames as usize;
         let paged=frames*planes.len()>32_000_000;
@@ -1144,7 +1149,7 @@ pub fn capabilities(ir: &Value) -> Value {
                             "resonance",
                             "tune",
                             "tuneSemitones",
-                            "attack", "decay", "sustain", "release", "delay", "delayFeedback", "delayMix", "sampler", "expression", "convolution",
+                            "unison", "autoPan", "filterMode", "sidechain", "attack", "decay", "sustain", "release", "delay", "delayFeedback", "delayMix", "sampler", "expression", "convolution",
                         ]
                         .contains(&key.as_str())
                     {

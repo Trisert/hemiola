@@ -619,6 +619,29 @@ function createDaw() {
       return proj;
     };
 
+    // Cubic control values in the target unit; time advances uniformly.
+    // Lower to ordinary points to preserve the ProjectIR and HMP2 layouts.
+    proj.automateCurve = function (target, from, to, controls, steps) {
+      if (!isObj(from) || !isObj(to) || !isNum(from.bar) || !isNum(to.bar) ||
+          from.bar < 0 || from.bar >= to.bar || !isNum(from.val) || !isNum(to.val))
+        fail('automateCurve: expected two increasing {bar,val} points');
+      if (!Array.isArray(controls) || controls.length !== 2 ||
+          !isNum(controls[0]) || !isNum(controls[1]))
+        fail('automateCurve: expected two control values');
+      const n = steps === undefined ? 32 : steps;
+      if (!isNum(n) || n < 2 || n > 256 || n % 1 !== 0)
+        fail('automateCurve: steps must be an integer from 2 to 256');
+      const points = [];
+      for (let i = 0; i <= n; i++) {
+        const t = i / n;
+        const u = 1 - t;
+        points.push({bar: i === n ? to.bar : from.bar + t * (to.bar - from.bar),
+          val: u*u*u*from.val + 3*u*u*t*controls[0] + 3*u*t*t*controls[1] + t*t*t*to.val,
+          curve: 'linear'});
+      }
+      return proj.automate(target, points);
+    };
+
     proj.automate = function (target, points) {
       if (typeof target !== 'string' || target.trim() === '') {
         fail('automate: target must be a non-empty string');

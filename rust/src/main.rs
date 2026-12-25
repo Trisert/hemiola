@@ -157,7 +157,7 @@ fn check_output(input: &str, output: &Path) -> Result<(), String> {
 }
 
 fn parse_stem(value: &str) -> Result<i32, String> {
-    value.parse::<i32>().ok().filter(|n| (0..16).contains(n)).ok_or_else(|| "--stem requires a channel index (0..15)".into())
+    value.parse::<i32>().ok().filter(|n| (0..256).contains(n)).ok_or_else(|| "--stem requires a channel index (0..255)".into())
 }
 
 fn cmd_render(args: &[String]) -> Result<(), String> {

@@ -4,7 +4,7 @@ use std::path::Path;
 
 pub fn info() -> Value {
     json!({"hostVersion":env!("CARGO_PKG_VERSION"),"protocol":1,
-           "backend":"Blood","bloodVersion":"0.0.23","dspVersion":"2.8.0","hmp2":[1,2],
+           "backend":"Blood","bloodVersion":"0.0.23","dspVersion":"2.9.0","hmp2":[1,2],
            "sampleRoot":render_plan::sample_root(),"sampler":"PCM16 WAV, SF2, SFZ, convolution",
            "projectChannels":2,"legacyChannels":1,"expression":true,"incrementalSamples":true,"catalogVersion":2,"nativeUpdater":true})
 }

@@ -287,7 +287,7 @@ pub fn HMix.channel(
         let v2: f32 = ic2 + a2 * ic1 + a3 * v3
         m.ch_ic1[cu] = mx_clamp(mx_denorm(2.0 * v1 - ic1), -32.0, 32.0)
         m.ch_ic2[cu] = mx_clamp(mx_denorm(2.0 * v2 - ic2), -32.0, 32.0)
-        x = v2
+        x = if cf & 16u32 != 0u32 { x - v2 - v1 / q } else if cf & 32u32 != 0u32 { v1 } else { v2 }
     }
     // Channel insert bit3: normalized tanh7 waveshaper saturation.
     if cf & 8u32 != 0u32 {

@@ -332,3 +332,14 @@ Sampled channels use 4,096-frame pages. Plain WAV, embedded and SFZ resampling c
 HMP2 keeps the original v1/v2 layout and flag 0x04 for up to 32 million dense plane frames. Larger native plans require DSP 2.8: mutually exclusive flag 0x08 selects a channel-major table of little-endian absolute u32 offsets, `channels × ceil(frames/4096)` entries. Zero means silence; populated pages contain 4,096 mono f32 samples including final padding. Offsets must advance contiguously or reference a prior aligned page. The total payload is bounded to 256,000,000 bytes. Do not send extended plans to older engines.
 
 Daemon renders compare the packed plan and requested stem before reusing a complete WAV mix. Static master-only edits can reuse one stereo pre-master (64 MiB maximum, separate from the 128 MiB final PCM cache and sample caches). `premasterReused` reports that path. Changes upstream of mastering, including automation, rebuild the mix; unaffected sample pages can still be reused. Files are revalidated on each render.
+
+### Native DSP 2.9 — electronic controls
+
+Native v2 supports up to 900 seconds at 48 kHz. Event, automation, sampler and memory budgets still apply. Use `song_validate` in strict mode with the target engine before rendering. Older hosts lack the new channel flags.
+
+- `unison:{voices:5,detuneCents:12,spread:0.7}` expands `va_pad` or `acid_bass` saws to 2–9 channels. Outer offsets are 0–100 cents and 0–1 pan units. Gain scales by 1/√N. Clones count toward physical channel, note and automation limits. The first voice retains its index; extra voices are appended. Stem indices select individual physical voices. Session event summaries describe the logical score.
+- `sidechain:{source:'key',depth:0.9,release:0.2}` ducks gain from the previous frame of a separate internal channel before inserts and fader. Attack is about 4 ms; release is 0.005–5 seconds, depth 0–1. Use a low fader for a silent trigger. Muted or stem-excluded keys produce no trigger. An unison key selects only its first physical voice. No external hardware input is opened.
+- `filterMode:'lowpass'|'bandpass'|'highpass'` uses the resonant channel filter. `autoPan:{rateHz:1,depth:0.6}` adds sinusoidal stereo motion at 0.01–20 Hz and depth 0–1.
+- `p.automateCurve('tone.cutoff',{bar:0,val:300},{bar:1,val:3000},[300,2900],16)` samples a cubic Bézier in value space over linear time, with 2–256 segments (default 32). Points count toward the automation budget.
+
+Run `node --test tests/electronic.mjs` with a release build for deterministic signal checks and duration boundary tests.

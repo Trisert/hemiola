@@ -14,7 +14,7 @@ const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 const MAX_SESSIONS: usize = 64;
 const MAX_SNAPSHOTS_PER_SESSION: usize = 16;
 const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
-const MAX_RENDER_SECONDS: f64 = 600.0;
+const MAX_RENDER_SECONDS: f64 = 900.0;
 const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone)]
