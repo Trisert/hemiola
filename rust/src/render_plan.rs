@@ -169,6 +169,7 @@ fn supported_send_keys(kind: usize) -> &'static [&'static str] {
             "timeMs",
             "time_ms",
             "delayTimeMs",
+            "cutoff",
             "timeBeats",
             "time_beats",
             "beats",
@@ -1003,7 +1004,9 @@ impl RenderPlan {
 }
 
 pub fn pack_project(ir: &Value) -> Result<Vec<u8>, String> {
-    RenderPlan::from_ir(ir)?.pack()
+    let mut bytes = RenderPlan::from_ir(ir)?.pack()?;
+    crate::routing::append(ir, &mut bytes)?;
+    Ok(bytes)
 }
 
 pub fn capabilities(ir: &Value) -> Value {
@@ -1085,6 +1088,7 @@ pub fn capabilities(ir: &Value) -> Value {
                             "resonance",
                             "tune",
                             "tuneSemitones",
+                            "attack", "decay", "sustain", "release", "delay", "delayFeedback", "delayMix",
                         ]
                         .contains(&key.as_str())
                     {
@@ -1107,25 +1111,9 @@ pub fn capabilities(ir: &Value) -> Value {
                     ));
                 }
             }
-            if let Some(bus) = ch
-                .get("bus")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                ignored.push(format!(
-                    "channels.{id}.bus={bus} (bus routing is not represented by HMP2)"
-                ));
-            }
         }
     }
-
-    if let Some(buses) = ir.pointer("/mixer/buses").and_then(Value::as_array) {
-        if !buses.is_empty() {
-            ignored.push(
-                "mixer.buses (bus routing/gain/pan/inserts are not represented by HMP2)".into(),
-            );
-        }
-    }
+    ignored.extend(crate::routing::ignored(ir));
 
     if let Some(master) = ir.pointer("/mixer/master").and_then(Value::as_object) {
         if let Some(g_db) = master.get("gainDb").and_then(Value::as_f64) {
@@ -1188,7 +1176,7 @@ pub fn capabilities(ir: &Value) -> Value {
     ignored.dedup();
     json!({
         "format": "HMP2",
-        "version": 1,
+        "version": if crate::routing::extended(ir) {2} else {1},
         "sampleRate": 48000,
         "limits": {
             "channels": [1, 16],
@@ -1198,6 +1186,7 @@ pub fn capabilities(ir: &Value) -> Value {
         },
         "supported": [
             "16 preset ids and aliases",
+            "channel ADSR and echo, nested stereo buses with lowpass, drive and compressor",
             "channel mute/solo/gain/pan/macros/cutoff/resonance/tune/sends",
             "playlist repeat/transpose/gain/mute and deterministic bridge-compatible groove (swing/humanize/humanizeGain/accent)",
             "deterministic event seeds",
@@ -1370,12 +1359,10 @@ mod tests {
         assert!((rd_f32(&buf, fx_off + 60) - db(-1.0) as f32).abs() < 1e-6);
 
         let ignored = capabilities(&ir)["ignored"].as_array().unwrap().clone();
-        assert!(ignored
-            .iter()
-            .any(|v| v.as_str() == Some("mixer.sends.echo.params.cutoff")));
-        assert!(ignored
-            .iter()
-            .any(|v| v.as_str() == Some("channels.lead.params.attack")));
+        assert_eq!(rd_u16(&buf,4),2);
+        assert_eq!(rd_f32(&buf,fx_off+28),3200.0);
+        assert_eq!(rd_f32(&buf,fx_off+64+4),0.05);
+        assert!(!ignored.iter().any(|v| matches!(v.as_str(),Some("mixer.sends.echo.params.cutoff" | "channels.lead.params.attack"))));
         assert!(ignored
             .iter()
             .any(|v| v.as_str().unwrap_or("").contains("mixer.sends.verb2")));

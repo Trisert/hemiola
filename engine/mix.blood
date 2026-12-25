@@ -111,6 +111,7 @@ fn mx_soft_limit(x: f32, ceiling: f32) -> f32 {
 }
 
 pub struct HMix {
+    routes: HRoutes
     left: f32
     right: f32
     channels: u64
@@ -163,7 +164,7 @@ pub struct HMix {
     comp_gr_db: f32
 }
 
-pub fn mix_new(buf: [u8], fx_off: u64, channels: u64) -> HMix {
+pub fn mix_new(buf: [u8], fx_off: u64, channels: u64, ext: u64, buses: u64) -> HMix {
     let n_ch: u64 = if channels < 1u64 { 1u64 } else { channels }
     let init_decay: f32 = mx_clamp(mx_f32(buf, fx_off), 0.2, 8.0)
     let init_predelay_ms: f32 = mx_clamp(mx_f32(buf, fx_off + 8u64), 0.0, 150.0)
@@ -185,6 +186,7 @@ pub fn mix_new(buf: [u8], fx_off: u64, channels: u64) -> HMix {
         left: 0.0,
         right: 0.0,
         channels: n_ch,
+        routes: routes_new(buf,ext,channels,buses,h2_f32(buf,fx_off+28)),
         bus_l: 0.0,
         bus_r: 0.0,
         rev_in_l: 0.0,
@@ -297,12 +299,12 @@ pub fn HMix.channel(
             x = x + dr * (wet - x)
         }
     }
+    x = m.routes.channel(ch,x)
     let ch_gain: f32 = mx_clamp(gain, 0.0, 2.0)
     let p_norm: f32 = (mx_clamp(pan, -1.0, 1.0) + 1.0) * 0.125
     let xl: f32 = x * ch_gain * mx_cos01(p_norm)
     let xr: f32 = x * ch_gain * mx_sin01(p_norm)
-    m.bus_l += xl
-    m.bus_r += xr
+    m.routes.route(ch,xl,xr)
     let sp_scale: f32 = 0.3 + 1.4 * mx_clamp(space, 0.0, 1.0)
     let sr: f32 = mx_clamp(rev * sp_scale, 0.0, 1.0)
     let sd: f32 = mx_clamp(delay * sp_scale, 0.0, 1.0)
@@ -443,7 +445,8 @@ pub fn HMix.finish(
     m.dly_lp_l = mx_denorm(m.dly_lp_l + 0.55 * (tap_l - m.dly_lp_l))
     m.dly_lp_r = mx_denorm(m.dly_lp_r + 0.55 * (tap_r - m.dly_lp_r))
     let fb: f32 = mx_clamp(feedback, 0.0, 0.82)
-    m.dly_l[dw] = (m.dly_in_l + m.dly_in_r) * 0.70710678 + m.dly_lp_r * fb
+    let (filtered_l,filtered_r) = m.routes.filter_delay(m.dly_in_l,m.dly_in_r)
+    m.dly_l[dw] = (filtered_l + filtered_r) * 0.70710678 + m.dly_lp_r * fb
     m.dly_r[dw] = m.dly_lp_l * fb
     m.dly_pos = (dw + 1u64) & 65535u64
 
@@ -499,8 +502,9 @@ pub fn HMix.finish(
     let mg_c: f32 = mx_clamp(mg, 0.0, 2.0)
     let rev_ret: f32 = mx_clamp(reverb_return, 0.0, 1.5)
     let dly_ret: f32 = mx_clamp(delay_return, 0.0, 1.5)
-    let out_l: f32 = (m.bus_l + rev_l * rev_ret + tap_l * dly_ret + cho_out_l * m.chorus_return) * mg_c
-    let out_r: f32 = (m.bus_r + rev_r * rev_ret + tap_r * dly_ret + cho_out_r * m.chorus_return) * mg_c
+    m.routes.finish()
+    let out_l: f32 = (m.routes.left + rev_l * rev_ret + tap_l * dly_ret + cho_out_l * m.chorus_return) * mg_c
+    let out_r: f32 = (m.routes.right + rev_r * rev_ret + tap_r * dly_ret + cho_out_r * m.chorus_return) * mg_c
 
     // 5. Master glue compressor (110 Hz sidechain HPF, stereo power-sum, 6 dB soft knee).
     let sc_l: f32 = mx_denorm(0.985704 * (m.comp_hp_l + out_l - m.comp_x1_l))

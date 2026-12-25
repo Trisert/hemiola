@@ -77,6 +77,14 @@ altrimenti 0..15), `20 seed u32` (0 = hash deterministico di indice/start/channe
 `4` limiti superati (C/E/A/frames); `5` stem fuori range; `6` eventi/automazione non ordinati;
 `7` preset/param/curve/enum invalido o reserved non zero; `8` flags sconosciuti. Su errore l'output non è letto.
 
+### Estensione HMP2 versione 2
+
+Il packer conserva la versione 1 per progetti senza estensioni. Per la versione 2, `u16` a offset 4 vale 2, `u16` a 22 è il numero B di bus (0..16) e il campo FX a +28 è il cutoff del delay condiviso (0 = bypass, altrimenti 20..20000 Hz). Dopo l’ultima automazione aggiungere `32*C + 32*B` byte, inclusi in `total_bytes`.
+
+- Estensione canale: +0 bus `u32`, +4 attack, +8 decay, +12 sustain, +16 release (−1 = default del preset, tempi 0..5 s, sustain 0..1), +20 delay 0..2 s, +24 feedback 0..0.9, +28 mix 0..1. Valori numerici `f32` salvo il bus. Il delay locale precede il pan e aggiunge il segnale ritardato al segnale diretto.
+- Bus: +0 parent `u32`, +4 flags `u32` (bit 0 = compressore), +8 gain lineare 0..4, +12 balance −1..1, +16 soglia −60..0 dB, +20 ratio 1..20, +24 cutoff 0 oppure 20..20000 Hz, +28 drive 0..1. Parametri `f32` dopo i flag.
+- `0xffffffff` indica il master. Ogni bus ha una sola uscita; gli ingressi possono essere multipli. Il piano ordina i figli prima dei genitori. Il decoder rifiuta riferimenti indietro, auto-riferimenti e indici fuori intervallo. Gli insert si applicano alla somma stereo del bus prima di gain e balance. I send condivisi ricevono i canali dopo il fader e prima dei bus. Gli stem attraversano i rispettivi bus e bypassano il compressore master.
+
 ## 2. API export e semantica stem
 
 ```blood

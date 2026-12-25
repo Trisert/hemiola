@@ -280,7 +280,9 @@ function createDaw() {
       let insert = {};
       if (o.insert !== undefined) insert = clonePlain(o.insert, where + ': insert');
       busIds[bid] = true;
-      state.buses.push({ id: bid, gainDb: gainDb, pan: pan, insert: insert });
+      const bus = { id: bid, gainDb: gainDb, pan: pan, insert: insert };
+      if (o.bus !== undefined) bus.bus = cleanId(o.bus, 'parent bus');
+      state.buses.push(bus);
       return proj;
     };
 
@@ -690,7 +692,7 @@ function createDaw() {
       const buses = [];
       for (let i = 0; i < state.buses.length; i++) {
         const b = state.buses[i];
-        buses.push({ id: b.id, gainDb: b.gainDb, pan: b.pan, insert: cloneValue(b.insert) });
+        buses.push(cloneValue(b));
       }
       const channels = [];
       for (let i = 0; i < state.channels.length; i++) {

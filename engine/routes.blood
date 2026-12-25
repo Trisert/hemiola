@@ -1,0 +1,379 @@
+namespace engine
+
+pub struct HRoutes {
+    left: f32
+    right: f32
+    channels: u64
+    buses: u64
+    // Per-channel bus routing and mono pre-pan delay line metadata.
+    ch_bus: Vec<u32>
+    ch_dly_off: Vec<u64>
+    ch_dly_len: Vec<u64>
+    ch_dly_pos: Vec<u64>
+    ch_dly_fb: Vec<f32>
+    ch_dly_mix: Vec<f32>
+    // Single packed delay buffer containing only channels with delay > 0 and mix > 0.
+    dly_buf: Vec<f32>
+    // Shared delay send stereo Cytomic TPT SVF lowpass state and coefficients.
+    dly_lp_on: bool
+    dly_a1: f32
+    dly_a2: f32
+    dly_a3: f32
+    dly_ic1_l: f32
+    dly_ic2_l: f32
+    dly_ic1_r: f32
+    dly_ic2_r: f32
+    // Per-bus stereo accumulators, routing, precomputed parameters, and insert FX state.
+    bus_l: Vec<f32>
+    bus_r: Vec<f32>
+    bus_parent: Vec<u32>
+    bus_flags: Vec<u32>
+    bus_gl: Vec<f32>
+    bus_gr: Vec<f32>
+    bus_thr: Vec<f32>
+    bus_slope: Vec<f32>
+    bus_lp_on: Vec<bool>
+    bus_a1: Vec<f32>
+    bus_a2: Vec<f32>
+    bus_a3: Vec<f32>
+    bus_ic1_l: Vec<f32>
+    bus_ic2_l: Vec<f32>
+    bus_ic1_r: Vec<f32>
+    bus_ic2_r: Vec<f32>
+    bus_drive: Vec<f32>
+    bus_drv_pre: Vec<f32>
+    bus_drv_inv: Vec<f32>
+    bus_comp_gr: Vec<f32>
+}
+
+pub fn routes_new(buf: [u8], ext: u64, channels: u64, buses: u64, delay_cutoff: f32) -> HRoutes {
+    let n_ch: u64 = channels
+    let n_bus: u64 = if ext == 0u64 { 0u64 } else { buses }
+    let ch_bus: Vec<u32> = Vec.new()
+    let ch_dly_off: Vec<u64> = Vec.new()
+    let ch_dly_len: Vec<u64> = Vec.new()
+    let ch_dly_pos: Vec<u64> = Vec.new()
+    let ch_dly_fb: Vec<f32> = Vec.new()
+    let ch_dly_mix: Vec<f32> = Vec.new()
+    let pool_len: u64 = 0u64
+    let ci: u64 = 0u64
+    while ci < n_ch {
+        if ext == 0u64 {
+            ch_bus.push(0xffffffffu32)
+            ch_dly_off.push(0u64)
+            ch_dly_len.push(0u64)
+            ch_dly_pos.push(0u64)
+            ch_dly_fb.push(0.35)
+            ch_dly_mix.push(0.3)
+        } else {
+            let p: u64 = ext + ci * 32u64
+            let bi_raw: u32 = mx_u32(buf, p)
+            let bi_val: u32 = if bi_raw == 0xffffffffu32 || bi_raw.to_u64() >= n_bus { 0xffffffffu32 } else { bi_raw }
+            let dly_sec: f32 = mx_clamp(mx_f32(buf, p + 20u64), 0.0, 2.0)
+            let fb: f32 = mx_clamp(mx_f32(buf, p + 24u64), 0.0, 0.9)
+            let mix: f32 = mx_clamp(mx_f32(buf, p + 28u64), 0.0, 1.0)
+            let dlen: u64 = 0u64
+            if dly_sec > 0.0 && mix > 0.0 {
+                let ns: u64 = (dly_sec * 48000.0 + 0.5).to_u64()
+                dlen = if ns > 96000u64 { 96000u64 } else { ns }
+            }
+            ch_bus.push(bi_val)
+            ch_dly_off.push(pool_len)
+            ch_dly_len.push(dlen)
+            ch_dly_pos.push(0u64)
+            ch_dly_fb.push(fb)
+            ch_dly_mix.push(mix)
+            pool_len += dlen
+        }
+        ci += 1u64
+    }
+    let dly_buf: Vec<f32> = if pool_len > 0u64 { Vec.filled(pool_len, 0.0) } else { Vec.new() }
+
+    let dly_lp_on: bool = delay_cutoff == delay_cutoff && delay_cutoff > 0.0
+    let dly_a1: f32 = 1.0
+    let dly_a2: f32 = 0.0
+    let dly_a3: f32 = 0.0
+    if dly_lp_on {
+        let g: f32 = mx_svf_g(mx_clamp(delay_cutoff, 20.0, 18000.0))
+        let k: f32 = 1.41421356
+        dly_a1 = 1.0 / (1.0 + g * (g + k))
+        dly_a2 = g * dly_a1
+        dly_a3 = g * dly_a2
+    }
+
+    let bus_l: Vec<f32> = if n_bus > 0u64 { Vec.filled(n_bus, 0.0) } else { Vec.new() }
+    let bus_r: Vec<f32> = if n_bus > 0u64 { Vec.filled(n_bus, 0.0) } else { Vec.new() }
+    let bus_parent: Vec<u32> = Vec.new()
+    let bus_flags: Vec<u32> = Vec.new()
+    let bus_gl: Vec<f32> = Vec.new()
+    let bus_gr: Vec<f32> = Vec.new()
+    let bus_thr: Vec<f32> = Vec.new()
+    let bus_slope: Vec<f32> = Vec.new()
+    let bus_lp_on: Vec<bool> = Vec.new()
+    let bus_a1: Vec<f32> = Vec.new()
+    let bus_a2: Vec<f32> = Vec.new()
+    let bus_a3: Vec<f32> = Vec.new()
+    let bus_ic1_l: Vec<f32> = Vec.new()
+    let bus_ic2_l: Vec<f32> = Vec.new()
+    let bus_ic1_r: Vec<f32> = Vec.new()
+    let bus_ic2_r: Vec<f32> = Vec.new()
+    let bus_drive: Vec<f32> = Vec.new()
+    let bus_drv_pre: Vec<f32> = Vec.new()
+    let bus_drv_inv: Vec<f32> = Vec.new()
+    let bus_comp_gr: Vec<f32> = Vec.new()
+
+    if n_bus > 0u64 {
+        let bus_base: u64 = ext + n_ch * 32u64
+        let bi: u64 = 0u64
+        while bi < n_bus {
+            let p: u64 = bus_base + bi * 32u64
+            let par_raw: u32 = mx_u32(buf, p)
+            let par_val: u32 = if par_raw == 0xffffffffu32 || par_raw.to_u64() <= bi || par_raw.to_u64() >= n_bus { 0xffffffffu32 } else { par_raw }
+            let flags: u32 = mx_u32(buf, p + 4u64)
+            let gain: f32 = mx_clamp(mx_f32(buf, p + 8u64), 0.0, 4.0)
+            let pan: f32 = mx_clamp(mx_f32(buf, p + 12u64), -1.0, 1.0)
+            let gl: f32 = gain * (if pan > 0.0 { 1.0 - pan } else { 1.0 })
+            let gr: f32 = gain * (if pan < 0.0 { 1.0 + pan } else { 1.0 })
+            let thr: f32 = mx_clamp(mx_f32(buf, p + 16u64), -60.0, 0.0)
+            let rat: f32 = mx_clamp(mx_f32(buf, p + 20u64), 1.0, 20.0)
+            let slope: f32 = 1.0 - 1.0 / rat
+            let lp_hz: f32 = mx_f32(buf, p + 24u64)
+            let lp_on: bool = lp_hz == lp_hz && lp_hz > 0.0
+            let a1: f32 = 1.0
+            let a2: f32 = 0.0
+            let a3: f32 = 0.0
+            if lp_on {
+                let g: f32 = mx_svf_g(mx_clamp(lp_hz, 20.0, 18000.0))
+                let k: f32 = 1.41421356
+                a1 = 1.0 / (1.0 + g * (g + k))
+                a2 = g * a1
+                a3 = g * a2
+            }
+            let dr: f32 = mx_clamp(mx_f32(buf, p + 28u64), 0.0, 1.0)
+            let drv_pre: f32 = 1.0 + 3.5 * dr
+            let drv_norm: f32 = mx_tanh7(drv_pre)
+            let drv_inv: f32 = if drv_norm > 1.0e-5 { 1.0 / drv_norm } else { 1.0 }
+
+            bus_parent.push(par_val)
+            bus_flags.push(flags)
+            bus_gl.push(gl)
+            bus_gr.push(gr)
+            bus_thr.push(thr)
+            bus_slope.push(slope)
+            bus_lp_on.push(lp_on)
+            bus_a1.push(a1)
+            bus_a2.push(a2)
+            bus_a3.push(a3)
+            bus_ic1_l.push(0.0)
+            bus_ic2_l.push(0.0)
+            bus_ic1_r.push(0.0)
+            bus_ic2_r.push(0.0)
+            bus_drive.push(dr)
+            bus_drv_pre.push(drv_pre)
+            bus_drv_inv.push(drv_inv)
+            bus_comp_gr.push(0.0)
+            bi += 1u64
+        }
+    }
+
+    HRoutes {
+        left: 0.0,
+        right: 0.0,
+        channels: n_ch,
+        buses: n_bus,
+        ch_bus: ch_bus,
+        ch_dly_off: ch_dly_off,
+        ch_dly_len: ch_dly_len,
+        ch_dly_pos: ch_dly_pos,
+        ch_dly_fb: ch_dly_fb,
+        ch_dly_mix: ch_dly_mix,
+        dly_buf: dly_buf,
+        dly_lp_on: dly_lp_on,
+        dly_a1: dly_a1,
+        dly_a2: dly_a2,
+        dly_a3: dly_a3,
+        dly_ic1_l: 0.0,
+        dly_ic2_l: 0.0,
+        dly_ic1_r: 0.0,
+        dly_ic2_r: 0.0,
+        bus_l: bus_l,
+        bus_r: bus_r,
+        bus_parent: bus_parent,
+        bus_flags: bus_flags,
+        bus_gl: bus_gl,
+        bus_gr: bus_gr,
+        bus_thr: bus_thr,
+        bus_slope: bus_slope,
+        bus_lp_on: bus_lp_on,
+        bus_a1: bus_a1,
+        bus_a2: bus_a2,
+        bus_a3: bus_a3,
+        bus_ic1_l: bus_ic1_l,
+        bus_ic2_l: bus_ic2_l,
+        bus_ic1_r: bus_ic1_r,
+        bus_ic2_r: bus_ic2_r,
+        bus_drive: bus_drive,
+        bus_drv_pre: bus_drv_pre,
+        bus_drv_inv: bus_drv_inv,
+        bus_comp_gr: bus_comp_gr,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HRoutes.begin(mut rt: HRoutes) {
+    rt.left = 0.0
+    rt.right = 0.0
+    let bi: u64 = 0u64
+    while bi < rt.buses {
+        rt.bus_l[bi] = 0.0
+        rt.bus_r[bi] = 0.0
+        bi += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HRoutes.channel(mut rt: HRoutes, ch: u32, x: f32) -> f32 {
+    let s: f32 = if x != x { 0.0 } else { x }
+    let cu: u64 = ch.to_u64()
+    if cu >= rt.channels { return s }
+    let dlen: u64 = rt.ch_dly_len[cu]
+    if dlen == 0u64 { return s }
+    let off: u64 = rt.ch_dly_off[cu]
+    let pos: u64 = rt.ch_dly_pos[cu]
+    let idx: u64 = off + pos
+    let tap: f32 = rt.dly_buf[idx]
+    let fb: f32 = rt.ch_dly_fb[cu]
+    let mix: f32 = rt.ch_dly_mix[cu]
+    rt.dly_buf[idx] = mx_clamp(mx_denorm(s + tap * fb), -32.0, 32.0)
+    pos += 1u64
+    if pos >= dlen { pos = 0u64 }
+    rt.ch_dly_pos[cu] = pos
+    s + tap * mix
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HRoutes.route(mut rt: HRoutes, ch: u32, l: f32, r: f32) {
+    let cu: u64 = ch.to_u64()
+    if cu >= rt.channels { return }
+    let sl: f32 = if l != l { 0.0 } else { l }
+    let sr: f32 = if r != r { 0.0 } else { r }
+    let bi: u32 = rt.ch_bus[cu]
+    if bi == 0xffffffffu32 || bi.to_u64() >= rt.buses {
+        rt.left += sl
+        rt.right += sr
+    } else {
+        let bu: u64 = bi.to_u64()
+        rt.bus_l[bu] += sl
+        rt.bus_r[bu] += sr
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HRoutes.finish(mut rt: HRoutes) {
+    let bi: u64 = 0u64
+    while bi < rt.buses {
+        let bl: f32 = rt.bus_l[bi]
+        let br: f32 = rt.bus_r[bi]
+        if bl != bl { bl = 0.0 }
+        if br != br { br = 0.0 }
+
+        // 1. Stereo Cytomic TPT SVF lowpass (Butterworth Q = 0.7071).
+        if rt.bus_lp_on[bi] {
+            let a1: f32 = rt.bus_a1[bi]
+            let a2: f32 = rt.bus_a2[bi]
+            let a3: f32 = rt.bus_a3[bi]
+            let ic1l: f32 = rt.bus_ic1_l[bi]
+            let ic2l: f32 = rt.bus_ic2_l[bi]
+            let v3l: f32 = bl - ic2l
+            let v1l: f32 = a1 * ic1l + a2 * v3l
+            let v2l: f32 = ic2l + a2 * ic1l + a3 * v3l
+            rt.bus_ic1_l[bi] = mx_clamp(mx_denorm(2.0 * v1l - ic1l), -32.0, 32.0)
+            rt.bus_ic2_l[bi] = mx_clamp(mx_denorm(2.0 * v2l - ic2l), -32.0, 32.0)
+            bl = v2l
+
+            let ic1r: f32 = rt.bus_ic1_r[bi]
+            let ic2r: f32 = rt.bus_ic2_r[bi]
+            let v3r: f32 = br - ic2r
+            let v1r: f32 = a1 * ic1r + a2 * v3r
+            let v2r: f32 = ic2r + a2 * ic1r + a3 * v3r
+            rt.bus_ic1_r[bi] = mx_clamp(mx_denorm(2.0 * v1r - ic1r), -32.0, 32.0)
+            rt.bus_ic2_r[bi] = mx_clamp(mx_denorm(2.0 * v2r - ic2r), -32.0, 32.0)
+            br = v2r
+        }
+
+        // 2. Normalized tanh7 stereo saturation.
+        let dr: f32 = rt.bus_drive[bi]
+        if dr > 0.0 {
+            let pre: f32 = rt.bus_drv_pre[bi]
+            let inv_n: f32 = rt.bus_drv_inv[bi]
+            let wl: f32 = mx_tanh7(bl * pre) * inv_n
+            let wr: f32 = mx_tanh7(br * pre) * inv_n
+            bl = bl + dr * (wl - bl)
+            br = br + dr * (wr - br)
+        }
+
+        // 3. Stereo-linked RMS compressor (6 dB soft knee, 10 ms attack / 120 ms release).
+        if (rt.bus_flags[bi] & 1u32) != 0u32 {
+            let env: f32 = mx_sqrt(0.5 * (bl * bl + br * br) + 1.0e-12)
+            let db: f32 = mx_log2(env) * 6.02059991
+            let thr: f32 = rt.bus_thr[bi]
+            let slope: f32 = rt.bus_slope[bi]
+            let over: f32 = db - thr
+            let target_gr: f32 = if over <= -3.0 {
+                0.0
+            } else if over >= 3.0 {
+                -over * slope
+            } else {
+                let u: f32 = over + 3.0
+                -slope * (u * u) * (1.0 / 12.0)
+            }
+            let cur_gr: f32 = rt.bus_comp_gr[bi]
+            let ball: f32 = if target_gr < cur_gr { 0.9979188 } else { 0.9998264 }
+            let next_gr: f32 = mx_denorm(target_gr + ball * (cur_gr - target_gr))
+            rt.bus_comp_gr[bi] = next_gr
+            let comp_g: f32 = audio.fast_exp2(next_gr * (1.0 / 6.02059991))
+            bl *= comp_g
+            br *= comp_g
+        }
+
+        // 4. Gain and stereo pan balance, then accumulate into parent bus or master.
+        bl *= rt.bus_gl[bi]
+        br *= rt.bus_gr[bi]
+        let par: u32 = rt.bus_parent[bi]
+        if par == 0xffffffffu32 || par.to_u64() <= bi || par.to_u64() >= rt.buses {
+            rt.left += bl
+            rt.right += br
+        } else {
+            let pu: u64 = par.to_u64()
+            rt.bus_l[pu] += bl
+            rt.bus_r[pu] += br
+        }
+        bi += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HRoutes.filter_delay(mut rt: HRoutes, l: f32, r: f32) -> (f32, f32) {
+    if !rt.dly_lp_on { return (l, r) }
+    let sl: f32 = if l != l { 0.0 } else { l }
+    let sr: f32 = if r != r { 0.0 } else { r }
+    let a1: f32 = rt.dly_a1
+    let a2: f32 = rt.dly_a2
+    let a3: f32 = rt.dly_a3
+    let ic1l: f32 = rt.dly_ic1_l
+    let ic2l: f32 = rt.dly_ic2_l
+    let v3l: f32 = sl - ic2l
+    let v1l: f32 = a1 * ic1l + a2 * v3l
+    let v2l: f32 = ic2l + a2 * ic1l + a3 * v3l
+    rt.dly_ic1_l = mx_clamp(mx_denorm(2.0 * v1l - ic1l), -32.0, 32.0)
+    rt.dly_ic2_l = mx_clamp(mx_denorm(2.0 * v2l - ic2l), -32.0, 32.0)
+
+    let ic1r: f32 = rt.dly_ic1_r
+    let ic2r: f32 = rt.dly_ic2_r
+    let v3r: f32 = sr - ic2r
+    let v1r: f32 = a1 * ic1r + a2 * v3r
+    let v2r: f32 = ic2r + a2 * ic1r + a3 * v3r
+    rt.dly_ic1_r = mx_clamp(mx_denorm(2.0 * v1r - ic1r), -32.0, 32.0)
+    rt.dly_ic2_r = mx_clamp(mx_denorm(2.0 * v2r - ic2r), -32.0, 32.0)
+    (v2l, v2r)
+}

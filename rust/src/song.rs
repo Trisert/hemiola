@@ -191,6 +191,9 @@ pub fn compile_session(source: &str) -> Result<(Value, Option<Value>), CompileEr
     }
     if is_v2_source(source) {
         let ir = compile_ir_detailed(source)?;
+        crate::render_plan::pack_project(&ir).map_err(|message| CompileError {
+            kind: "RenderPlanError".into(), message, location: None,
+        })?;
         return crate::bridge::ir_to_song(&ir).map(|song| (song, Some(ir))).map_err(|e| CompileError {
             kind: "BridgeError".into(),
             message: e,

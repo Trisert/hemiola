@@ -34,7 +34,8 @@ fn h2_lane_key(target: u32, param: u32) -> u32 { target * 32 + param }
 @export("render_project")
 pub fn render_project(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32) -> u32 {
     if buf.len() < 32 { return 2 }
-    if h2_u32(buf, 0) != 0x32504D48u32 || h2_u16(buf, 4) != 1u32 { return 2 }
+    let version: u32 = h2_u16(buf,4)
+    if h2_u32(buf, 0) != 0x32504D48u32 || (version != 1u32 && version != 2u32) { return 2 }
     let flags: u32 = h2_u16(buf, 6)
     if flags > 3u32 { return 8 }
     let total: u64 = h2_u32(buf, 8).to_u64()
@@ -44,7 +45,9 @@ pub fn render_project(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32) ->
     let reserved: u32 = h2_u16(buf, 22)
     let ec: u64 = h2_u32(buf, 24).to_u64()
     let ac: u64 = h2_u32(buf, 28).to_u64()
-    if reserved != 0u32 { return 2 }
+    if version == 1u32 && reserved != 0u32 { return 2 }
+    let buses: u64 = reserved.to_u64()
+    if buses > 16u64 { return 4 }
     if channels < 1u32 || channels > 16u32 || ec > 65536u64 || ac > 65536u64 || frames < 1u64 || frames > 28800000u64 { return 4 }
     if sr != 48000u32 || sample_rate != 48000u32 { return 3 }
     if out.len() != frames * 2u64 { return 1 }
@@ -53,10 +56,40 @@ pub fn render_project(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32) ->
     let ev_off: u64 = fx_off + 64
     let au_off: u64 = ev_off + ec * 32
     let end: u64 = au_off + ac * 16
+    let ext: u64 = if version == 2u32 { end } else { 0u64 }
+    if version == 2u32 { end += (channels.to_u64()+buses)*32u64 }
     let expected: u64 = h2_align8(end)
     if total != expected || total != buf.len() || total & 7u64 != 0u64 { return 2 }
     if !h2_zero(buf, end, total - end) { return 2 }
 
+    if ext != 0u64 {
+        let ci: u64 = 0
+        while ci < channels.to_u64() {
+            let p: u64 = ext + ci*32
+            let route: u32 = h2_u32(buf,p)
+            if route != 0xffffffffu32 && route.to_u64() >= buses { return 7 }
+            let j: u64 = 4
+            while j <= 16 {
+                let a: f32 = h2_f32(buf,p+j)
+                let hi: f32 = if j == 12 { 1.0 } else { 5.0 }
+                if a != -1.0 && !h2_between(a,0.0,hi) { return 7 }
+                j += 4
+            }
+            if !h2_between(h2_f32(buf,p+20),0.0,2.0) || !h2_between(h2_f32(buf,p+24),0.0,0.9) || !h2_between(h2_f32(buf,p+28),0.0,1.0) { return 7 }
+            ci += 1
+        }
+        let bi: u64 = 0
+        while bi < buses {
+            let p: u64 = ext + (channels.to_u64()+bi)*32
+            let parent: u32 = h2_u32(buf,p)
+            if parent != 0xffffffffu32 && (parent.to_u64() <= bi || parent.to_u64() >= buses) { return 7 }
+            let fc: f32 = h2_f32(buf,p+24)
+            if h2_u32(buf,p+4)>1u32 || !h2_between(h2_f32(buf,p+8),0.0,4.0) || !h2_between(h2_f32(buf,p+12),-1.0,1.0) ||
+               !h2_between(h2_f32(buf,p+16),-60.0,0.0) || !h2_between(h2_f32(buf,p+20),1.0,20.0) ||
+               (fc != 0.0 && !h2_between(fc,20.0,20000.0)) || !h2_between(h2_f32(buf,p+28),0.0,1.0) { return 7 }
+            bi += 1
+        }
+    }
     // Channel rows: validate every field and all reserved bytes before render.
     let c: u32 = 0
     while c < channels {
@@ -80,7 +113,7 @@ pub fn render_project(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32) ->
     if !h2_between(h2_f32(buf,f),0.2,8.0) || !h2_between(h2_f32(buf,f+4),0.0,1.0) ||
        !h2_between(h2_f32(buf,f+8),0.0,150.0) || !h2_between(h2_f32(buf,f+12),0.0,1.5) ||
        !h2_between(h2_f32(buf,f+16),20.0,1300.0) || !h2_between(h2_f32(buf,f+20),0.0,0.82) ||
-       !h2_between(h2_f32(buf,f+24),0.0,1.5) || h2_u32(buf,f+28) != 0u32 ||
+       !h2_between(h2_f32(buf,f+24),0.0,1.5) || (h2_u32(buf,f+28) != 0u32 && (ext == 0u64 || !h2_between(h2_f32(buf,f+28),20.0,20000.0))) ||
        !h2_between(h2_f32(buf,f+32),0.05,8.0) || !h2_between(h2_f32(buf,f+36),0.0,2.0) ||
        !h2_between(h2_f32(buf,f+40),0.0,1.0) || !h2_between(h2_f32(buf,f+44),0.0,1.5) ||
        !h2_between(h2_f32(buf,f+48),0.0,2.0) || !h2_between(h2_f32(buf,f+52),-30.0,0.0) ||
@@ -161,7 +194,7 @@ pub fn render_project(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32) ->
         vi += 1
     }
     let lanes: HLanes = lanes_new(buf, au_off, ac, channels.to_u64())
-    let mixer: HMix = mix_new(buf, fx_off, channels.to_u64())
+    let mixer: HMix = mix_new(buf, fx_off, channels.to_u64(),ext,buses)
     let chan_sample: Vec<f32> = Vec.filled(channels.to_u64(), 0.0)
     let has_solo: bool = false
     let solo_scan: u32 = 0
@@ -178,6 +211,7 @@ pub fn render_project(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32) ->
         let block_end: u64 = if block + 128u64 < frames { block + 128u64 } else { frames }
         let frame: u64 = block
         while frame < block_end {
+            mixer.routes.begin()
             lanes.advance(buf, frame)
             let ci: u32 = 0
             while ci < channels { chan_sample[ci.to_u64()] = 0.0; ci += 1 }
@@ -219,6 +253,10 @@ pub fn render_project(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32) ->
                     let bright: f32 = lanes.value(ch,4u32,h2_f32(buf,cp+12))
                     let punch: f32 = lanes.value(ch,6u32,h2_f32(buf,cp+20))
                     voices[slot].hv_trigger(preset,freq,h2_f32(buf,ep+12),seed,bright,punch)
+                    if ext != 0u64 {
+                        let xp: u64 = ext + ch.to_u64()*32
+                        voices[slot].hv_envelope(h2_f32(buf,xp+4),h2_f32(buf,xp+8),h2_f32(buf,xp+12),h2_f32(buf,xp+16))
+                    }
                     slot_start[slot] = frame
                     slot_gate[slot] = h2_u32(buf,ep).to_u64() + h2_u32(buf,ep+4).to_u64()
                     slot_ch[slot] = ch
