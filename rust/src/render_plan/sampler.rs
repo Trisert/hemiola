@@ -6,6 +6,7 @@ use std::path::Path;
 pub(crate) mod acoustic;
 pub(crate) mod reuse;
 pub(crate) mod sf2;
+mod spectral;
 mod wav;
 use std::sync::Arc;
 
@@ -473,6 +474,7 @@ pub(super) fn prepare(
     let mut jobs = Vec::new();
     let mut work = 0usize;
     let mut fonts = sf2::Library::new();
+    let mut spectral_frames = 0usize;
     let mut mixes = vec![None; plan.channels.len()];
     let mut out = Vec::new();
     for (i, ch) in chans.iter().enumerate() {
@@ -500,7 +502,21 @@ pub(super) fn prepare(
             sval
         };
         let mut assets = Vec::new();
-        let parsed = if sval.get("sf2").is_some() {
+        let spectral = if sval.get("spectral").is_some() {
+            spectral_frames += frames;
+            if spectral_frames > 64_000_000 {
+                return Err("spectral project exceeds 64M frames".into());
+            }
+            let data = spectral::load(root, sval)?;
+            assets.push(blake3::hash(&data));
+            Some(data)
+        } else {
+            None
+        };
+        let parsed = if spectral.is_some() {
+            mixes[i] = Some(0.);
+            None
+        } else if sval.get("sf2").is_some() {
             assets.push(fonts.fingerprint(root, sval)?);
             mixes[i] = Some(0.0);
             None
@@ -547,7 +563,11 @@ pub(super) fn prepare(
             })?;
             dense
         } else {
-            fonts.render(root, sval, plan, i)?
+            if let Some(data) = spectral {
+                spectral::render(&data, sval, plan, i)?
+            } else {
+                fonts.render(root, sval, plan, i)?
+            }
         };
         if let Some(m) = motion {
             super::vibrato::apply(&mut buf, &m.starts, m.cents, m.hz, m.delay);

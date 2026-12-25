@@ -1246,7 +1246,7 @@ pub fn capabilities(ir: &Value) -> Value {
             "frames": MAX_FRAMES
         },
         "supported": [
-            "16 base instruments, 96 variants, 7 acoustic instruments, SF2, SFZ regions, convolution, expression (articulation, phrasing, sampler vibrato), PCM16 WAV sample zones, slices, loops, reverse and synthMix",
+            "16 base instruments, 96 variants, 7 acoustic instruments, HSP1 additive resynthesis, SF2, SFZ regions, convolution, expression (articulation, phrasing, sampler vibrato), PCM16 WAV sample zones, slices, loops, reverse and synthMix",
             "channel ADSR and echo, nested stereo buses with lowpass, drive and compressor",
             "channel mute/solo/gain/pan/macros/cutoff/resonance/tune/sends",
             "playlist repeat/transpose/gain/mute and deterministic bridge-compatible groove (swing/humanize/humanizeGain/accent)",
