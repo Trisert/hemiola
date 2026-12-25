@@ -11,6 +11,20 @@ import { encodeWavStereo, packHmp2, renderHmp2, validateHmp2 } from '../lib/hmp2
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const silentProject={frames:256,flags:1,channels:[{}],fx:{},events:[],automations:[]};
 const pack=()=>packHmp2(silentProject);
+test('accent headroom survives the voice stage across all five engines',async t=>{
+  if(!process.env.HMP2_WASM) return t.skip('set HMP2_WASM');
+  const {instance}=await WebAssembly.instantiate(fs.readFileSync(process.env.HMP2_WASM),{});
+  for(const preset of [0,6,8,10,13]){
+    const energy=async gain=>{
+      const plan=packHmp2({frames:12000,channels:[{preset,gain:0.15}],
+        events:[{startFrame:0,lengthFrames:9600,freqHz:220,gain,channel:0,presetOverride:65535,seed:123}]});
+      const pcm=await renderHmp2(instance.exports,plan,{stem:0});
+      return pcm.reduce((sum,x)=>sum+x*x,0);
+    };
+    const normal=await energy(1), accented=await energy(1.25);
+    assert(normal>0 && accented>normal*1.1,`preset ${preset}: ${normal} -> ${accented}`);
+  }
+});
 const mutation=(offset,fn)=>{const b=pack();fn(b);return b;};
 const silentV2Source=`// @hemiola 2
 const p = daw.project({ title: 'HMP2 silent fixture', tempo: 120, bars: 1 })

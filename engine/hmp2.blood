@@ -252,10 +252,12 @@ pub fn render_project(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32) ->
             if seed == 0u32 { seed = (event_cursor.to_u32()+1u32) ^ (frame.to_u32()<<5) ^ (ch<<24) }
                     let bright: f32 = lanes.value(ch,4u32,h2_f32(buf,cp+12))
                     let punch: f32 = lanes.value(ch,6u32,h2_f32(buf,cp+20))
-                    voices[slot].hv_trigger(preset,freq,h2_f32(buf,ep+12),seed,bright,punch)
+                    let velocity: f32 = h2_f32(buf,ep+12)
                     if ext != 0u64 {
                         let xp: u64 = ext + ch.to_u64()*32
-                        voices[slot].hv_envelope(h2_f32(buf,xp+4),h2_f32(buf,xp+8),h2_f32(buf,xp+12),h2_f32(buf,xp+16))
+                        voices[slot].hv_trigger(preset,freq,velocity,seed,bright,punch,h2_f32(buf,xp+4),h2_f32(buf,xp+8),h2_f32(buf,xp+12),h2_f32(buf,xp+16))
+                    } else {
+                        voices[slot].hv_trigger(preset,freq,velocity,seed,bright,punch,-1.0,-1.0,-1.0,-1.0)
                     }
                     slot_start[slot] = frame
                     slot_gate[slot] = h2_u32(buf,ep).to_u64() + h2_u32(buf,ep+4).to_u64()
