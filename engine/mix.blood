@@ -1,0 +1,547 @@
+namespace engine
+
+@budget(max_heap_allocs: 0)
+fn mx_u32(b: [u8], p: u64) -> u32 {
+    b[p].to_u32() | (b[p + 1u64].to_u32() << 8) | (b[p + 2u64].to_u32() << 16) | (b[p + 3u64].to_u32() << 24)
+}
+
+@budget(max_heap_allocs: 0)
+fn mx_f32(b: [u8], p: u64) -> f32 {
+    f32.from_bits(mx_u32(b, p))
+}
+
+@budget(max_heap_allocs: 0)
+fn mx_clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if x != x { lo } else if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+@budget(max_heap_allocs: 0)
+fn mx_denorm(x: f32) -> f32 {
+    if x != x || x.abs() < 1.0e-18 { 0.0 } else { x }
+}
+
+@budget(max_heap_allocs: 0)
+fn mx_sin01(phase: f32) -> f32 {
+    let p: f32 = phase
+    let k: u32 = 0u32
+    while p >= 1.0 && k < 8u32 { p -= 1.0; k += 1u32 }
+    while p < 0.0 && k < 8u32 { p += 1.0; k += 1u32 }
+    if p != p || p >= 1.0 || p < 0.0 { p = 0.0 }
+    let sign: f32 = 1.0
+    if p > 0.5 { sign = -1.0; p = p - 0.5 }
+    if p > 0.25 { p = 0.5 - p }
+    let w: f32 = p * 6.283185307179586
+    let w2: f32 = w * w
+    let s: f32 = w * (1.0 - w2 * (0.16666667 - w2 * (0.008333333 - w2 * (0.0001984127 - w2 * 0.000002755732))))
+    sign * s
+}
+
+@budget(max_heap_allocs: 0)
+fn mx_cos01(phase: f32) -> f32 {
+    mx_sin01(phase + 0.25)
+}
+
+@budget(max_heap_allocs: 0)
+fn mx_tanh7(x: f32) -> f32 {
+    if x != x { return 0.0 }
+    if x >= 3.5 { return 1.0 }
+    if x <= -3.5 { return -1.0 }
+    let x2: f32 = x * x
+    let num: f32 = x * (945.0 + x2 * (105.0 + x2))
+    let den: f32 = 945.0 + x2 * (420.0 + x2 * 15.0)
+    mx_clamp(num / den, -1.0, 1.0)
+}
+
+@budget(max_heap_allocs: 0)
+fn mx_sqrt(x: f32) -> f32 {
+    if x != x || x <= 0.0 { return 0.0 }
+    let s: f32 = x
+    let scale: f32 = 1.0
+    let k: u32 = 0u32
+    while s >= 4.0 && k < 64u32 { s = s * 0.25; scale = scale * 2.0; k += 1u32 }
+    while s < 0.25 && k < 64u32 { s = s * 4.0; scale = scale * 0.5; k += 1u32 }
+    if k >= 64u32 { return 0.0 }
+    let g: f32 = 0.5 * s + 0.5
+    g = 0.5 * (g + s / g)
+    g = 0.5 * (g + s / g)
+    g = 0.5 * (g + s / g)
+    g = 0.5 * (g + s / g)
+    g * scale
+}
+
+@budget(max_heap_allocs: 0)
+fn mx_log2(x: f32) -> f32 {
+    if x != x || x <= 1.0e-12 { return -39.863137 }
+    let m: f32 = x
+    let e: f32 = 0.0
+    let k: u32 = 0u32
+    while m >= 2.0 && k < 64u32 { m = m * 0.5; e += 1.0; k += 1u32 }
+    while m < 1.0 && k < 64u32 { m = m * 2.0; e -= 1.0; k += 1u32 }
+    let t: f32 = (m - 1.0) / (m + 1.0)
+    let t2: f32 = t * t
+    let poly: f32 = 1.0 + t2 * (0.33333334 + t2 * (0.2 + t2 * (0.14285715 + t2 * 0.11111111)))
+    let ln_m: f32 = 2.0 * t * poly
+    e + ln_m * 1.44269504
+}
+
+@budget(max_heap_allocs: 0)
+fn mx_hermite4(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
+    let c0: f32 = y1
+    let c1: f32 = 0.5 * (y2 - y0)
+    let c2: f32 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3
+    let c3: f32 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
+    ((c3 * t + c2) * t + c1) * t + c0
+}
+
+@budget(max_heap_allocs: 0)
+fn mx_svf_g(cutoff_hz: f32) -> f32 {
+    let fc: f32 = mx_clamp(cutoff_hz, 20.0, 18000.0)
+    let p: f32 = fc * (1.0 / 96000.0)
+    let s: f32 = mx_sin01(p)
+    let c: f32 = mx_cos01(p)
+    if c < 1.0e-5 { 1.0 } else { s / c }
+}
+
+@budget(max_heap_allocs: 0)
+fn mx_soft_limit(x: f32, ceiling: f32) -> f32 {
+    if x != x { return 0.0 }
+    let ceil: f32 = mx_clamp(ceiling, 0.5, 0.98)
+    let y: f32 = x / (1.0 + 0.35 * x.abs())
+    mx_clamp(y, -ceil, ceil)
+}
+
+pub struct HMix {
+    left: f32
+    right: f32
+    channels: u64
+    bus_l: f32
+    bus_r: f32
+    rev_in_l: f32
+    rev_in_r: f32
+    dly_in_l: f32
+    dly_in_r: f32
+    cho_in_l: f32
+    cho_in_r: f32
+    chorus_return: f32
+    // Per-channel Cytomic TPT SVF insert state and cached coefficients.
+    ch_ic1: Vec<f32>
+    ch_ic2: Vec<f32>
+    ch_a1: Vec<f32>
+    ch_a2: Vec<f32>
+    ch_a3: Vec<f32>
+    ch_last_fc: Vec<f32>
+    ch_last_q: Vec<f32>
+    // Stereo predelay (8192) + 4 allpass diffusers (4 x 512) + 8-line Householder FDN (8 x 8192).
+    rev_pre_l: Vec<f32>
+    rev_pre_r: Vec<f32>
+    rev_pre_pos: u64
+    rev_pre_samples: u64
+    rev_diff: Vec<f32>
+    rev_diff_pos: u64
+    rev_tank: Vec<f32>
+    rev_pos: u64
+    rev_lp: Vec<f32>
+    rev_g: Vec<f32>
+    rev_last_decay: f32
+    // Stereo ping-pong delay (2 x 65536).
+    dly_l: Vec<f32>
+    dly_r: Vec<f32>
+    dly_pos: u64
+    dly_time_sm: f32
+    dly_lp_l: f32
+    dly_lp_r: f32
+    // Stereo 3-phase ensemble chorus (2 x 2048).
+    cho_l: Vec<f32>
+    cho_r: Vec<f32>
+    cho_pos: u64
+    cho_phase: f32
+    // Master glue compressor state (sidechain 110 Hz HPF + dB gain reduction).
+    comp_x1_l: f32
+    comp_x1_r: f32
+    comp_hp_l: f32
+    comp_hp_r: f32
+    comp_gr_db: f32
+}
+
+pub fn mix_new(buf: [u8], fx_off: u64, channels: u64) -> HMix {
+    let n_ch: u64 = if channels < 1u64 { 1u64 } else { channels }
+    let init_decay: f32 = mx_clamp(mx_f32(buf, fx_off), 0.2, 8.0)
+    let init_predelay_ms: f32 = mx_clamp(mx_f32(buf, fx_off + 8u64), 0.0, 150.0)
+    let pd_s: u64 = (init_predelay_ms * 48.0).to_u64()
+    let rev_pre_samples: u64 = if pd_s > 7200u64 { 7200u64 } else { pd_s }
+    let init_dly_ms: f32 = mx_clamp(mx_f32(buf, fx_off + 16u64), 20.0, 1300.0)
+    let chorus_return: f32 = mx_clamp(mx_f32(buf, fx_off + 44u64), 0.0, 1.5)
+    let rev_g: Vec<f32> = Vec.filled(8u64, 0.0)
+    let rk: f32 = -9.96578428 / (48000.0 * init_decay)
+    rev_g[0u64] = mx_clamp(audio.fast_exp2(rk * 1117.0), 0.0, 0.995)
+    rev_g[1u64] = mx_clamp(audio.fast_exp2(rk * 1361.0), 0.0, 0.995)
+    rev_g[2u64] = mx_clamp(audio.fast_exp2(rk * 1609.0), 0.0, 0.995)
+    rev_g[3u64] = mx_clamp(audio.fast_exp2(rk * 1877.0), 0.0, 0.995)
+    rev_g[4u64] = mx_clamp(audio.fast_exp2(rk * 2143.0), 0.0, 0.995)
+    rev_g[5u64] = mx_clamp(audio.fast_exp2(rk * 2411.0), 0.0, 0.995)
+    rev_g[6u64] = mx_clamp(audio.fast_exp2(rk * 2699.0), 0.0, 0.995)
+    rev_g[7u64] = mx_clamp(audio.fast_exp2(rk * 2971.0), 0.0, 0.995)
+    HMix {
+        left: 0.0,
+        right: 0.0,
+        channels: n_ch,
+        bus_l: 0.0,
+        bus_r: 0.0,
+        rev_in_l: 0.0,
+        rev_in_r: 0.0,
+        dly_in_l: 0.0,
+        dly_in_r: 0.0,
+        cho_in_l: 0.0,
+        cho_in_r: 0.0,
+        chorus_return: chorus_return,
+        ch_ic1: Vec.filled(n_ch, 0.0),
+        ch_ic2: Vec.filled(n_ch, 0.0),
+        ch_a1: Vec.filled(n_ch, 1.0),
+        ch_a2: Vec.filled(n_ch, 0.0),
+        ch_a3: Vec.filled(n_ch, 0.0),
+        ch_last_fc: Vec.filled(n_ch, -1.0),
+        ch_last_q: Vec.filled(n_ch, -1.0),
+        rev_pre_l: Vec.filled(8192u64, 0.0),
+        rev_pre_r: Vec.filled(8192u64, 0.0),
+        rev_pre_pos: 0u64,
+        rev_pre_samples: rev_pre_samples,
+        rev_diff: Vec.filled(2048u64, 0.0),
+        rev_diff_pos: 0u64,
+        rev_tank: Vec.filled(65536u64, 0.0),
+        rev_pos: 0u64,
+        rev_lp: Vec.filled(8u64, 0.0),
+        rev_g: rev_g,
+        rev_last_decay: init_decay,
+        dly_l: Vec.filled(65536u64, 0.0),
+        dly_r: Vec.filled(65536u64, 0.0),
+        dly_pos: 0u64,
+        dly_time_sm: init_dly_ms * 48.0,
+        dly_lp_l: 0.0,
+        dly_lp_r: 0.0,
+        cho_l: Vec.filled(2048u64, 0.0),
+        cho_r: Vec.filled(2048u64, 0.0),
+        cho_pos: 0u64,
+        cho_phase: 0.0,
+        comp_x1_l: 0.0,
+        comp_x1_r: 0.0,
+        comp_hp_l: 0.0,
+        comp_hp_r: 0.0,
+        comp_gr_db: 0.0,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HMix.channel(
+    mut m: HMix,
+    ch: u32,
+    sample: f32,
+    gain: f32,
+    pan: f32,
+    bright: f32,
+    drive: f32,
+    punch: f32,
+    space: f32,
+    cutoff: f32,
+    res: f32,
+    rev: f32,
+    delay: f32,
+    chorus: f32,
+    cf: u32
+) {
+    let cu: u64 = ch.to_u64()
+    if cu >= m.channels { return }
+    let x: f32 = if sample != sample { 0.0 } else { mx_clamp(sample, -8.0, 8.0) }
+    let br: f32 = mx_clamp(bright, 0.0, 1.0)
+    let pu: f32 = mx_clamp(punch, 0.0, 1.0)
+    // Channel insert bit2: Cytomic TPT SVF low-pass filter.
+    if cf & 4u32 != 0u32 {
+        let base_fc: f32 = if cutoff > 0.0 {
+            cutoff * audio.fast_exp2((br - 0.5) * 1.5)
+        } else {
+            180.0 * audio.fast_exp2(br * 6.3)
+        }
+        let fc: f32 = mx_clamp(base_fc, 20.0, 18000.0)
+        let r_norm: f32 = if res >= 0.0 { mx_clamp(res, 0.0, 1.0) } else { 0.18 + 0.14 * pu }
+        let q: f32 = mx_clamp(0.5 + 7.5 * r_norm * r_norm, 0.5, 8.0)
+        if (fc - m.ch_last_fc[cu]).abs() > 0.5 || (q - m.ch_last_q[cu]).abs() > 0.002 {
+            let g: f32 = mx_svf_g(fc)
+            let k: f32 = 1.0 / q
+            let a1: f32 = 1.0 / (1.0 + g * (g + k))
+            let a2: f32 = g * a1
+            let a3: f32 = g * a2
+            m.ch_a1[cu] = a1
+            m.ch_a2[cu] = a2
+            m.ch_a3[cu] = a3
+            m.ch_last_fc[cu] = fc
+            m.ch_last_q[cu] = q
+        }
+        let ic1: f32 = m.ch_ic1[cu]
+        let ic2: f32 = m.ch_ic2[cu]
+        let a1: f32 = m.ch_a1[cu]
+        let a2: f32 = m.ch_a2[cu]
+        let a3: f32 = m.ch_a3[cu]
+        let v3: f32 = x - ic2
+        let v1: f32 = a1 * ic1 + a2 * v3
+        let v2: f32 = ic2 + a2 * ic1 + a3 * v3
+        m.ch_ic1[cu] = mx_clamp(mx_denorm(2.0 * v1 - ic1), -32.0, 32.0)
+        m.ch_ic2[cu] = mx_clamp(mx_denorm(2.0 * v2 - ic2), -32.0, 32.0)
+        x = v2
+    }
+    // Channel insert bit3: normalized tanh7 waveshaper saturation.
+    if cf & 8u32 != 0u32 {
+        let dr: f32 = mx_clamp(drive, 0.0, 1.0)
+        if dr > 0.0 {
+            let pre: f32 = 1.0 + 3.5 * dr * (0.85 + 0.30 * pu)
+            let norm: f32 = mx_tanh7(pre)
+            let wet: f32 = if norm > 1.0e-5 { mx_tanh7(x * pre) / norm } else { x }
+            x = x + dr * (wet - x)
+        }
+    }
+    let ch_gain: f32 = mx_clamp(gain, 0.0, 2.0)
+    let p_norm: f32 = (mx_clamp(pan, -1.0, 1.0) + 1.0) * 0.125
+    let xl: f32 = x * ch_gain * mx_cos01(p_norm)
+    let xr: f32 = x * ch_gain * mx_sin01(p_norm)
+    m.bus_l += xl
+    m.bus_r += xr
+    let sp_scale: f32 = 0.3 + 1.4 * mx_clamp(space, 0.0, 1.0)
+    let sr: f32 = mx_clamp(rev * sp_scale, 0.0, 1.0)
+    let sd: f32 = mx_clamp(delay * sp_scale, 0.0, 1.0)
+    let sc: f32 = mx_clamp(chorus * sp_scale, 0.0, 1.0)
+    m.rev_in_l += xl * sr
+    m.rev_in_r += xr * sr
+    m.dly_in_l += xl * sd
+    m.dly_in_r += xr * sd
+    m.cho_in_l += xl * sc
+    m.cho_in_r += xr * sc
+}
+
+@budget(max_heap_allocs: 0)
+pub fn HMix.finish(
+    mut m: HMix,
+    mg: f32,
+    threshold: f32,
+    ratio: f32,
+    ceiling: f32,
+    bypass_comp: bool,
+    decay: f32,
+    damp: f32,
+    feedback: f32,
+    delay_ms: f32,
+    chorus_rate: f32,
+    chorus_depth: f32,
+    chorus_mix: f32,
+    reverb_return: f32,
+    delay_return: f32
+) {
+    // 1. Stereo Householder FDN reverb (predelay -> 4x allpass diffusers -> 8-line orthogonal tank).
+    let d_sec: f32 = mx_clamp(decay, 0.2, 8.0)
+    if (d_sec - m.rev_last_decay).abs() > 1.0e-4 {
+        let rk: f32 = -9.96578428 / (48000.0 * d_sec)
+        m.rev_g[0u64] = mx_clamp(audio.fast_exp2(rk * 1117.0), 0.0, 0.995)
+        m.rev_g[1u64] = mx_clamp(audio.fast_exp2(rk * 1361.0), 0.0, 0.995)
+        m.rev_g[2u64] = mx_clamp(audio.fast_exp2(rk * 1609.0), 0.0, 0.995)
+        m.rev_g[3u64] = mx_clamp(audio.fast_exp2(rk * 1877.0), 0.0, 0.995)
+        m.rev_g[4u64] = mx_clamp(audio.fast_exp2(rk * 2143.0), 0.0, 0.995)
+        m.rev_g[5u64] = mx_clamp(audio.fast_exp2(rk * 2411.0), 0.0, 0.995)
+        m.rev_g[6u64] = mx_clamp(audio.fast_exp2(rk * 2699.0), 0.0, 0.995)
+        m.rev_g[7u64] = mx_clamp(audio.fast_exp2(rk * 2971.0), 0.0, 0.995)
+        m.rev_last_decay = d_sec
+    }
+    let dl: f32 = m.rev_in_l
+    let dr: f32 = m.rev_in_r
+    if m.rev_pre_samples > 0u64 {
+        let pp: u64 = m.rev_pre_pos
+        let pr: u64 = (pp + 8192u64 - m.rev_pre_samples) & 8191u64
+        dl = m.rev_pre_l[pr]
+        dr = m.rev_pre_r[pr]
+        m.rev_pre_l[pp] = m.rev_in_l
+        m.rev_pre_r[pp] = m.rev_in_r
+        m.rev_pre_pos = (pp + 1u64) & 8191u64
+    }
+    let dp: u64 = m.rev_diff_pos
+    let ap0: f32 = m.rev_diff[(dp + 512u64 - 142u64) & 511u64]
+    let av0: f32 = dl - 0.625 * ap0
+    m.rev_diff[dp] = av0
+    dl = ap0 + 0.625 * av0
+    let ap1: f32 = m.rev_diff[512u64 + ((dp + 512u64 - 277u64) & 511u64)]
+    let av1: f32 = dl - 0.625 * ap1
+    m.rev_diff[512u64 + dp] = av1
+    dl = ap1 + 0.625 * av1
+    let ap2: f32 = m.rev_diff[1024u64 + ((dp + 512u64 - 163u64) & 511u64)]
+    let av2: f32 = dr - 0.625 * ap2
+    m.rev_diff[1024u64 + dp] = av2
+    dr = ap2 + 0.625 * av2
+    let ap3: f32 = m.rev_diff[1536u64 + ((dp + 512u64 - 311u64) & 511u64)]
+    let av3: f32 = dr - 0.625 * ap3
+    m.rev_diff[1536u64 + dp] = av3
+    dr = ap3 + 0.625 * av3
+    m.rev_diff_pos = (dp + 1u64) & 511u64
+
+    let rp: u64 = m.rev_pos
+    let damp_a: f32 = 0.05 + 0.72 * mx_clamp(damp, 0.0, 1.0)
+    let damp_b: f32 = 1.0 - damp_a
+    let r0: f32 = m.rev_tank[(rp + 8192u64 - 1117u64) & 8191u64]
+    let r1: f32 = m.rev_tank[8192u64 + ((rp + 8192u64 - 1361u64) & 8191u64)]
+    let r2: f32 = m.rev_tank[16384u64 + ((rp + 8192u64 - 1609u64) & 8191u64)]
+    let r3: f32 = m.rev_tank[24576u64 + ((rp + 8192u64 - 1877u64) & 8191u64)]
+    let r4: f32 = m.rev_tank[32768u64 + ((rp + 8192u64 - 2143u64) & 8191u64)]
+    let r5: f32 = m.rev_tank[40960u64 + ((rp + 8192u64 - 2411u64) & 8191u64)]
+    let r6: f32 = m.rev_tank[49152u64 + ((rp + 8192u64 - 2699u64) & 8191u64)]
+    let r7: f32 = m.rev_tank[57344u64 + ((rp + 8192u64 - 2971u64) & 8191u64)]
+    let s0: f32 = mx_denorm(damp_b * r0 + damp_a * m.rev_lp[0u64])
+    let s1: f32 = mx_denorm(damp_b * r1 + damp_a * m.rev_lp[1u64])
+    let s2: f32 = mx_denorm(damp_b * r2 + damp_a * m.rev_lp[2u64])
+    let s3: f32 = mx_denorm(damp_b * r3 + damp_a * m.rev_lp[3u64])
+    let s4: f32 = mx_denorm(damp_b * r4 + damp_a * m.rev_lp[4u64])
+    let s5: f32 = mx_denorm(damp_b * r5 + damp_a * m.rev_lp[5u64])
+    let s6: f32 = mx_denorm(damp_b * r6 + damp_a * m.rev_lp[6u64])
+    let s7: f32 = mx_denorm(damp_b * r7 + damp_a * m.rev_lp[7u64])
+    m.rev_lp[0u64] = s0
+    m.rev_lp[1u64] = s1
+    m.rev_lp[2u64] = s2
+    m.rev_lp[3u64] = s3
+    m.rev_lp[4u64] = s4
+    m.rev_lp[5u64] = s5
+    m.rev_lp[6u64] = s6
+    m.rev_lp[7u64] = s7
+    let y0: f32 = s0 * m.rev_g[0u64]
+    let y1: f32 = s1 * m.rev_g[1u64]
+    let y2: f32 = s2 * m.rev_g[2u64]
+    let y3: f32 = s3 * m.rev_g[3u64]
+    let y4: f32 = s4 * m.rev_g[4u64]
+    let y5: f32 = s5 * m.rev_g[5u64]
+    let y6: f32 = s6 * m.rev_g[6u64]
+    let y7: f32 = s7 * m.rev_g[7u64]
+    let hk: f32 = (y0 + y1 + y2 + y3 + y4 + y5 + y6 + y7) * 0.25
+    let inj_l: f32 = dl * 0.35355339
+    let inj_r: f32 = dr * 0.35355339
+    m.rev_tank[rp] = (y0 - hk) + inj_l
+    m.rev_tank[8192u64 + rp] = (y1 - hk) + inj_r
+    m.rev_tank[16384u64 + rp] = (y2 - hk) - inj_l
+    m.rev_tank[24576u64 + rp] = (y3 - hk) - inj_r
+    m.rev_tank[32768u64 + rp] = (y4 - hk) + inj_l
+    m.rev_tank[40960u64 + rp] = (y5 - hk) + inj_r
+    m.rev_tank[49152u64 + rp] = (y6 - hk) - inj_l
+    m.rev_tank[57344u64 + rp] = (y7 - hk) - inj_r
+    m.rev_pos = (rp + 1u64) & 8191u64
+    let rev_l: f32 = (r0 - r2 + r4 - r6 + 0.5 * (r1 - r5)) * 0.36
+    let rev_r: f32 = (r1 - r3 + r5 - r7 + 0.5 * (r0 - r4)) * 0.36
+
+    // 2. Stereo ping-pong delay (Hermite4 fractional read + damped feedback bounce).
+    let target_dly: f32 = mx_clamp(delay_ms, 20.0, 1300.0) * 48.0
+    m.dly_time_sm = m.dly_time_sm + 0.002 * (target_dly - m.dly_time_sm)
+    let dly_s: f32 = mx_clamp(m.dly_time_sm, 960.0, 62400.0)
+    let dly_i: u64 = dly_s.to_u64()
+    let dly_f: f32 = dly_s - dly_i.to_f32()
+    let dw: u64 = m.dly_pos
+    let dr1: u64 = (dw + 65536u64 - dly_i) & 65535u64
+    let dr0: u64 = (dr1 + 1u64) & 65535u64
+    let dr2: u64 = (dr1 + 65535u64) & 65535u64
+    let dr3: u64 = (dr1 + 65534u64) & 65535u64
+    let tap_l: f32 = mx_hermite4(m.dly_l[dr0], m.dly_l[dr1], m.dly_l[dr2], m.dly_l[dr3], dly_f)
+    let tap_r: f32 = mx_hermite4(m.dly_r[dr0], m.dly_r[dr1], m.dly_r[dr2], m.dly_r[dr3], dly_f)
+    m.dly_lp_l = mx_denorm(m.dly_lp_l + 0.55 * (tap_l - m.dly_lp_l))
+    m.dly_lp_r = mx_denorm(m.dly_lp_r + 0.55 * (tap_r - m.dly_lp_r))
+    let fb: f32 = mx_clamp(feedback, 0.0, 0.82)
+    m.dly_l[dw] = (m.dly_in_l + m.dly_in_r) * 0.70710678 + m.dly_lp_r * fb
+    m.dly_r[dw] = m.dly_lp_l * fb
+    m.dly_pos = (dw + 1u64) & 65535u64
+
+    // 3. Stereo 3-phase ensemble chorus (6 Hermite4 taps, decorrelated L/R phases).
+    let cw: u64 = m.cho_pos
+    let cp: f32 = m.cho_phase
+    let depth_s: f32 = 240.0 * mx_clamp(chorus_depth, 0.0, 2.0)
+    let cl_d0: f32 = mx_clamp(672.0 + depth_s * mx_sin01(cp), 4.0, 2040.0)
+    let cl_d1: f32 = mx_clamp(672.0 + depth_s * mx_sin01(cp + 0.33333334), 4.0, 2040.0)
+    let cl_d2: f32 = mx_clamp(672.0 + depth_s * mx_sin01(cp + 0.66666669), 4.0, 2040.0)
+    let cr_d0: f32 = mx_clamp(672.0 + depth_s * mx_sin01(cp + 0.16666667), 4.0, 2040.0)
+    let cr_d1: f32 = mx_clamp(672.0 + depth_s * mx_sin01(cp + 0.5), 4.0, 2040.0)
+    let cr_d2: f32 = mx_clamp(672.0 + depth_s * mx_sin01(cp + 0.83333331), 4.0, 2040.0)
+
+    let ci: u64 = cl_d0.to_u64()
+    let cf_t: f32 = cl_d0 - ci.to_f32()
+    let q1: u64 = (cw + 2048u64 - ci) & 2047u64
+    let cho_wl: f32 = mx_hermite4(m.cho_l[(q1 + 1u64) & 2047u64], m.cho_l[q1], m.cho_l[(q1 + 2047u64) & 2047u64], m.cho_l[(q1 + 2046u64) & 2047u64], cf_t)
+    ci = cl_d1.to_u64()
+    cf_t = cl_d1 - ci.to_f32()
+    q1 = (cw + 2048u64 - ci) & 2047u64
+    cho_wl += mx_hermite4(m.cho_l[(q1 + 1u64) & 2047u64], m.cho_l[q1], m.cho_l[(q1 + 2047u64) & 2047u64], m.cho_l[(q1 + 2046u64) & 2047u64], cf_t)
+    ci = cl_d2.to_u64()
+    cf_t = cl_d2 - ci.to_f32()
+    q1 = (cw + 2048u64 - ci) & 2047u64
+    cho_wl += mx_hermite4(m.cho_l[(q1 + 1u64) & 2047u64], m.cho_l[q1], m.cho_l[(q1 + 2047u64) & 2047u64], m.cho_l[(q1 + 2046u64) & 2047u64], cf_t)
+
+    ci = cr_d0.to_u64()
+    cf_t = cr_d0 - ci.to_f32()
+    q1 = (cw + 2048u64 - ci) & 2047u64
+    let cho_wr: f32 = mx_hermite4(m.cho_r[(q1 + 1u64) & 2047u64], m.cho_r[q1], m.cho_r[(q1 + 2047u64) & 2047u64], m.cho_r[(q1 + 2046u64) & 2047u64], cf_t)
+    ci = cr_d1.to_u64()
+    cf_t = cr_d1 - ci.to_f32()
+    q1 = (cw + 2048u64 - ci) & 2047u64
+    cho_wr += mx_hermite4(m.cho_r[(q1 + 1u64) & 2047u64], m.cho_r[q1], m.cho_r[(q1 + 2047u64) & 2047u64], m.cho_r[(q1 + 2046u64) & 2047u64], cf_t)
+    ci = cr_d2.to_u64()
+    cf_t = cr_d2 - ci.to_f32()
+    q1 = (cw + 2048u64 - ci) & 2047u64
+    cho_wr += mx_hermite4(m.cho_r[(q1 + 1u64) & 2047u64], m.cho_r[q1], m.cho_r[(q1 + 2047u64) & 2047u64], m.cho_r[(q1 + 2046u64) & 2047u64], cf_t)
+
+    m.cho_l[cw] = m.cho_in_l
+    m.cho_r[cw] = m.cho_in_r
+    m.cho_pos = (cw + 1u64) & 2047u64
+    let c_rate: f32 = mx_clamp(chorus_rate, 0.05, 8.0)
+    let next_cp: f32 = cp + c_rate * (1.0 / 48000.0)
+    if next_cp >= 1.0 { next_cp -= 1.0 }
+    m.cho_phase = next_cp
+    let c_mix: f32 = mx_clamp(chorus_mix, 0.0, 1.0)
+    let cho_out_l: f32 = m.cho_in_l * (1.0 - c_mix) + (cho_wl * 0.33333334) * c_mix
+    let cho_out_r: f32 = m.cho_in_r * (1.0 - c_mix) + (cho_wr * 0.33333334) * c_mix
+
+    // 4. Master sum + master gain.
+    let mg_c: f32 = mx_clamp(mg, 0.0, 2.0)
+    let rev_ret: f32 = mx_clamp(reverb_return, 0.0, 1.5)
+    let dly_ret: f32 = mx_clamp(delay_return, 0.0, 1.5)
+    let out_l: f32 = (m.bus_l + rev_l * rev_ret + tap_l * dly_ret + cho_out_l * m.chorus_return) * mg_c
+    let out_r: f32 = (m.bus_r + rev_r * rev_ret + tap_r * dly_ret + cho_out_r * m.chorus_return) * mg_c
+
+    // 5. Master glue compressor (110 Hz sidechain HPF, stereo power-sum, 6 dB soft knee).
+    let sc_l: f32 = mx_denorm(0.985704 * (m.comp_hp_l + out_l - m.comp_x1_l))
+    let sc_r: f32 = mx_denorm(0.985704 * (m.comp_hp_r + out_r - m.comp_x1_r))
+    m.comp_x1_l = out_l
+    m.comp_x1_r = out_r
+    m.comp_hp_l = sc_l
+    m.comp_hp_r = sc_r
+    if !bypass_comp {
+        let env: f32 = mx_sqrt(0.5 * (sc_l * sc_l + sc_r * sc_r) + 1.0e-12)
+        let db: f32 = mx_log2(env) * 6.02059991
+        let thr: f32 = mx_clamp(threshold, -30.0, 0.0)
+        let rat: f32 = mx_clamp(ratio, 1.2, 12.0)
+        let slope: f32 = 1.0 - 1.0 / rat
+        let over: f32 = db - thr
+        let target_gr: f32 = if over <= -3.0 {
+            0.0
+        } else if over >= 3.0 {
+            -over * slope
+        } else {
+            let u: f32 = over + 3.0
+            -slope * (u * u) * (1.0 / 12.0)
+        }
+        let ball: f32 = if target_gr < m.comp_gr_db { 0.9979188 } else { 0.9998264 }
+        m.comp_gr_db = mx_denorm(target_gr + ball * (m.comp_gr_db - target_gr))
+        let comp_g: f32 = audio.fast_exp2(m.comp_gr_db * (1.0 / 6.02059991))
+        out_l *= comp_g
+        out_r *= comp_g
+    }
+
+    // 6. Soft limiter (v1 curve) clamped to ceiling.
+    m.left = mx_soft_limit(out_l, ceiling)
+    m.right = mx_soft_limit(out_r, ceiling)
+
+    // Clear per-frame accumulators for next frame.
+    m.bus_l = 0.0
+    m.bus_r = 0.0
+    m.rev_in_l = 0.0
+    m.rev_in_r = 0.0
+    m.dly_in_l = 0.0
+    m.dly_in_r = 0.0
+    m.cho_in_l = 0.0
+    m.cho_in_r = 0.0
+}

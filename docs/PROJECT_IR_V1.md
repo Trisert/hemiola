@@ -4,8 +4,7 @@ Hemiola is moving from the legacy `title/tempo/durationSec/tracks` Song script t
 code-first project model inspired by FL Studio: channels, reusable patterns, a playlist,
 automation and a fixed mixer topology, all declared in **one long PsychoScript program**.
 
-Current slice (S1) ships the DSL, IR validation, `hem plan` / `hem check` and a temporary
-v1 bridge so v2 scripts can already be rendered/analyzed by the existing engine.
+Native v2 renders use a stereo HMP2 plan. `hem check` validates it; `hem pack project.js -o plan.hmp2` exports it. Inspect `capabilities.ignored` or add `--strict` to reject unhandled features.
 
 ## Opt-in and namespace
 
@@ -107,9 +106,9 @@ Units: 1 bar = 4 beats (4/4), `beat` is in beats from the start of the pattern, 
 `midi: null, freq: 0`. Unknown fields are ignored by the validator; all IDs (sends, buses,
 channels, patterns) and references are checked in Rust with precise error paths.
 
-## Current bridge limitations (S1)
+## Compatibility event projection
 
-Until engine S2 arrives, v2 rendering expands the IR to legacy v1 events in `rust/src/bridge.rs`:
+`hem events`, JSON export and browser previews still use legacy v1 events in `rust/src/bridge.rs`:
 
 - channel → one of the 4 v1 timbres via `synth`/`preset` keywords (`kick/drum`, `hat/noise`,
   `pluck/bass`, else FM); explicit `preset` names are provisional;

@@ -41,8 +41,12 @@ fn serve_io<R: BufRead, W: Write>(
     demo_path: &Path,
     deps: Deps,
 ) -> Result<(), String> {
-    for line in reader.lines() {
-        let line = line.map_err(|e| format!("failed to read stdin: {e}"))?;
+    let mut reader = reader;
+    loop {
+        let mut line = String::new();
+        let n = std::io::Read::take(&mut reader, 7*1024*1024).read_line(&mut line).map_err(|e|format!("failed to read stdin: {e}"))?;
+        if n==0 {break;}
+        if n>=7*1024*1024 {return Err("MCP request exceeds limit".into());}
         if line.trim().is_empty() {
             continue;
         }
@@ -201,6 +205,9 @@ fn call_tool(name: &str, args: &Value, sock: &Path, demo_path: &Path, deps: Deps
         "song_script" => {
             let source = required("source")?;
             params.insert("source".to_string(), source);
+            for key in ["rev", "sourceHash"] {
+                if let Some(value) = get(key) { params.insert(key.to_string(), value.clone()); }
+            }
             "session.script"
         }
         "song_events" => {
@@ -214,6 +221,7 @@ fn call_tool(name: &str, args: &Value, sock: &Path, demo_path: &Path, deps: Deps
         "song_render" => {
             let out = required("out")?;
             params.insert("out".to_string(), out);
+            if let Some(stem) = get("stem") { params.insert("stem".to_string(), stem.clone()); }
             "session.render"
         }
         "song_snapshot_save" => {
@@ -225,6 +233,9 @@ fn call_tool(name: &str, args: &Value, sock: &Path, demo_path: &Path, deps: Deps
         "song_snapshot_restore" => {
             let id = required("id")?;
             params.insert("id".to_string(), id);
+            for key in ["rev", "sourceHash"] {
+                if let Some(value) = get(key) { params.insert(key.to_string(), value.clone()); }
+            }
             "session.snapshot.restore"
         }
         _ => return Err(format!("unknown tool: {name}")),
@@ -287,6 +298,8 @@ fn tools() -> Value {
                 "properties": {
                     "name": { "type": "string" },
                     "source": { "type": "string", "description": "PsychoScript song source text" }
+                    ,"rev": { "type": "integer", "minimum": 0, "description": "Optional optimistic concurrency revision" }
+                    ,"sourceHash": { "type": "string", "description": "Optional expected current sourceHash" }
                 },
                 "required": ["source"],
                 "additionalProperties": false
@@ -312,6 +325,7 @@ fn tools() -> Value {
                 "properties": {
                     "name": { "type": "string" },
                     "out": { "type": "string", "description": "output WAV path" }
+                    ,"stem": { "type": "integer", "description": "Optional v2 channel index; -1 renders master" }
                 },
                 "required": ["out"],
                 "additionalProperties": false
@@ -346,6 +360,8 @@ fn tools() -> Value {
                 "properties": {
                     "name": { "type": "string" },
                     "id": { "type": "string" }
+                    ,"rev": { "type": "integer", "minimum": 0 }
+                    ,"sourceHash": { "type": "string" }
                 },
                 "required": ["id"],
                 "additionalProperties": false

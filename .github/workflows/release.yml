@@ -17,7 +17,7 @@ defaults:
     shell: bash
 
 env:
-  BLOOD_VERSION: "0.0.19"
+  BLOOD_VERSION: "0.0.22"
 
 jobs:
   build:
@@ -65,17 +65,14 @@ jobs:
           if [ "$RUNNER_OS" = "macOS" ]; then
             xattr -dr com.apple.quarantine "$RUNNER_TEMP/blood" || true
           fi
-          "$RUNNER_TEMP/blood/blood" --version
+          version="$("$RUNNER_TEMP/blood/blood" --version)"
+          echo "$version"
+          [[ "$version" == *"0.0.22"* ]] || { echo "unexpected Blood version: $version" >&2; exit 1; }
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
 
       - name: Build native host
         working-directory: rust
-        run: cargo build --release --locked
-
-      - name: Smoke test
-        run: |
-          ./rust/target/release/hem doctor
-          ./rust/target/release/hem events runtime/examples/demo-song.js --format summary
+        run: cargo +1.99.1 build --release --locked
 
       - name: Package
         run: |
@@ -91,6 +88,9 @@ jobs:
             shasum -a 256 "$asset.tar.gz" > "$asset.tar.gz.sha256"
           fi
           cat "$asset.tar.gz.sha256"
+
+      - name: Verify extracted release outside checkout
+        run: bash rust/scripts/verify-release.sh "$PWD/hemiola-${{ matrix.platform }}.tar.gz"
 
       - uses: actions/upload-artifact@v7
         with:

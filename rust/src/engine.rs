@@ -1,16 +1,25 @@
 //! Native Blood engine bridge (links libhem_engine from build.rs).
 use serde_json::Value;
 use std::fs;
+use std::io::{BufWriter, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::path::Path;
 use std::time::Instant;
 
 pub const ENGINE_SR: u32 = 48000;
 
+const MAX_FRAMES: usize = 28_800_000;
+const MAX_EVENTS: usize = 65_536;
+
 unsafe extern "C" {
+    fn blood_last_trap_code() -> i32;
+    #[link_name = "render_project"]
+    fn render_project_ffi(buf: *const u8, len: usize, out: *mut f32, samples: usize, sr: u32, stem: i32) -> u32;
     fn render_events(events: *const u8, events_len: usize, out: *mut f32, out_len: usize, sample_rate: u32) -> u32;
 }
 
 pub struct Rendered {
+    pub channels: u16,
     pub pcm: Vec<f32>,
     pub frames: usize,
     pub sr: u32,
@@ -30,6 +39,9 @@ pub fn song_f64(song: &Value, key: &str) -> Result<f64, String> {
 pub fn pack_events(song: &Value, sr: u32) -> Result<Vec<u8>, String> {
     let events = song.get("events").and_then(Value::as_array)
         .ok_or_else(|| "song.events must be an array".to_string())?;
+    if events.len() > MAX_EVENTS {
+        return Err(format!("song exceeds {MAX_EVENTS} events"));
+    }
     let num = |ev: &Value, key: &str, def: f64| ev.get(key).and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(def);
     let clamp = |v: f64, lo: f64, hi: f64| v.max(lo).min(hi) as f32;
     let mut packed = Vec::with_capacity(events.len() * 64);
@@ -39,6 +51,9 @@ pub fn pack_events(song: &Value, sr: u32) -> Result<Vec<u8>, String> {
         let freq = ev.get("freq").and_then(Value::as_f64).unwrap_or(0.0) as f32;
         let gain = ev.get("gain").and_then(Value::as_f64).unwrap_or(0.0) as f32;
         let timbre = (ev.get("timbre").and_then(Value::as_i64).unwrap_or(0) as u32) & 3;
+        if !freq.is_finite() || !gain.is_finite() || !start.is_finite() || !dur.is_finite() {
+            return Err("non-finite or out-of-range event".into());
+        }
         let start_frame = (start.max(0.0) * sr as f64).round() as u32;
         let length_frames = ((dur.max(0.0) * sr as f64).round().max(1.0)) as u32;
         packed.extend_from_slice(&start_frame.to_le_bytes());
@@ -69,17 +84,60 @@ pub fn render_song(song: &Value) -> Result<Rendered, String> {
     let sr = ENGINE_SR;
     let frames = ((duration * sr as f64).round() as usize).max(1);
     let packed = pack_events(song, sr)?;
-    let mut pcm = vec![0f32; frames];
-    let t0 = Instant::now();
-    let rc = unsafe { render_events(packed.as_ptr(), packed.len(), pcm.as_mut_ptr(), pcm.len(), sr) };
-    if rc != 0 {
-        return Err(format!("render_events returned {rc}"));
+    render_buffer(&packed, frames, None)
+}
+
+/// Only validated projects go through the stereo ABI. The original mono ABI
+/// remains available for legacy scripts and diagnostics.
+pub fn render_project(ir: &Value, stem: i32) -> Result<Rendered, String> {
+    let packed = crate::render_plan::pack_project(ir)?;
+    render_packed(&packed, stem)
+}
+
+pub fn render_packed(bytes: &[u8], stem: i32) -> Result<Rendered, String> {
+    let header = bytes.get(..32).ok_or("truncated HMP2 header")?;
+    if &header[..4] != b"HMP2" || bytes.len() > 32 + 64 * 16 + 64 + MAX_EVENTS * 48 {
+        return Err("invalid HMP2 buffer".into());
     }
+    let frames = u32::from_le_bytes(header[12..16].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes(header[20..22].try_into().unwrap());
+    if !(1..=16).contains(&count) || !(-1..i32::from(count)).contains(&stem) {
+        return Err(format!("invalid channel count or stem {stem} for {count} channels"));
+    }
+    render_buffer(bytes, frames, Some(stem))
+}
+
+fn render_buffer(packed: &[u8], frames: usize, stem: Option<i32>) -> Result<Rendered, String> {
+    if !(1..=MAX_FRAMES).contains(&frames) {
+        return Err(format!("render requires 1..={MAX_FRAMES} frames (10 minutes at 48 kHz)"));
+    }
+    let sr = ENGINE_SR;
+    let channels: u16 = if stem.is_some() { 2 } else { 1 };
+    let samples = frames * usize::from(channels);
+    let mut pcm = Vec::new();
+    pcm.try_reserve_exact(samples).map_err(|e| format!("allocate PCM: {e}"))?;
+    pcm.resize(samples, 0f32);
+    let t0 = Instant::now();
+    // SAFETY: slices live for the entire synchronous call, do not alias, and
+    // both lengths count elements (stereo uses floats rather than frames).
+    let (rc, trap) = unsafe {
+        let rc = match stem {
+            Some(id) => render_project_ffi(packed.as_ptr(), packed.len(), pcm.as_mut_ptr(), pcm.len(), sr, id),
+            None => render_events(packed.as_ptr(), packed.len(), pcm.as_mut_ptr(), pcm.len(), sr),
+        };
+        (rc, blood_last_trap_code())
+    };
     let render_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    if trap != 0 { return Err(format!("Blood DSP trap {trap}")); }
+    if rc != 0 {
+        let op = if stem.is_some() { "render_project" } else { "render_events" };
+        return Err(format!("{op} returned {rc}"));
+    }
     let mut peak = 0f32;
     let mut sum_sq = 0f64;
     let mut silent = 0usize;
     for &v in &pcm {
+        if !v.is_finite() { return Err("DSP returned non-finite samples".into()); }
         let a = v.abs();
         if a > peak { peak = a; }
         sum_sq += (v as f64) * (v as f64);
@@ -87,6 +145,7 @@ pub fn render_song(song: &Value) -> Result<Rendered, String> {
     }
     let rms = (sum_sq / pcm.len() as f64).sqrt();
     Ok(Rendered {
+        channels,
         frames,
         sr,
         peak,
@@ -100,30 +159,92 @@ pub fn render_song(song: &Value) -> Result<Rendered, String> {
 }
 
 pub fn write_wav(path: &Path, samples: &[f32], sr: u32) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
+    write_wav_channels(path, samples, sr, 1)
+}
+
+/// Publish only a complete file. Use the same directory for atomic rename;
+/// create_new keeps concurrent writers from sharing a temporary file.
+pub fn atomic_write(path: &Path, write: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) -> Result<(), String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().ok_or("missing output directory")?;
+    fs::create_dir_all(dir).map_err(|e| format!("create dir {}: {e}", dir.display()))?;
+    let temp = dir.join(format!(".hem-{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let file = fs::File::create_new(&temp).map_err(|e| format!("create {}: {e}", temp.display()))?;
+    let result = (|| {
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        write(&mut writer)?;
+        writer.flush()?;
+        drop(writer);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() { let _ = fs::remove_file(&temp); }
+    result.map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn wav_data_len(count: usize, channels: u16) -> Result<u32, String> {
+    if !matches!(channels, 1 | 2) || !count.is_multiple_of(usize::from(channels)) {
+        return Err("expected whole mono or stereo frames".into());
     }
-    let data_len = samples.len() * 2;
-    let mut buf = Vec::with_capacity(44 + data_len);
-    buf.extend_from_slice(b"RIFF");
-    buf.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
-    buf.extend_from_slice(b"WAVE");
-    buf.extend_from_slice(b"fmt ");
-    buf.extend_from_slice(&16u32.to_le_bytes());
-    buf.extend_from_slice(&1u16.to_le_bytes());
-    buf.extend_from_slice(&1u16.to_le_bytes());
-    buf.extend_from_slice(&sr.to_le_bytes());
-    buf.extend_from_slice(&(sr * 2).to_le_bytes());
-    buf.extend_from_slice(&2u16.to_le_bytes());
-    buf.extend_from_slice(&16u16.to_le_bytes());
-    buf.extend_from_slice(b"data");
-    buf.extend_from_slice(&(data_len as u32).to_le_bytes());
-    for &v in samples {
-        let s = (v.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        buf.extend_from_slice(&s.to_le_bytes());
-    }
-    fs::write(path, buf).map_err(|e| format!("write {}: {e}", path.display()))
+    u32::try_from(count).ok().and_then(|n| n.checked_mul(2)).filter(|n| *n <= u32::MAX - 36)
+        .ok_or_else(|| "WAV exceeds RIFF32 capacity".into())
+}
+
+pub fn write_wav_channels(path: &Path, samples: &[f32], sr: u32, channels: u16) -> Result<(), String> {
+    let data_len = wav_data_len(samples.len(), channels)?;
+    let align = channels * 2;
+    let rate = sr.checked_mul(u32::from(align)).filter(|n| *n > 0).ok_or("invalid WAV sample rate")?;
+    atomic_write(path, |out| {
+        out.write_all(b"RIFF")?;
+        out.write_all(&(36 + data_len).to_le_bytes())?;
+        out.write_all(b"WAVEfmt ")?;
+        out.write_all(&16u32.to_le_bytes())?;
+        out.write_all(&1u16.to_le_bytes())?;
+        out.write_all(&channels.to_le_bytes())?;
+        out.write_all(&sr.to_le_bytes())?;
+        out.write_all(&rate.to_le_bytes())?;
+        out.write_all(&align.to_le_bytes())?;
+        out.write_all(&16u16.to_le_bytes())?;
+        out.write_all(b"data")?;
+        out.write_all(&data_len.to_le_bytes())?;
+        let mut block = [0u8; 8192];
+        for chunk in samples.chunks(block.len() / 2) {
+            for (dst, &v) in block.chunks_exact_mut(2).zip(chunk) {
+                if !v.is_finite() { return Err(std::io::Error::other("non-finite WAV sample")); }
+                dst.copy_from_slice(&((v.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes());
+            }
+            out.write_all(&block[..chunk.len() * 2])?;
+        }
+        Ok(())
+    })
 }
 
 pub fn round4(v: f32) -> f64 { ((v as f64) * 10000.0).round() / 10000.0 }
 pub fn round2(v: f64) -> f64 { (v * 100.0).round() / 100.0 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_lengths_before_rendering() {
+        assert!(wav_data_len(3, 2).is_err());
+        assert!(wav_data_len(8, 0).is_err());
+        assert!(wav_data_len(usize::MAX, 1).is_err());
+        assert!(render_packed(&[0; 31], -1).is_err());
+        assert!(render_buffer(&[], MAX_FRAMES + 1, None).is_err());
+    }
+
+    #[test]
+    fn stereo_header_and_failed_write_preserve_destination() {
+        let path = std::env::temp_dir().join(format!("hem-wav-{}.wav", std::process::id()));
+        write_wav_channels(&path, &[0.; 16], ENGINE_SR, 2).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(bytes.len(), 76);
+        assert_eq!(&bytes[22..24], &2u16.to_le_bytes());
+        assert_eq!(&bytes[28..32], &192000u32.to_le_bytes());
+        assert_eq!(&bytes[32..34], &4u16.to_le_bytes());
+        assert!(write_wav(&path, &[f32::NAN], ENGINE_SR).is_err());
+        assert_eq!(bytes, fs::read(&path).unwrap());
+        fs::remove_file(path).unwrap();
+    }
+}

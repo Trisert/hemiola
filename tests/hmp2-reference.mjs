@@ -1,0 +1,184 @@
+#!/usr/bin/env node
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { encodeWavStereo, packHmp2, renderHmp2, validateHmp2 } from '../lib/hmp2.mjs';
+
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const silentProject={frames:256,flags:1,channels:[{}],fx:{},events:[],automations:[]};
+const pack=()=>packHmp2(silentProject);
+const mutation=(offset,fn)=>{const b=pack();fn(b);return b;};
+const silentV2Source=`// @hemiola 2
+const p = daw.project({ title: 'HMP2 silent fixture', tempo: 120, bars: 1 })
+p.channel('silent', { synth: 'kick' })
+`;
+const strictInsertSource=`// @hemiola 2
+const p = daw.project({ title: 'HMP2 strict insert fixture', tempo: 120, bars: 1 })
+p.bus('mix', { insert: { comp: { threshDb: -10, ratio: 3 } } })
+p.channel('silent', { synth: 'kick', bus: 'mix' })
+`;
+
+test('packs documented header, section sizes and explicit event/automation fields',()=>{
+  const b=pack();
+  assert.equal(b.toString('ascii',0,4),'HMP2'); assert.equal(b.readUInt16LE(4),1);
+  assert.equal(b.readUInt32LE(8),b.length); assert.equal(b.readUInt32LE(12),256);
+  assert.equal(b.readUInt32LE(16),48000); assert.equal(b.readUInt16LE(20),1);
+  assert.equal(b.length,160); assert.equal(validateHmp2(b),0);
+  const populated=packHmp2({frames:1000,channels:[{preset:4,gain:.75,pan:-.25}],events:[
+    {startFrame:12,lengthFrames:50,freqHz:220,gain:.8,channel:0,presetOverride:0xffff,seed:123}],
+    automations:[{frame:5,rampFrames:10,value:600,target:0,param:2,curve:1}]});
+  assert.equal(validateHmp2(populated),0);
+  assert.equal(populated.readUInt32LE(160),12); assert.equal(populated.readUInt16LE(176),0);
+  assert.equal(populated.readUInt32LE(192),5); assert.equal(populated.readUInt8(207),1);
+});
+
+test('error-code regression: header, rate, bounds, order, enums and flags',()=>{
+  assert.equal(validateHmp2(Buffer.alloc(31)),2);
+  assert.equal(validateHmp2(mutation(0,b=>b.write('NOPE'))),2);
+  assert.equal(validateHmp2(mutation(4,b=>b.writeUInt16LE(2,4))),2);
+  assert.equal(validateHmp2(mutation(8,b=>b.writeUInt32LE(999,8))),2);
+  assert.equal(validateHmp2(mutation(16,b=>b.writeUInt32LE(44100,16))),3);
+  assert.equal(validateHmp2(mutation(12,b=>b.writeUInt32LE(0,12))),4);
+  assert.equal(validateHmp2(mutation(6,b=>b.writeUInt16LE(4,6))),8);
+  const badReserved=mutation(54,b=>b.writeUInt16LE(1,22)); assert.equal(validateHmp2(badReserved),2);
+  const channelBad=mutation(32,b=>b.writeUInt16LE(16,32)); assert.equal(validateHmp2(channelBad),7);
+  const badEvent=packHmp2({frames:100,channels:[{}],events:[{startFrame:2,lengthFrames:3,freqHz:0,gain:.5,channel:0,presetOverride:65535}]});
+  const invalidEvent=Buffer.from(badEvent); invalidEvent.writeUInt16LE(1,160+16);
+  assert.equal(validateHmp2(invalidEvent),7);
+  const unsorted=packHmp2({frames:100,channels:[{}],events:[
+    {startFrame:5,lengthFrames:1,freqHz:0,gain:.5,channel:0,presetOverride:65535},
+    {startFrame:10,lengthFrames:1,freqHz:0,gain:.5,channel:0,presetOverride:65535}]});
+  unsorted.writeUInt32LE(10,160); unsorted.writeUInt32LE(5,192);
+  assert.equal(validateHmp2(unsorted),6);
+  const auto=packHmp2({frames:100,channels:[{}],automations:[
+    {frame:1,value:.5,target:0,param:0},{frame:2,value:.8,target:0,param:0}]});
+  const invalidAuto=Buffer.from(auto); invalidAuto.writeUInt8(3,invalidAuto.length-1);
+  assert.equal(validateHmp2(invalidAuto),7);
+  assert.equal(validateHmp2(badEvent),0);
+});
+
+test('all truncation points and trailing bytes are rejected as code 2',()=>{
+  const b=pack();
+  for(let n=0;n<b.length;n++) assert.equal(validateHmp2(b.subarray(0,n)),2,`length ${n}`);
+  const extra=Buffer.concat([b,Buffer.alloc(8)]);
+  assert.equal(validateHmp2(extra),2);
+});
+
+test('automation lane ordering and pack-time range checks',()=>{
+  assert.throws(()=>packHmp2({frames:20,channels:[{}],automations:[
+    {frame:2,value:1,target:0,param:1},{frame:1,value:1,target:0,param:0}]}),e=>e.code===6);
+  assert.throws(()=>packHmp2({frames:20,channels:[{gain:3}]}),e=>e.code===7);
+  assert.throws(()=>packHmp2({frames:20,channels:[{}],flags:4}),e=>e.code===8);
+});
+
+test('stereo Float32 output survives memory growth and WAV has valid stereo PCM16 header',()=>{
+  const pcm=new Float32Array([0,0,.5,-.5]);
+  const wav=encodeWavStereo(pcm);
+  assert.equal(wav.toString('ascii',0,4),'RIFF'); assert.equal(wav.toString('ascii',8,12),'WAVE');
+  assert.equal(wav.readUInt16LE(22),2); assert.equal(wav.readUInt32LE(24),48000);
+  assert.equal(wav.readUInt32LE(40),8); assert.equal(wav.readInt16LE(48),16384);
+});
+
+test('optional wasm smoke/parity: supply HMP2_WASM; silent fixture only',async t=>{
+  const wasmPath=process.env.HMP2_WASM;
+  if(!wasmPath) return t.skip('set HMP2_WASM to a wasm module exporting memory and render_project');
+  const instance=await WebAssembly.instantiate(fs.readFileSync(wasmPath),{});
+  const pcm=await renderHmp2(instance.instance.exports,pack(),{stem:-1});
+  assert.equal(pcm.length,512);
+  assert.ok([...pcm].every(Number.isFinite));
+  assert.ok([...pcm].every(x=>x===0),'silent input should remain silent');
+  const stem=await renderHmp2(instance.instance.exports,pack(),{stem:0});
+  assert.deepEqual(stem,pcm);
+});
+
+test('optional native CLI/WASM PCM parity and stem WAV smoke, silent fixture only',async t=>{
+  const hem=process.env.HEM_BIN;
+  if(!hem) return t.skip('set HEM_BIN after native `hem pack` and `hem render` are available');
+  if(!process.env.HMP2_WASM) return t.skip('set HMP2_WASM to enable native-vs-WASM PCM comparison');
+  const dir=fs.mkdtempSync(path.join(root,'.hmp2-native-'));
+  try {
+    const source=path.join(dir,'silent.js');
+    const strictSource=path.join(dir,'strict-insert.js');
+    fs.writeFileSync(source,silentV2Source); fs.writeFileSync(strictSource,strictInsertSource);
+    const packed=path.join(dir,'project.hmp2'),wav=path.join(dir,'master.wav'),stemWav=path.join(dir,'stem.wav');
+    const run=(args)=>spawnSync(hem,args,{cwd:root,encoding:'utf8',timeout:120000});
+    const check=run(['check',source]);
+    assert.equal(check.status,0,check.stderr||check.stdout);
+    assert.equal(JSON.parse(check.stdout).ok,true);
+    const insertCheck=run(['check',strictSource]);
+    assert.equal(insertCheck.status,0,insertCheck.stderr||insertCheck.stdout);
+    assert.equal(JSON.parse(insertCheck.stdout).ok,true);
+    const p=run(['pack',source,'-o',packed]); assert.equal(p.status,0,p.stderr);
+    const r=run(['render',source,'-o',wav,'--allow-silence']); assert.equal(r.status,0,r.stderr);
+    const s=run(['render',source,'-o',stemWav,'--stem','0']); assert.equal(s.status,0,s.stderr);
+    const hmp=fs.readFileSync(packed); assert.equal(validateHmp2(hmp),0);
+    const expectedFrames=hmp.readUInt32LE(12);
+    const instance=await WebAssembly.instantiate(fs.readFileSync(process.env.HMP2_WASM),{});
+    for(const [file,stem] of [[wav,-1],[stemWav,0]]) {
+      const actual=fs.readFileSync(file); assert.equal(actual.toString('ascii',0,4),'RIFF'); assert.equal(actual.readUInt16LE(22),2);
+      assert.equal(actual.readUInt32LE(24),48000); assert.equal(actual.readUInt16LE(34),16);
+      assert.equal(actual.readUInt32LE(40),expectedFrames*2*2);
+      assert.equal(actual.length,44+expectedFrames*4);
+      for(let i=44;i<actual.length;i+=2) assert.equal(actual.readInt16LE(i),0,`${path.basename(file)} sample ${i}`);
+      const expected=encodeWavStereo(await renderHmp2(instance.instance.exports,hmp,{stem}));
+      assert.equal(actual.length,expected.length,`${path.basename(file)} length differs`);
+      let maxLsb=0;
+      for(let i=44;i<actual.length;i+=2) maxLsb=Math.max(maxLsb,Math.abs(actual.readInt16LE(i)-expected.readInt16LE(i)));
+      assert.ok(maxLsb<=1,`${path.basename(file)} native/WASM PCM differs by ${maxLsb} LSB`);
+    }
+    const strictCheck=run(['check',strictSource,'--strict']);
+    assert.notEqual(strictCheck.status,0,'--strict must reject the unsupported bus compressor insert');
+    assert.match(`${strictCheck.stdout}\n${strictCheck.stderr}`,/unsupported project features/);
+    const strictPack=run(['pack',strictSource,'-o',path.join(dir,'strict.hmp2'),'--strict']);
+    assert.notEqual(strictPack.status,0,'strict pack must reject the unsupported bus compressor insert');
+    assert.match(`${strictPack.stdout}\n${strictPack.stderr}`,/unsupported project features/);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('repeatable user-data performance measurement',t=>{
+  const file=process.env.HMP2_BENCH_JSON;
+  if(!file) return t.skip('set HMP2_BENCH_JSON to JSON project data; HMP2_BENCH_RUNS defaults to 25');
+  const project=JSON.parse(fs.readFileSync(file,'utf8')), runs=Number(process.env.HMP2_BENCH_RUNS??25);
+  assert.ok(Number.isInteger(runs)&&runs>0);
+  const samples=[]; let bytes=0;
+  for(let i=0;i<runs;i++) { const start=process.hrtime.bigint(); const b=packHmp2(project); validateHmp2(b); samples.push(Number(process.hrtime.bigint()-start)/1e6); bytes=b.length; }
+  samples.sort((a,b)=>a-b);
+  console.log(JSON.stringify({kind:'hmp2-pack-validate',runs,bytes,p50Ms:samples[Math.floor(runs*.5)],p95Ms:samples[Math.min(runs-1,Math.floor(runs*.95))]}));
+});
+
+test('existing v2 fixture: isolation, pan, automation, sends and deterministic replay',async t=>{
+  const hem=process.env.HEM_BIN;
+  if(!hem || !process.env.HMP2_WASM) return t.skip('requires native CLI and Blood WASM');
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'hem-mix-'));
+  try {
+    const file=path.join(tmp,'fixture.hmp2');
+    const result=spawnSync(hem,['pack','examples/v2-headless.js','-o',file],{cwd:root,encoding:'utf8'});
+    assert.equal(result.status,0,result.stderr);
+    const plan=fs.readFileSync(file);
+    const {instance}=await WebAssembly.instantiate(fs.readFileSync(process.env.HMP2_WASM),{});
+    const mix=b=>renderHmp2(instance.exports,b,{stem:0});
+    const dry=Buffer.from(plan);
+    dry.writeFloatLE(-1,40);
+    for (const off of [36,40,44]) dry.writeFloatLE(0,32+off);
+    const left=await mix(dry);
+    assert(left.some((v,i)=>i%2===0 && Math.abs(v)>0.001));
+    assert(left.every((v,i)=>i%2===0 || Math.abs(v)<0.00001));
+    assert.deepEqual(await mix(dry),left);
+    const muted=Buffer.from(dry);
+    muted.writeUInt16LE(muted.readUInt16LE(34)|1,34);
+    assert((await mix(muted)).every(v=>v===0));
+    const wet=Buffer.from(dry);
+    wet.writeFloatLE(1,32+40);
+    assert((await mix(wet)).some((v,i)=>Math.abs(v-left[i])>0.00001));
+    const firstLane=32+64*plan.readUInt16LE(20)+64+32*plan.readUInt32LE(24);
+    const automated=Buffer.concat([dry.subarray(0,firstLane),Buffer.alloc(16)]);
+    automated.writeUInt32LE(automated.length,8);
+    automated.writeUInt32LE(1,28);
+    // Channel zero, gain zero at frame zero, replacing existing lanes.
+    assert((await mix(automated)).every(v=>v===0));
+  } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
+});

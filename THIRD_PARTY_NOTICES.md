@@ -26,5 +26,28 @@ SIL Open Font License 1.1, sourced from the Rune / OpenCode theme assets
 ## Other tools
 
 - **PsychoScript** (https://github.com/anomalyco/psychoscript) — MIT, npm dependency `psychoscript`.
-- **Blood** (https://github.com/anomalyco/blood) — MIT, used as compiler and `pkg/audio` package.
+- **Blood** (https://github.com/anomalyco/blood), release **v0.0.22**
+  (commit `0d07ddcf89721ce27cff19f8a346029fc0f28937`) — MIT. Used as the
+  compiler and its `pkg/audio` package is compiled into the native engine
+  cdylib and WebAssembly engine. The full MIT permission notice follows.
+
+  Copyright (c) 2026 Anomaly
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
 - **fraction.js** — MIT, npm dependency.

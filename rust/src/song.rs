@@ -11,7 +11,9 @@ const DAW_EPILOGUE: &str = "if (!daw.hasProject()) { throw new Error('v2 project
 
 /// v2 scripts opt in with a `// @hemiola 2` directive or by using `daw.project(...)`.
 pub fn is_v2_source(source: &str) -> bool {
-    source.lines().any(|l| l.trim() == "// @hemiola 2") || source.contains("daw.project(")
+    source.lines().any(|l| l.trim() == "// @hemiola 2") || source.lines()
+        .map(|l| l.split_once("//").map_or(l, |(code, _)| code))
+        .any(|l| l.contains("daw.project("))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +121,11 @@ fn detailed_from_diag(d: &Diagnostic, source: &str, offset: u32, v2: bool) -> Co
 }
 
 fn run_guest(prefix: &str, source: &str, epilogue: &str, v2: bool) -> Result<Value, CompileError> {
+    const MAX_USER_SOURCE_BYTES: usize = 1_000_000;
+    if source.len() > MAX_USER_SOURCE_BYTES {
+        return Err(CompileError { kind: "LimitExceeded".into(),
+            message: format!("song source exceeds {MAX_USER_SOURCE_BYTES} byte limit"), location: None });
+    }
     let offset = prefix.matches('\n').count() as u32;
     let program = format!("{prefix}{source}\n{epilogue}");
     let runtime = Runtime::make().limits(Limits {
@@ -267,6 +274,20 @@ proj.automate('bass.cutoff', [{ bar: 1, val: 3000, curve: 'exp' }])
         assert_eq!(events.len(), 15, "events: {events:?}");
         assert!(events.iter().any(|e| e["track"] == "bass" && e["cutoff"] == 1200.0));
         assert!(events.iter().all(|e| e["start"].as_f64().unwrap() < 4.0));
+    }
+
+    #[test]
+    fn existing_v2_headless_example_compiles_to_ir() {
+        let src = include_str!("../../examples/v2-headless.js");
+        let ir = compile_ir_detailed(src).unwrap();
+        assert_eq!(ir["channels"].as_array().unwrap().len(), 5);
+        assert_eq!(ir["automation"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn v2_detection_ignores_comment_only_call() {
+        assert!(!is_v2_source("// example: daw.project({})\nconst x = 1"));
+        assert!(is_v2_source("// @hemiola 2\nconst x = 1"));
     }
 
     #[test]

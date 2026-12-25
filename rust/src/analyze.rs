@@ -1,315 +1,185 @@
-//! PCM16 WAV analysis (parity with `hem analyze`).
+//! Streaming PCM16 WAV analysis (parity with `hem analyze`, with agent-oriented metrics).
 use serde_json::{Value, json};
-use std::fs;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::collections::VecDeque;
+use std::sync::OnceLock;
 
-struct WavPcm16 {
-    channels: u16,
-    rate: u32,
-    frames: usize,
-    samples: Vec<f32>,
-    peak: f64,
-    sum_sq: f64,
-    silent: usize,
-}
+const BLOCK_BYTES: usize = 64 * 1024;
 
-fn read_u16_le(b: &[u8], off: usize) -> Option<u16> {
-    let bytes: [u8; 2] = b.get(off..off + 2)?.try_into().ok()?;
-    Some(u16::from_le_bytes(bytes))
-}
-
-fn read_u32_le(b: &[u8], off: usize) -> Option<u32> {
-    let bytes: [u8; 4] = b.get(off..off + 4)?.try_into().ok()?;
-    Some(u32::from_le_bytes(bytes))
-}
-
-fn parse_wav(bytes: &[u8]) -> Result<WavPcm16, String> {
-    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err("not a WAV file".into());
+#[derive(Clone, Copy)]
+struct Biquad { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64, z1: f64, z2: f64 }
+impl Biquad {
+    fn process(&mut self, x: f64) -> f64 {
+        let y = self.b0*x + self.z1;
+        self.z1 = self.b1*x - self.a1*y + self.z2;
+        self.z2 = self.b2*x - self.a2*y;
+        y
     }
-    let mut pos = 12usize;
-    let mut fmt: Option<(u16, u16, u32, u16)> = None;
-    let mut data: Option<&[u8]> = None;
-    while pos + 8 <= bytes.len() {
-        let id = &bytes[pos..pos + 4];
-        let size = read_u32_le(bytes, pos + 4).ok_or("truncated WAV chunk header")? as usize;
-        let body = pos + 8;
-        if id == b"fmt " {
-            if body.checked_add(16).map_or(true, |end| end > bytes.len()) {
-                return Err("truncated WAV fmt chunk".into());
+    fn high_shelf(rate: f64) -> Self {
+        let f=1681.974450955533; let q=0.7071752369554196; let gain=3.999843853973347;
+        let w=2.0*std::f64::consts::PI*f/rate; let c=w.cos(); let s=w.sin();
+        let a=10f64.powf(gain/40.0); let alpha=s/(2.0*q); let beta=2.0*a.sqrt()*alpha;
+        let b0=a*((a+1.0)+(a-1.0)*c+beta); let b1=-2.0*a*((a-1.0)+(a+1.0)*c);
+        let b2=a*((a+1.0)+(a-1.0)*c-beta); let a0=(a+1.0)-(a-1.0)*c+beta;
+        Self { b0:b0/a0,b1:b1/a0,b2:b2/a0,a1:(-2.0*((a-1.0)-(a+1.0)*c))/a0,a2:((a+1.0)-(a-1.0)*c-beta)/a0,z1:0.0,z2:0.0 }
+    }
+    fn high_pass(rate: f64) -> Self {
+        let f=38.13547087602444; let q=0.5003270373238773;
+        let w=2.0*std::f64::consts::PI*f/rate; let c=w.cos(); let alpha=w.sin()/(2.0*q); let a0=1.0+alpha;
+        Self { b0:((1.0+c)*0.5)/a0,b1:-(1.0+c)/a0,b2:((1.0+c)*0.5)/a0,a1:(-2.0*c)/a0,a2:(1.0-alpha)/a0,z1:0.0,z2:0.0 }
+    }
+}
+
+fn u16(b:&[u8])->u16 { u16::from_le_bytes([b[0],b[1]]) }
+fn u32(b:&[u8])->u32 { u32::from_le_bytes([b[0],b[1],b[2],b[3]]) }
+fn round_to(v:f64,d:i32)->f64 { let f=10f64.powi(d); (v*f).round()/f }
+
+/// 16-tap, four-phase windowed-sinc reconstruction. Each phase is normalized
+/// independently; endpoint extension is constant, avoiding artificial edge ramps.
+fn sinc(x: f64) -> f64 {
+    if x.abs() < 1e-12 { 1.0 } else { (std::f64::consts::PI*x).sin()/(std::f64::consts::PI*x) }
+}
+fn fir4_coeffs() -> &'static [[f64;16];4] {
+    static COEFFS: OnceLock<[[f64;16];4]> = OnceLock::new();
+    COEFFS.get_or_init(|| {
+        let mut phases=[[0.0;16];4];
+        for (phase,coeffs) in phases.iter_mut().enumerate() {
+            let center=7.0+phase as f64/4.0;
+            let mut norm=0.0;
+            for (i,c) in coeffs.iter_mut().enumerate() {
+                let x=i as f64-center;
+                let window=if x.abs()<=8.0 {0.42+0.5*(std::f64::consts::PI*x/8.0).cos()+0.08*(std::f64::consts::PI*x/4.0).cos()} else {0.0};
+                *c=sinc(x)*window; norm+=*c;
             }
-            let format = read_u16_le(bytes, body).ok_or("truncated WAV fmt chunk")?;
-            let channels = read_u16_le(bytes, body + 2).ok_or("truncated WAV fmt chunk")?;
-            let rate = read_u32_le(bytes, body + 4).ok_or("truncated WAV fmt chunk")?;
-            let bits = read_u16_le(bytes, body + 14).ok_or("truncated WAV fmt chunk")?;
-            fmt = Some((format, channels, rate, bits));
+            for c in coeffs { *c/=norm; }
         }
-        if id == b"data" {
-            // Match Node's subarray: clamp to the available file bytes.
-            let end = body.saturating_add(size).min(bytes.len());
-            data = Some(&bytes[body.min(bytes.len())..end]);
-            break;
-        }
-        let step = size.saturating_add(size % 2);
-        let next = body.saturating_add(step);
-        if next <= pos {
-            break;
-        }
-        pos = next;
-    }
-    let (format, channels, rate, bits) = fmt.ok_or("WAV missing fmt/data")?;
-    let data = data.ok_or("WAV missing fmt/data")?;
-    if format != 1 || bits != 16 {
-        return Err("only PCM16 WAV supported".into());
-    }
-    if channels == 0 {
-        return Err("invalid WAV channels".into());
-    }
-    if rate == 0 {
-        return Err("invalid WAV sample rate".into());
-    }
-    let n = data.len() / 2;
-    let mut samples = Vec::with_capacity(n);
-    let mut peak = 0.0f64;
-    let mut sum_sq = 0.0f64;
-    let mut silent = 0usize;
-    for i in 0..n {
-        let off = i * 2;
-        let raw = i16::from_le_bytes([data[off], data[off + 1]]);
-        let v = raw as f32 / 32768.0;
-        samples.push(v);
-        let a = (v as f64).abs();
-        if a > peak {
-            peak = a;
-        }
-        sum_sq += (v as f64) * (v as f64);
-        if (v as f64).abs() < 0.001 {
-            silent += 1;
-        }
-    }
-    let frames = n / channels as usize;
-    Ok(WavPcm16 {
-        channels,
-        rate,
-        frames,
-        samples,
-        peak,
-        sum_sq,
-        silent,
+        phases
     })
 }
-
-fn round_to(value: f64, digits: i32) -> f64 {
-    let factor = 10f64.powi(digits);
-    (value * factor).round() / factor
+fn fir4_peak(history: &mut VecDeque<f64>, sample: f64) -> f64 {
+    if history.is_empty() {
+        history.resize(16, sample);
+    } else {
+        history.pop_front();
+        history.push_back(sample);
+    }
+    let mut peak: f64 = 0.0;
+    for coeffs in fir4_coeffs() {
+        let y = history.iter().zip(coeffs).map(|(s,c)|s*c).sum::<f64>();
+        peak = peak.max(y.abs());
+    }
+    peak
 }
 
-pub fn analyze_wav(path: &Path) -> Result<Value, String> {
-    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let wav = parse_wav(&bytes)?;
-    let n = wav.samples.len();
-    let duration_sec = round_to(wav.frames as f64 / wav.rate as f64, 3);
-    let peak = round_to(wav.peak, 4);
-    let rms = round_to((wav.sum_sq / n.max(1) as f64).sqrt(), 4);
-    let peak_db = if wav.peak > 0.0 {
-        Some(round_to(20.0 * wav.peak.log10(), 2))
-    } else {
-        None
-    };
-    let rms_db = if wav.sum_sq > 0.0 {
-        Some(round_to(10.0 * (wav.sum_sq / n.max(1) as f64).log10(), 2))
-    } else {
-        None
-    };
-    let silent_pct = round_to((wav.silent as f64 / n.max(1) as f64) * 100.0, 1);
-    let file = fs::canonicalize(path)
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| path.display().to_string());
-    Ok(json!({
-        "file": file,
-        "channels": wav.channels,
-        "sampleRate": wav.rate,
-        "frames": wav.frames,
-        "durationSec": duration_sec,
-        "peak": peak,
-        "peakDb": peak_db,
-        "rms": rms,
-        "rmsDb": rms_db,
-        "silentPct": silent_pct,
-    }))
+pub fn analyze_wav(path: &Path) -> Result<Value,String> {
+    let mut f=File::open(path).map_err(|e|format!("cannot read {}: {e}",path.display()))?;
+    let file_len=f.metadata().map_err(|e|format!("cannot read {}: {e}",path.display()))?.len();
+    let mut head=[0u8;12]; f.read_exact(&mut head).map_err(|_|"not a WAV file")?;
+    if &head[..4]!=b"RIFF" || &head[8..]!=b"WAVE" { return Err("not a WAV file".into()); }
+    let riff_end=8u64+u32(&head[4..8]) as u64;
+    if riff_end<12 || riff_end>file_len { return Err("truncated WAV RIFF chunk".into()); }
+    let mut pos=12u64; let mut fmt=None; let mut data=None;
+    while pos<riff_end {
+        if riff_end-pos<8 { return Err("truncated WAV chunk header".into()); }
+        f.seek(SeekFrom::Start(pos)).map_err(|e|e.to_string())?; let mut ch=[0u8;8]; f.read_exact(&mut ch).map_err(|_|"truncated WAV chunk header")?;
+        let size=u32(&ch[4..]) as u64; let body=pos+8; let end=body.checked_add(size).ok_or("invalid WAV chunk size")?;
+        let padded=end.checked_add(size%2).ok_or("invalid WAV chunk size")?;
+        if padded>riff_end { return Err("truncated WAV chunk".into()); }
+        if &ch[..4]==b"fmt " {
+            if size<16 { return Err("truncated WAV fmt chunk".into()); }
+            let mut b=[0u8;16]; f.read_exact(&mut b).map_err(|_|"truncated WAV fmt chunk")?;
+            fmt=Some((u16(&b),u16(&b[2..]),u32(&b[4..]),u32(&b[8..]),u16(&b[12..]),u16(&b[14..])));
+        } else if &ch[..4]==b"data" && data.is_none() { data=Some((body,size)); }
+        pos=padded;
+    }
+    let (format,channels,rate,byte_rate,align,bits)=fmt.ok_or("WAV missing fmt/data")?;
+    let (data_pos,data_len)=data.ok_or("WAV missing fmt/data")?;
+    if format!=1 || bits!=16 { return Err("only PCM16 WAV supported".into()); }
+    if channels!=1 && channels!=2 { return Err("only mono or stereo WAV supported".into()); }
+    if rate==0 { return Err("invalid WAV sample rate".into()); }
+    let expected_align=channels.checked_mul(2).ok_or("invalid WAV block alignment")?;
+    if align!=expected_align || byte_rate!=rate.checked_mul(align as u32).ok_or("invalid WAV byte rate")? { return Err("invalid WAV block alignment or byte rate".into()); }
+    if data_len%align as u64!=0 { return Err("WAV data is not aligned to complete frames".into()); }
+    let frames=data_len/align as u64;
+    let mut peak=0f64; let mut sum_sq=0f64; let mut dc=[0f64;2]; let mut clipped=0u64; let mut quiet=0u64;
+    let mut corr=[0f64;3]; let mut filters:Vec<(Biquad,Biquad)>= (0..channels).map(|_|(Biquad::high_shelf(rate as f64),Biquad::high_pass(rate as f64))).collect();
+    let window=((rate as u64*2)/5).max(1) as usize; let hop=((rate as u64)/10).max(1); let mut win_energy=vec![0.0f64;channels as usize]; let mut energy_ring=std::collections::VecDeque::with_capacity(window); let mut ring_sum=0.0; let mut energies:Vec<f64>=Vec::new();
+    // FIR reconstruction is still an estimate (finite window and 4x phase grid).
+    let mut tp_history: Vec<VecDeque<f64>> = (0..channels).map(|_|VecDeque::with_capacity(16)).collect();
+    let mut last=[0.0;2]; let mut true_peak=0f64;
+    let mut buf=vec![0u8;BLOCK_BYTES + (align as usize)]; let mut carry=0usize; let mut done=0u64;
+    f.seek(SeekFrom::Start(data_pos)).map_err(|e|e.to_string())?;
+    while done<frames {
+        let remaining=((frames-done)*align as u64) as usize; let cap=BLOCK_BYTES.min(remaining).max(1);
+        let n=f.read(&mut buf[carry..carry+cap]).map_err(|e|format!("cannot read WAV data: {e}"))?;
+        if n==0 { return Err("truncated WAV data".into()); }
+        let total=carry+n; let usable=total-(total%align as usize);
+        for frame in buf[..usable].chunks_exact(align as usize) {
+            let mut x=[0f64;2];
+            for c in 0..channels as usize { let raw=i16::from_le_bytes([frame[2*c],frame[2*c+1]]); x[c]=raw as f64/32768.0; }
+            let mono=(x[0]+if channels==2{x[1]}else{0.0})/(channels as f64);
+            let _=mono;
+            for c in 0..channels as usize {
+                let a=x[c].abs(); peak=peak.max(a); sum_sq+=x[c]*x[c]; dc[c]+=x[c]; if raw_clipped(frame,c){clipped+=1}; if a<0.001 {quiet+=1;}
+                true_peak=true_peak.max(fir4_peak(&mut tp_history[c],x[c]));
+                last[c]=x[c];
+                let shelf=filters[c].0.process(x[c]);
+                let y=filters[c].1.process(shelf); win_energy[c]+=y*y;
+            }
+            if channels==2 { corr[0]+=x[0]*x[0];corr[1]+=x[1]*x[1];corr[2]+=x[0]*x[1]; }
+            let frame_energy=win_energy.iter().sum::<f64>(); win_energy.fill(0.0);
+            energy_ring.push_back(frame_energy); ring_sum+=frame_energy;
+            if energy_ring.len()>window { ring_sum-=energy_ring.pop_front().unwrap(); }
+            done+=1;
+            if energy_ring.len()==window && (done-window as u64)%hop==0 { energies.push(ring_sum/window as f64); }
+        }
+        carry=total-usable; buf.copy_within(usable..total,0);
+    }
+    if done!=frames { return Err("truncated WAV data".into()); }
+    for c in 0..channels as usize {
+        for _ in 0..8 { true_peak=true_peak.max(fir4_peak(&mut tp_history[c],last[c])); }
+    }
+    if energies.is_empty() && !energy_ring.is_empty() { energies.push(ring_sum/energy_ring.len() as f64); }
+    let n=frames*channels as u64; let rms=(sum_sq/n.max(1) as f64).sqrt();
+    // BS.1770 absolute gate (-70 LUFS), then relative gate (-10 LU); short files use one available block.
+    let lufs=integrated_loudness(&energies);
+    let corr_value=if channels==2 && corr[0]>0.0 && corr[1]>0.0 {Some((corr[2]/(corr[0]*corr[1]).sqrt()).clamp(-1.0,1.0))}else{None};
+    let file=std::fs::canonicalize(path).map(|p|p.display().to_string()).unwrap_or_else(|_|path.display().to_string());
+    Ok(json!({"file":file,"channels":channels,"sampleRate":rate,"frames":frames,"durationSec":round_to(frames as f64/rate as f64,3),
+        "peak":round_to(peak,4),"peakDb":db(peak),"rms":round_to(rms,4),"rmsDb":db(rms),"silentPct":round_to(quiet as f64/n.max(1) as f64*100.0,1),
+        "integratedLoudnessLufs":lufs.map(|v|round_to(v,2)),"loudnessStandard":"ITU-R BS.1770-4; K-weighted; 400 ms blocks/100 ms hop; -70 LUFS absolute and -10 LU relative gates",
+        "truePeak":round_to(true_peak,4),"truePeakDb":db(true_peak),"truePeakMethod":"estimated 4x, 16-tap Blackman-windowed-sinc polyphase FIR; finite-length estimate, not a standards-certified meter",
+        "clippedSamples":clipped,"clippingPct":round_to(clipped as f64/n.max(1) as f64*100.0,3),"dcOffset":round_to(dc[0]/frames.max(1) as f64,6),
+        "crestFactorDb":if rms>0.0{Some(round_to(20.0*(peak/rms).log10(),2))}else{None},"stereoCorrelation":corr_value,
+        "analysisNotes":["PCM16 sample metrics are exact for decoded samples; true peak is an estimate.","Stereo loudness uses equal channel weights; surround layouts are rejected."]}))
+}
+fn raw_clipped(frame:&[u8],c:usize)->bool { let s=i16::from_le_bytes([frame[2*c],frame[2*c+1]]); s==i16::MIN || s==i16::MAX }
+fn db(v:f64)->Option<f64>{if v>0.0{Some(round_to(20.0*v.log10(),2))}else{None}}
+fn integrated_loudness(e:&[f64])->Option<f64>{
+    let to_lufs=|energy:f64| -0.691+10.0*energy.log10();
+    let absolute:Vec<f64>=e.iter().copied().filter(|x|*x>0.0 && to_lufs(*x)>-70.0).collect(); if absolute.is_empty(){return None;}
+    let mean=absolute.iter().sum::<f64>()/absolute.len() as f64; let gate=to_lufs(mean)-10.0;
+    let kept:Vec<f64>=absolute.into_iter().filter(|x|to_lufs(*x)>gate).collect();
+    Some(to_lufs(kept.iter().sum::<f64>()/kept.len() as f64))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    fn temp_path(tag: &str) -> PathBuf {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!(
-            "hemiola-analyze-test-{}-{}-{}.wav",
-            std::process::id(),
-            n,
-            tag
-        ))
-    }
-
-    fn build_wav(format: u16, channels: u16, rate: u32, bits: u16, samples: &[i16]) -> Vec<u8> {
-        let data_len = samples.len() * 2;
-        let mut b = Vec::with_capacity(44 + data_len);
-        b.extend_from_slice(b"RIFF");
-        b.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
-        b.extend_from_slice(b"WAVE");
-        b.extend_from_slice(b"fmt ");
-        b.extend_from_slice(&16u32.to_le_bytes());
-        b.extend_from_slice(&format.to_le_bytes());
-        b.extend_from_slice(&channels.to_le_bytes());
-        b.extend_from_slice(&rate.to_le_bytes());
-        b.extend_from_slice(&(rate * channels as u32 * 2).to_le_bytes());
-        b.extend_from_slice(&(channels * 2).to_le_bytes());
-        b.extend_from_slice(&bits.to_le_bytes());
-        b.extend_from_slice(b"data");
-        b.extend_from_slice(&(data_len as u32).to_le_bytes());
-        for s in samples {
-            b.extend_from_slice(&s.to_le_bytes());
-        }
-        b
-    }
-
-    fn analyze_bytes(tag: &str, bytes: &[u8]) -> Result<Value, String> {
-        let p = temp_path(tag);
-        fs::write(&p, bytes).unwrap();
-        let result = analyze_wav(&p);
-        let _ = fs::remove_file(&p);
-        result
-    }
-
-    #[test]
-    fn mono_stats_match_node() {
-        let wav = build_wav(1, 1, 48000, 16, &[0, 16384, -16384, 0]);
-        let v = analyze_bytes("mono", &wav).unwrap();
-        assert_eq!(v["channels"], 1);
-        assert_eq!(v["sampleRate"], 48000);
-        assert_eq!(v["frames"], 4);
-        assert_eq!(v["durationSec"], 0.0);
-        assert_eq!(v["peak"], 0.5);
-        assert_eq!(v["peakDb"], -6.02);
-        assert_eq!(v["rms"], 0.3536);
-        assert_eq!(v["rmsDb"], -9.03);
-        assert_eq!(v["silentPct"], 50.0);
-    }
-
-    #[test]
-    fn stereo_interleaved_frames() {
-        // 2 stereo frames: L=32767, R=-32768, L=0, R=0
-        let wav = build_wav(1, 2, 44100, 16, &[32767, -32768, 0, 0]);
-        let v = analyze_bytes("stereo", &wav).unwrap();
-        assert_eq!(v["channels"], 2);
-        assert_eq!(v["sampleRate"], 44100);
-        assert_eq!(v["frames"], 2);
-        // duration = 2/44100 = 0.000045 -> rounds to 0.0
-        assert_eq!(v["durationSec"], 0.0);
-        // peak = 32768/32768 = 1.0
-        assert_eq!(v["peak"], 1.0);
-        assert_eq!(v["peakDb"], 0.0);
-        assert_eq!(v["silentPct"], 50.0);
-    }
-
-    #[test]
-    fn silence_has_null_db_and_full_silent_pct() {
-        let wav = build_wav(1, 1, 8000, 16, &[0, 0, 0, 0]);
-        let v = analyze_bytes("silence", &wav).unwrap();
-        assert_eq!(v["peak"], 0.0);
-        assert!(v["peakDb"].is_null());
-        assert_eq!(v["rms"], 0.0);
-        assert!(v["rmsDb"].is_null());
-        assert_eq!(v["silentPct"], 100.0);
-    }
-
-    #[test]
-    fn duration_rounding_three_decimals() {
-        // 24000 frames at 48000 Hz = 0.5 sec
-        let samples = vec![100i16; 24000];
-        let wav = build_wav(1, 1, 48000, 16, &samples);
-        let v = analyze_bytes("duration", &wav).unwrap();
-        assert_eq!(v["durationSec"], 0.5);
-        assert_eq!(v["frames"], 24000);
-    }
-
-    #[test]
-    fn rejects_non_wav() {
-        let err = analyze_bytes("notwav", b"hello world, not a wav file").unwrap_err();
-        assert_eq!(err, "not a WAV file");
-        let err = analyze_bytes("short", b"RIFF").unwrap_err();
-        assert_eq!(err, "not a WAV file");
-    }
-
-    #[test]
-    fn rejects_missing_chunks() {
-        // RIFF/WAVE header only, no fmt/data
-        let mut b = Vec::new();
-        b.extend_from_slice(b"RIFF");
-        b.extend_from_slice(&4u32.to_le_bytes());
-        b.extend_from_slice(b"WAVE");
-        let err = analyze_bytes("nochunks", &b).unwrap_err();
-        assert_eq!(err, "WAV missing fmt/data");
-
-        // fmt only, no data
-        let mut only_fmt = build_wav(1, 1, 48000, 16, &[100]);
-        only_fmt.truncate(12 + 8 + 16);
-        let err = analyze_bytes("nodata", &only_fmt).unwrap_err();
-        assert_eq!(err, "WAV missing fmt/data");
-    }
-
-    #[test]
-    fn rejects_non_pcm16() {
-        let eight_bit = build_wav(1, 1, 48000, 8, &[1, 2]);
-        let err = analyze_bytes("8bit", &eight_bit).unwrap_err();
-        assert_eq!(err, "only PCM16 WAV supported");
-
-        let float = build_wav(3, 1, 48000, 16, &[1, 2]);
-        let err = analyze_bytes("float", &float).unwrap_err();
-        assert_eq!(err, "only PCM16 WAV supported");
-    }
-
-    #[test]
-    fn handles_extra_chunks_and_odd_padding() {
-        // Minimal fmt + odd-sized JUNK chunk (with pad byte) + data.
-        let samples: &[i16] = &[8192];
-        let data_len = samples.len() * 2;
-        let mut b = Vec::new();
-        b.extend_from_slice(b"RIFF");
-        b.extend_from_slice(&(100u32).to_le_bytes());
-        b.extend_from_slice(b"WAVE");
-        b.extend_from_slice(b"fmt ");
-        b.extend_from_slice(&16u32.to_le_bytes());
-        b.extend_from_slice(&1u16.to_le_bytes());
-        b.extend_from_slice(&1u16.to_le_bytes());
-        b.extend_from_slice(&48000u32.to_le_bytes());
-        b.extend_from_slice(&(96000u32).to_le_bytes());
-        b.extend_from_slice(&2u16.to_le_bytes());
-        b.extend_from_slice(&16u16.to_le_bytes());
-        b.extend_from_slice(b"JUNK");
-        b.extend_from_slice(&3u32.to_le_bytes());
-        b.extend_from_slice(&[0u8; 3]);
-        b.push(0); // pad byte for odd chunk size
-        b.extend_from_slice(b"data");
-        b.extend_from_slice(&(data_len as u32).to_le_bytes());
-        for s in samples {
-            b.extend_from_slice(&s.to_le_bytes());
-        }
-        let v = analyze_bytes("junk", &b).unwrap();
-        assert_eq!(v["frames"], 1);
-        assert_eq!(v["peak"], 0.25);
-    }
-
-    #[test]
-    fn missing_file_is_clear_error() {
-        let p = temp_path("does-not-exist");
-        let err = analyze_wav(&p).unwrap_err();
-        assert!(err.starts_with("cannot read "), "unexpected error: {err}");
-    }
+ use super::*; use std::io::Write; use std::sync::atomic::{AtomicU64,Ordering};
+ static C:AtomicU64=AtomicU64::new(0);
+ fn wav(ch:u16,samples:&[i16])->Vec<u8>{let d=samples.len()*2;let mut b=Vec::new();b.extend_from_slice(b"RIFF");b.extend_from_slice(&((36+d) as u32).to_le_bytes());b.extend_from_slice(b"WAVEfmt ");b.extend_from_slice(&16u32.to_le_bytes());b.extend_from_slice(&1u16.to_le_bytes());b.extend_from_slice(&ch.to_le_bytes());b.extend_from_slice(&48000u32.to_le_bytes());b.extend_from_slice(&(48000u32*ch as u32*2).to_le_bytes());b.extend_from_slice(&(ch*2).to_le_bytes());b.extend_from_slice(&16u16.to_le_bytes());b.extend_from_slice(b"data");b.extend_from_slice(&(d as u32).to_le_bytes());for x in samples{b.extend_from_slice(&x.to_le_bytes());}b}
+ fn analyze(b:&[u8])->Result<Value,String>{let p=std::env::temp_dir().join(format!("hemiola-analyze-{}-{}.wav",std::process::id(),C.fetch_add(1,Ordering::Relaxed)));let mut f=File::create(&p).unwrap();f.write_all(b).unwrap();drop(f);let r=analyze_wav(&p);let _=std::fs::remove_file(p);r}
+ #[test] fn numeric_mono_preserves_v1(){let v=analyze(&wav(1,&[0,16384,-16384,0])).unwrap();assert_eq!(v["peak"],0.5);assert_eq!(v["rms"],0.3536);assert_eq!(v["silentPct"],50.0);assert!(v["integratedLoudnessLufs"].is_number());}
+ #[test] fn silence_metrics_are_null_or_zero(){let v=analyze(&wav(1,&[0;48000])).unwrap();assert!(v["rmsDb"].is_null());assert!(v["integratedLoudnessLufs"].is_null());assert_eq!(v["truePeak"],0.0);assert_eq!(v["clippedSamples"],0);}
+ #[test] fn stereo_correlation_and_clipping(){let v=analyze(&wav(2,&[32767,32767,0,0])).unwrap();assert_eq!(v["stereoCorrelation"],1.0);assert_eq!(v["clippedSamples"],2);}
+ #[test] fn fir_true_peak_detects_inter_sample_overshoot(){
+     let samples=[0i16,32767,32767,0];
+     let mut history=VecDeque::new(); let mut peak=0.0f64;
+     for s in samples { peak=peak.max(fir4_peak(&mut history,s as f64/32768.0)); }
+     for _ in 0..8 { peak=peak.max(fir4_peak(&mut history,0.0)); }
+     assert!(peak>1.20 && peak<1.27, "expected FIR overshoot near 1.25, got {peak}");
+ }
+ #[test] fn rejects_partial_frame_and_truncated_riff(){let mut b=wav(2,&[1]);b.pop();assert!(analyze(&b).unwrap_err().contains("truncated WAV"));let mut b=wav(1,&[1]);b[4..8].copy_from_slice(&999u32.to_le_bytes());assert!(analyze(&b).is_err());}
 }

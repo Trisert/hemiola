@@ -78,6 +78,7 @@ fn channel_ctx(ch: &Value, meta_swing: f64) -> ChannelCtx {
 
 /// Expand a validated ProjectIR v1 into legacy Song JSON (title/tempo/durationSec/events).
 pub fn ir_to_song(ir: &Value) -> Result<Value, String> {
+    crate::ir::validate(ir).map_err(|e| e.into_iter().map(|x| x.to_string()).collect::<Vec<_>>().join("\n"))?;
     let meta = ir.get("meta").ok_or("IR missing meta")?;
     let title = meta.get("title").and_then(Value::as_str).unwrap_or("Untitled");
     let tempo = num(meta, "tempo", 120.0);
@@ -113,9 +114,15 @@ pub fn ir_to_song(ir: &Value) -> Result<Value, String> {
         let pat_bars = num(pat, "bars", 1.0).max(1.0);
         let notes = pat.get("notes").and_then(Value::as_array).cloned().unwrap_or_default();
         let bar0 = num(clip, "bar", 0.0);
-        let repeat = clip.get("repeat").and_then(Value::as_i64).unwrap_or(1).max(1);
-        let transpose = clip.get("transpose").and_then(Value::as_i64).unwrap_or(0) as f64;
+        let repeat = clip.get("repeat").map(|v| v.as_u64().filter(|x| *x > 0)
+            .ok_or("playlist.repeat must be a positive JSON integer")).transpose()?.unwrap_or(1);
+        let transpose = clip.get("transpose").map(|v| v.as_i64()
+            .ok_or("playlist.transpose must be a JSON integer")).transpose()?.unwrap_or(0) as f64;
         let clip_gain = db_to_lin(num(clip, "gainDb", 0.0));
+        let projected = (notes.len() as u64).checked_mul(repeat).ok_or("expanded event count overflow")?;
+        if projected > 65_536 || events.len() as u64 + projected > 65_536 {
+            return Err("expanded event limit 65536 exceeded".into());
+        }
 
         for r in 0..repeat {
             let rep_off_beats = r as f64 * pat_bars * 4.0;

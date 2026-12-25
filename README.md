@@ -18,7 +18,7 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
    mkdir -p ~/.local/bin && ln -sf "$PWD/hemiola-<platform>/rust/target/release/hem" ~/.local/bin/hem
    Only if there is no release or no matching asset for this platform, clone and build from source:
    git clone https://github.com/Trisert/hemiola.git && cd hemiola
-   # install Rust 1.99.1 (rustup reads rust/rust-toolchain.toml) and Blood 0.0.19 on PATH
+   # install Rust 1.99.1 (rustup reads rust/rust-toolchain.toml) and Blood 0.0.22 on PATH
    cd rust && cargo build --release && cd ..   # builds libhem_engine.so + rust/target/release/hem
    mkdir -p ~/.local/bin && ln -sf "$PWD/rust/target/release/hem" ~/.local/bin/hem
 2. Add the skill: copy skills/hemiola from the extracted release (or clone) into your agent's skills folder
@@ -66,7 +66,7 @@ Use the extracted directory as the Hemiola root (or set `HEMIOLA_ROOT` to it if 
 
 ## Build from source (native Rust host)
 
-Requirements: **Rust 1.99.1** (pinned by `rust/rust-toolchain.toml`; rustup selects it automatically once installed) and **Blood 0.0.19** on PATH (matching `engine/package.lock`). `build.rs` fetches the locked Blood `audio` package and builds the native engine automatically. **No Node.js or npm is needed at runtime.**
+Requirements: **Rust 1.99.1** (pinned by `rust/rust-toolchain.toml`; rustup selects it automatically once installed) and **Blood 0.0.22** on PATH (matching `engine/package.lock`). `build.rs` fetches the locked Blood `audio` package and builds the native engine automatically. **No Node.js or npm is needed at runtime.**
 
 ```sh
 git clone https://github.com/Trisert/hemiola.git
@@ -105,7 +105,7 @@ npm link                                  # puts `hem` (and `sb`) on PATH; or sy
 
 Only one `hem` can win on PATH; pick either the native binary (`rust/target/release/hem`) or the Node link. Node is also used by the test suite.
 
-**Optional rebuild tools:** **Blood 0.0.19** (engine wasm) and **Bun** (browser runtime bundle). `engine.wasm`, `song-runtime.js` and the vendored runtime are committed, so a normal install does not need them.
+**Optional rebuild tools:** **Blood 0.0.22** (engine wasm) and **Bun** (browser runtime bundle). `engine.wasm`, `song-runtime.js` and the vendored runtime are committed, so a normal install does not need them.
 
 ```sh
 # rebuild engine wasm (uses Blood pkg/audio; blood pkg fetch installs the locked audio package)
@@ -120,7 +120,7 @@ cd .. && node tests/cli.mjs && node tests/daemon-mcp.mjs && node tests/e2e.mjs &
 
 ## What works
 
-A **PsychoScript** song script using **Strudel** pattern combinators and real **mini-notation** → JSON events → **Blood** synth (native cdylib in the Rust host, wasm32 in the browser) → mono PCM at 48 kHz → either:
+A **PsychoScript** song script using **Strudel** pattern combinators and real **mini-notation** → JSON events → **Blood** synth (native cdylib in the Rust host, wasm32 in the browser) → 48 kHz PCM (mono for legacy scripts, stereo for native HMP2 projects) → either:
 
 - **browser workspace** (minimal dark UI): Pattern/Song transport, playlist, step sequencer, piano roll, mixer, channel controls and WAV export. Running a script replaces the current arrangement. Visual edits stay in memory and do not rewrite the script. Open `/?song=songs/<name>.js` to load a saved song (the default `/` loads the demo; scripts can also be pasted into the editor);
 - **headless CLI render** (`hem render`) → WAV + JSON report;
@@ -158,7 +158,23 @@ hem analyze out/my-track.wav
 
 ### Headless v2 projects (ProjectIR v1)
 
-The new code-first project DSL is headless (native Rust host): `// @hemiola 2`, only `daw`, `strudel`, `music` globals (no 883 Strudel top-level collisions), channels / patterns / playlist / automation / mixer. `hem plan` + `hem check` inspect and validate; `hem render` currently uses a temporary v1 bridge (`docs/PROJECT_IR_V1.md`, `examples/v2-headless.js`, engine design in `docs/ENGINE_V2.md`). Legacy v1 scripts remain compatible; the standalone browser editor accepts v1 scripts. Native shared sessions support both formats.
+The new code-first project DSL is headless (native Rust host): `// @hemiola 2`, only `daw`, `strudel`, `music` globals (no 883 Strudel top-level collisions), channels / patterns / playlist / automation / mixer. `hem plan` + `hem check` inspect and validate; `hem render` uses a native stereo HMP2 plan (`docs/PROJECT_IR_V1.md`, `examples/v2-headless.js`, engine design in `docs/ENGINE_V2.md`). Legacy v1 scripts remain compatible; the standalone browser editor accepts v1 scripts. Native shared sessions support both formats.
+
+```sh
+hem check examples/v2-headless.js
+hem pack examples/v2-headless.js -o out/plan.hmp2
+hem render examples/v2-headless.js -o out/master.wav
+hem render examples/v2-headless.js --stem 0 -o out/channel-0.wav
+hem analyze out/master.wav
+```
+
+Inspect `capabilities.ignored` before rendering. Add `--strict` to `check`, `plan`, `pack` or `render` to reject projects with ignored controls. Channel indices are zero-based in declaration order. Stems include their own effect returns and bypass master compression; summing them need not reproduce the processed master. The output is interleaved stereo PCM16 at 48 kHz. A silent master fails by default; `--allow-silence` accepts it. The optional `--json` file contains legacy event data for inspection; use `pack` for the stereo plan. These commands require the current native build; the v0.1.0 release predates HMP2.
+
+Native sessions accept `hem session render out/kick.wav --stem 0 --name demo`. For conditional writes, use `--rev N` and/or `--source-hash HASH` on `session script` and `session snapshot restore`, with the values from `session status`. MCP accepts `rev`, `sourceHash` and `stem` on the corresponding tools. A revision change invalidates cached PCM. Each session caches its latest stem or master. Session storage is memory-only; snapshot labels must be unique and cannot resemble IDs such as `s2`.
+
+The fixed mixer supports reverb, delay and chorus returns. Arbitrary bus graphs, bus inserts and some per-channel ADSR/echo overrides are outside HMP2 v1. `hem analyze` reads mono/stereo PCM16 WAV in blocks and reports gated integrated loudness, estimated 4× true peak, DC, clipping, crest and correlation. These measurements have not been independently certified.
+
+
 
 ### Studio: work on the same revision as an agent
 
@@ -173,7 +189,7 @@ hem serve 8140
 
 ![Shared Studio session](tests/shared-studio.png)
 
-The URL printed by `hem serve` opens `?session=default`. Use the same session name and daemon socket for CLI, MCP and Studio. A visible tab checks for updates every 1.5 seconds. The daemon keeps the compiled events, original source and validated ProjectIR together. Play and WAV export use the last applied events, rendered by Blood WASM in the browser. The current mono bridge does not process buses, sends or automation; inspect them under **Project details**.
+The URL printed by `hem serve` opens `?session=default`. Use the same session name and daemon socket for CLI, MCP and Studio. A visible tab checks for updates every 1.5 seconds. The daemon keeps the compiled events, original source and validated ProjectIR together. Play and WAV export use the last applied events, rendered by Blood WASM in the browser. The browser preview still uses the mono bridge and does not process buses, sends or automation; inspect them under **Project details**.
 
 - **Script** accepts v1 and v2. V1 shows a read-only grid in shared mode. For v2, edit steps, notes and channel levels or drag a clip with its repeats. Use the script for structural changes. **Apply** appends graphical edits as `daw.edit([...])` to the source, then compiles and commits the draft. The agent can read it with `song_source`. A failed compile leaves the previous revision intact.
 - If another client updates your revision while you edit, use **Save .js** to download the draft including graphical edits, then **Reload** and reconcile your changes. No automatic merge occurs. Save a **Snapshot** before larger changes. **Restore** changes the shared session for everyone. Sessions and snapshots live in daemon memory; download source before shutting it down.
@@ -242,7 +258,7 @@ Hemiola is built to be learned from the tool, not only from the README:
 
 ```sh
 cd rust
-cargo build --release          # needs Rust 1.99.1, Blood 0.0.19 on PATH (build.rs builds libhem_engine.so)
+cargo build --release          # needs Rust 1.99.1, Blood 0.0.22 on PATH (build.rs builds libhem_engine.so)
 ./target/release/hem doctor
 ./target/release/hem events ../runtime/examples/demo-song.js --format summary
 ./target/release/hem render ../runtime/examples/demo-song.js -o ../out/demo-rs.wav

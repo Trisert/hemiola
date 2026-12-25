@@ -1,0 +1,303 @@
+namespace engine
+
+// Indexed HMP2 automation lanes for channel params 0..10 and master params 11..18.
+// Setup indexes contiguous sorted lane runs once; advance is O(1) when no event
+// starts at the current frame, and neither advance nor value allocates.
+pub struct HLanes {
+    channels: u64
+    num_lanes: u64
+    au_off: u64
+    frame: u64
+    next_event_frame: u64
+    active_lanes: Vec<u64>
+    cursor: Vec<u64>
+    end_idx: Vec<u64>
+    next_frame: Vec<u64>
+    mode: Vec<u32>
+    has_start: Vec<bool>
+    start_val: Vec<f32>
+    target_val: Vec<f32>
+    start_frame: Vec<u64>
+    end_frame: Vec<u64>
+    inv_ramp: Vec<f32>
+    log_ratio: Vec<f32>
+}
+
+fn ln_u16(b: [u8], p: u64) -> u32 {
+    b[p].to_u32() | (b[p + 1u64].to_u32() << 8)
+}
+
+fn ln_u32(b: [u8], p: u64) -> u32 {
+    b[p].to_u32() | (b[p + 1u64].to_u32() << 8) | (b[p + 2u64].to_u32() << 16) | (b[p + 3u64].to_u32() << 24)
+}
+
+fn ln_f32(b: [u8], p: u64) -> f32 {
+    f32.from_bits(ln_u32(b, p))
+}
+
+fn ln_slot(channels: u64, target: u32, param: u32) -> u64 {
+    if target == 65535u32 {
+        if param >= 11u32 && param <= 18u32 {
+            return channels * 11u64 + (param - 11u32).to_u64()
+        }
+        return 1u64 << 60
+    }
+    let t: u64 = target.to_u64()
+    if t < channels && param <= 10u32 {
+        return t * 11u64 + param.to_u64()
+    }
+    1u64 << 60
+}
+
+fn ln_base_val(buf: [u8], channels: u64, target: u32, param: u32) -> f32 {
+    if target == 65535u32 {
+        let fx: u64 = 32u64 + channels * 64u64
+        let off: u64 = match param {
+            11u32 => 48u64
+            12u32 => 12u64
+            13u32 => 24u64
+            14u32 => 40u64
+            15u32 => 0u64
+            16u32 => 16u64
+            17u32 => 20u64
+            _ => 36u64
+        }
+        return ln_f32(buf, fx + off)
+    }
+    let cp: u64 = 32u64 + target.to_u64() * 64u64
+    let off: u64 = match param {
+        0u32 => 4u64
+        1u32 => 8u64
+        2u32 => 28u64
+        3u32 => 32u64
+        4u32 => 12u64
+        5u32 => 16u64
+        6u32 => 20u64
+        7u32 => 24u64
+        8u32 => 36u64
+        9u32 => 40u64
+        _ => 44u64
+    }
+    ln_f32(buf, cp + off)
+}
+
+// Deterministic IEEE-only log2 approximation without libm or bit-cast casts.
+fn ln_log2(x: f32) -> f32 {
+    if !(x > 1.0e-38) || x > 3.402823e+38 { return 0.0 }
+    let m: f32 = x
+    let k: f32 = 0.0
+    while m >= 2.0 {
+        m = m * 0.5
+        k = k + 1.0
+    }
+    while m < 1.0 {
+        m = m * 2.0
+        k = k - 1.0
+    }
+    if m > 1.41421356 {
+        m = m * 0.5
+        k = k + 1.0
+    }
+    let u: f32 = (m - 1.0) / (m + 1.0)
+    let u2: f32 = u * u
+    let poly: f32 = 1.0 + u2 * (0.33333334 + u2 * (0.2 + u2 * 0.14285715))
+    k + 2.88539008 * u * poly
+}
+
+fn ln_interp(mode: u32, sv: f32, tv: f32, start_f: u64, end_f: u64, f: u64, inv_ramp: f32, log_ratio: f32, has_log: bool) -> f32 {
+    if f >= end_f { return tv }
+    if f <= start_f { return sv }
+    let t_raw: f32 = (f - start_f).to_f32() * inv_ramp
+    let t: f32 = if t_raw < 0.0 { 0.0 } else if t_raw > 1.0 { 1.0 } else { t_raw }
+    if mode == 2u32 || sv <= 0.0 || tv <= 0.0 {
+        return sv + (tv - sv) * t
+    }
+    let lr: f32 = if has_log { log_ratio } else { ln_log2(tv / sv) }
+    let v: f32 = sv * audio.fast_exp2(lr * t)
+    let lo: f32 = if sv < tv { sv } else { tv }
+    let hi: f32 = if sv > tv { sv } else { tv }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn lanes_new(buf: [u8], au_off: u64, ac: u64, channels: u64) -> HLanes {
+    let far: u64 = 1u64 << 60
+    let num_lanes: u64 = channels * 11u64 + 8u64
+    let active_lanes: Vec<u64> = Vec.new()
+    let cursor: Vec<u64> = Vec.filled(num_lanes, 0u64)
+    let end_idx: Vec<u64> = Vec.filled(num_lanes, 0u64)
+    let next_frame: Vec<u64> = Vec.filled(num_lanes, far)
+    let mode: Vec<u32> = Vec.filled(num_lanes, 0u32)
+    let has_start: Vec<bool> = Vec.filled(num_lanes, false)
+    let start_val: Vec<f32> = Vec.filled(num_lanes, 0.0)
+    let target_val: Vec<f32> = Vec.filled(num_lanes, 0.0)
+    let start_frame: Vec<u64> = Vec.filled(num_lanes, 0u64)
+    let end_frame: Vec<u64> = Vec.filled(num_lanes, 0u64)
+    let inv_ramp: Vec<f32> = Vec.filled(num_lanes, 0.0)
+    let log_ratio: Vec<f32> = Vec.filled(num_lanes, 0.0)
+    let has_hmp2: bool = false
+    if channels <= 16u64 {
+        let fx_off: u64 = 32u64 + channels * 64u64
+        if au_off >= fx_off + 64u64 && buf.len() >= au_off + ac * 16u64 {
+            if ln_u32(buf, 0u64) == 0x32504D48u32 && ln_u16(buf, 4u64) == 1u32 && ln_u32(buf, 8u64).to_u64() == buf.len() {
+                has_hmp2 = true
+            }
+        }
+    }
+    let next_event_frame: u64 = far
+    let ai: u64 = 0u64
+    while ai < ac {
+        let p: u64 = au_off + ai * 16u64
+        let target: u32 = ln_u16(buf, p + 12u64)
+        let param: u32 = buf[p + 14u64].to_u32()
+        let slot: u64 = ln_slot(channels, target, param)
+        if slot < num_lanes {
+            let start_ai: u64 = ai
+            let first_frame: u64 = ln_u32(buf, p).to_u64()
+            ai += 1u64
+            let same: bool = true
+            while ai < ac && same {
+                let q: u64 = au_off + ai * 16u64
+                if ln_u16(buf, q + 12u64) == target && buf[q + 14u64].to_u32() == param {
+                    ai += 1u64
+                } else {
+                    same = false
+                }
+            }
+            cursor[slot] = start_ai
+            end_idx[slot] = ai
+            next_frame[slot] = first_frame
+            if has_hmp2 {
+                start_val[slot] = ln_base_val(buf, channels, target, param)
+                has_start[slot] = true
+            }
+            active_lanes.push(slot)
+            if first_frame < next_event_frame {
+                next_event_frame = first_frame
+            }
+        } else {
+            ai += 1u64
+        }
+    }
+    HLanes {
+        channels: channels,
+        num_lanes: num_lanes,
+        au_off: au_off,
+        frame: 0u64,
+        next_event_frame: next_event_frame,
+        active_lanes: active_lanes,
+        cursor: cursor,
+        end_idx: end_idx,
+        next_frame: next_frame,
+        mode: mode,
+        has_start: has_start,
+        start_val: start_val,
+        target_val: target_val,
+        start_frame: start_frame,
+        end_frame: end_frame,
+        inv_ramp: inv_ramp,
+        log_ratio: log_ratio
+    }
+}
+
+pub fn HLanes.advance(mut s: HLanes, buf: [u8], frame: u64) {
+    s.frame = frame
+    if frame < s.next_event_frame { return }
+    let far: u64 = 1u64 << 60
+    let new_min: u64 = far
+    let active_count: u64 = s.active_lanes.len()
+    let i: u64 = 0u64
+    while i < active_count {
+        let slot: u64 = s.active_lanes[i]
+        let nf: u64 = s.next_frame[slot]
+        if nf <= frame {
+            let cur: u64 = s.cursor[slot]
+            let end_i: u64 = s.end_idx[slot]
+            let more: bool = true
+            while cur < end_i && more {
+                let p: u64 = s.au_off + cur * 16u64
+                let ev_frame: u64 = ln_u32(buf, p).to_u64()
+                if ev_frame <= frame {
+                    let ramp: u64 = ln_u32(buf, p + 4u64).to_u64()
+                    let tv: f32 = ln_f32(buf, p + 8u64)
+                    let curve: u32 = buf[p + 15u64].to_u32()
+                    if ramp == 0u64 || curve == 2u32 {
+                        s.mode[slot] = 1u32
+                        s.has_start[slot] = true
+                        s.start_val[slot] = tv
+                        s.target_val[slot] = tv
+                        s.start_frame[slot] = ev_frame
+                        s.end_frame[slot] = ev_frame
+                        s.inv_ramp[slot] = 0.0
+                        s.log_ratio[slot] = 0.0
+                    } else {
+                        let prev_mode: u32 = s.mode[slot]
+                        let has_prev: bool = false
+                        let prev_val: f32 = 0.0
+                        if prev_mode == 0u32 {
+                            if s.has_start[slot] {
+                                has_prev = true
+                                prev_val = s.start_val[slot]
+                            }
+                        } else if prev_mode == 1u32 {
+                            has_prev = true
+                            prev_val = s.target_val[slot]
+                        } else if ev_frame >= s.end_frame[slot] {
+                            has_prev = true
+                            prev_val = s.target_val[slot]
+                        } else if s.has_start[slot] {
+                            has_prev = true
+                            prev_val = ln_interp(prev_mode, s.start_val[slot], s.target_val[slot], s.start_frame[slot], s.end_frame[slot], ev_frame, s.inv_ramp[slot], s.log_ratio[slot], true)
+                        }
+                        s.has_start[slot] = has_prev
+                        s.start_val[slot] = prev_val
+                        s.target_val[slot] = tv
+                        s.start_frame[slot] = ev_frame
+                        s.end_frame[slot] = ev_frame + ramp
+                        s.inv_ramp[slot] = 1.0 / ramp.to_f32()
+                        if curve == 1u32 {
+                            if !has_prev {
+                                s.mode[slot] = 3u32
+                                s.log_ratio[slot] = 0.0
+                            } else if prev_val > 0.0 && tv > 0.0 {
+                                s.mode[slot] = 3u32
+                                s.log_ratio[slot] = ln_log2(tv / prev_val)
+                            } else {
+                                s.mode[slot] = 2u32
+                                s.log_ratio[slot] = 0.0
+                            }
+                        } else {
+                            s.mode[slot] = 2u32
+                            s.log_ratio[slot] = 0.0
+                        }
+                    }
+                    cur += 1u64
+                } else {
+                    more = false
+                }
+            }
+            s.cursor[slot] = cur
+            if cur < end_i {
+                nf = ln_u32(buf, s.au_off + cur * 16u64).to_u64()
+            } else {
+                nf = far
+            }
+            s.next_frame[slot] = nf
+        }
+        if nf < new_min {
+            new_min = nf
+        }
+        i += 1u64
+    }
+    s.next_event_frame = new_min
+}
+
+pub fn HLanes.value(s: HLanes, target: u32, param: u32, fallback: f32) -> f32 {
+    let slot: u64 = ln_slot(s.channels, target, param)
+    if slot >= s.num_lanes { return fallback }
+    let mode: u32 = s.mode[slot]
+    if mode == 0u32 { return fallback }
+    if mode == 1u32 { return s.target_val[slot] }
+    let has_s: bool = s.has_start[slot]
+    let sv: f32 = if has_s { s.start_val[slot] } else { fallback }
+    ln_interp(mode, sv, s.target_val[slot], s.start_frame[slot], s.end_frame[slot], s.frame, s.inv_ramp[slot], s.log_ratio[slot], has_s)
+}

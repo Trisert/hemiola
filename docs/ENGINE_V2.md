@@ -1,5 +1,8 @@
 # Hemiola — Engine V2 (`HMP2`, Blood)
 
+> **Stato implementazione:** il percorso nativo HMP2 v1 è disponibile via `hem pack` e `hem render`. Le sezioni seguenti descrivono anche obiettivi progettuali. Il renderer corrente usa blocchi di 128 frame, un pool globale di 64 voci, 16 preset, insert per canale, tre ritorni fissi, compressione e limiter. Le implementazioni di oscillatori, filtri, drum ed effetti possono differire dai dettagli proposti sotto. Le capacità effettive per progetto sono in `hem check`; `--strict` rifiuta i controlli ignorati. Per i test usare `HEM_BIN=$PWD/rust/target/release/hem HMP2_WASM=engine/engine.wasm node --test tests/hmp2-reference.mjs` e `HEM_BIN=$PWD/rust/target/release/hem node tests/rust-host.mjs` con Node 24 e dipendenze runtime installate. Lo spike Rust in `spikes/rust-dsp/` è separato dalla build distribuita.
+
+
 Documento di design per il motore headless code-first. Riferimenti verificati: `engine/engine.blood` (v1),
 `docs/ABI.md`, `engine/ABI.md`, `engine/package.blood`, `pkg/audio` (`FmVoice`, `PluckVoice`, `CinemaDrum`,
 `ChipOsc`, `PolyBlepOsc`, `CytomicSvf`, `GlueCompressor`, `HouseholderFdnReverb`, `PingPongDelay`, `EnsembleChorus`).

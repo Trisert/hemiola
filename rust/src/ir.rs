@@ -40,18 +40,9 @@ fn is_finite_number(v: &Value) -> Option<f64> {
 fn as_integer(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Some(i)
-            } else if let Some(u) = n.as_u64() {
-                i64::try_from(u).ok()
-            } else {
-                let f = n.as_f64()?;
-                if f.is_finite() && f.fract() == 0.0 && f >= i64::MIN as f64 && f <= i64::MAX as f64 {
-                    Some(f as i64)
-                } else {
-                    None
-                }
-            }
+            // Preserve JSON's number category. Accepting 2.0 here while downstream
+            // consumers use as_i64() silently changes repeat/transpose semantics.
+            n.as_i64().or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))
         }
         _ => None,
     }
@@ -850,6 +841,16 @@ mod tests {
         assert!(errs.iter().any(|e| e.path == "mixer.sends[0].type"));
         assert!(errs.iter().any(|e| e.path == "playlist[0].bar"));
         assert!(errs.iter().any(|e| e.path == "playlist[0].mute"));
+    }
+
+    #[test]
+    fn integer_fields_reject_float_encoded_integers() {
+        let mut v = full();
+        v["playlist"][1]["repeat"] = json!(2.0);
+        v["playlist"][1]["transpose"] = json!(12.0);
+        let errors = validate(&v).unwrap_err();
+        assert!(errors.iter().any(|e| e.path == "playlist[1].repeat"));
+        assert!(errors.iter().any(|e| e.path == "playlist[1].transpose"));
     }
 
     #[test]

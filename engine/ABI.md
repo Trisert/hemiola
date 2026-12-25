@@ -32,3 +32,8 @@ Result: `engine/engine.wasm` (~38 KB), **zero imports**, exports:
 - Deterministic; no imports/filesystem/allocations in the render loop (PluckVoice allocates its ring once per event).
 
 Self-test `node test-wasm.mjs`: renders 2 s / 28 events at 48 kHz, peak ~0.80, deterministic across runs, finite samples, writes `engine/test-out.wav`.
+
+
+## Stereo project render (HMP2)
+
+See [HMP2 layout and limits](../docs/ENGINE_V2.md). Native `render_project(const uint8_t *plan, size_t bytes, float *out, size_t floats, uint32_t sample_rate, int32_t stem)` returns a `uint32_t` status. Use 48000 Hz, `stem = -1` for the master or a zero-based channel index. `floats` must equal twice the frame count; output is LR interleaved. Check `blood_last_trap_code()` on the calling thread immediately after either native export, even on status 0. WASM callers must refresh views after a memory growth. The mono ABI above remains available.

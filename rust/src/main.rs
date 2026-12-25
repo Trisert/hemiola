@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-use hemiola::{analyze, daemon, engine, guide, ir, mcp, serve, song};
+use hemiola::{analyze, daemon, engine, guide, ir, mcp, render_plan, serve, song};
 
 fn has_repo_marker(p: &Path) -> bool {
     p.join("runtime/examples/demo-song.js").is_file() && p.join("web/index.html").is_file()
@@ -55,22 +55,16 @@ fn demo_path() -> PathBuf {
 }
 
 fn read_source(path: &str) -> Result<String, String> {
-    if path == "-" {
-        let mut s = String::new();
-        std::io::stdin()
-            .read_to_string(&mut s)
-            .map_err(|e| format!("read stdin: {e}"))?;
-        return Ok(s);
-    }
-    fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))
-}
-
-fn read_stdin() -> Result<String, String> {
-    let mut s = String::new();
-    std::io::stdin()
-        .read_to_string(&mut s)
-        .map_err(|e| format!("read stdin: {e}"))?;
-    Ok(s)
+    const LIMIT: u64 = 1024 * 1024;
+    let input: Box<dyn Read> = if path == "-" {
+        Box::new(std::io::stdin())
+    } else {
+        Box::new(fs::File::open(path).map_err(|e| format!("cannot read {path}: {e}"))?)
+    };
+    let mut source = String::new();
+    input.take(LIMIT + 1).read_to_string(&mut source).map_err(|e| format!("read {path}: {e}"))?;
+    if source.len() as u64 > LIMIT { return Err("script exceeds 1 MiB".into()); }
+    Ok(source)
 }
 
 fn print_json(v: &Value) {
@@ -121,23 +115,77 @@ fn cmd_events(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn enforce_strict(capabilities: &Value, strict: bool) -> Result<(), String> {
+    if strict && let Some(ignored) = capabilities["ignored"].as_array() && !ignored.is_empty() {
+        return Err(format!("unsupported project features: {}", capabilities["ignored"]));
+    }
+    Ok(())
+}
+
+fn cmd_pack(args: &[String]) -> Result<(), String> {
+    let mut args = args.to_owned();
+    let out = take_flag(&mut args, "-o").ok_or("usage: hem pack <project.js> -o <file.hmp2> [--strict]")?;
+    let (src, strict) = project_args(&args)?;
+    let ir = song::compile_ir_detailed(&read_source(src)?).map_err(|e| e.message)?;
+    let capabilities = render_plan::capabilities(&ir);
+    enforce_strict(&capabilities, strict)?;
+    let plan = render_plan::pack_project(&ir)?;
+    check_output(src, Path::new(&out))?;
+    engine::atomic_write(Path::new(&out), |file| file.write_all(&plan))?;
+    print_json(&json!({"format":"HMP2", "path":out, "bytes":plan.len(), "capabilities":capabilities}));
+    Ok(())
+}
+
+fn project_args(args: &[String]) -> Result<(&str, bool), String> {
+    let mut strict = false;
+    let mut file = None;
+    for arg in args {
+        match arg.as_str() {
+            "--strict" => strict = true,
+            s if file.is_none() && !s.starts_with("--") => file = Some(s),
+            _ => return Err(format!("unexpected argument: {arg}")),
+        }
+    }
+    Ok((file.ok_or("missing project path")?, strict))
+}
+
+fn check_output(input: &str, output: &Path) -> Result<(), String> {
+    if input != "-" && let (Ok(src), Ok(dst)) = (fs::canonicalize(input), fs::canonicalize(output)) && src == dst {
+        return Err("output would overwrite input".into());
+    }
+    Ok(())
+}
+
+fn parse_stem(value: &str) -> Result<i32, String> {
+    value.parse::<i32>().ok().filter(|n| (0..16).contains(n)).ok_or_else(|| "--stem requires a channel index (0..15)".into())
+}
+
 fn cmd_render(args: &[String]) -> Result<(), String> {
     let mut source_path: Option<String> = None;
     let mut out_wav: Option<String> = None;
     let mut out_json: Option<String> = None;
     let mut quiet = false;
+    let mut stem = None;
+    let mut strict = false;
+    let mut allow_silence = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-o" => {
                 i += 1;
-                out_wav = args.get(i).cloned();
+                out_wav = Some(args.get(i).ok_or("missing WAV path")?.clone());
             }
             "--json" => {
                 i += 1;
-                out_json = args.get(i).cloned();
+                out_json = Some(args.get(i).ok_or("missing JSON path")?.clone());
             }
             "--quiet" => quiet = true,
+            "--allow-silence" => allow_silence = true,
+            "--strict" => strict = true,
+            "--stem" => {
+                i += 1;
+                stem = Some(parse_stem(args.get(i).ok_or("missing stem index")?)?);
+            }
             "--sr" => {
                 i += 1;
                 if args.get(i).map(String::as_str) != Some("48000") {
@@ -157,18 +205,26 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let out_path = abs_path(&out_wav.map(PathBuf::from).unwrap_or(default_out));
     let source = read_source(&src)?;
     let t0 = Instant::now();
-    let song = song::compile_song(&source)?;
+    check_output(&src, &out_path)?;
+    let (song, ir) = song::compile_session(&source).map_err(|e| format!("{}: {}", e.kind, e.message))?;
+    let capabilities = ir.as_ref().map(render_plan::capabilities).unwrap_or(Value::Null);
+    enforce_strict(&capabilities, strict)?;
     let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let rendered = engine::render_song(&song)?;
-    engine::write_wav(&out_path, &rendered.pcm, rendered.sr)?;
-    if let Some(json_path) = out_json {
-        let p = PathBuf::from(json_path);
-        if let Some(parent) = p.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        fs::write(&p, serde_json::to_string_pretty(&song).unwrap())
-            .map_err(|e| format!("write {}: {e}", p.display()))?;
+    let rendered = match &ir {
+        Some(project) => engine::render_project(project, stem.unwrap_or(-1))?,
+        None if stem.is_some() => return Err("--stem requires a v2 project".into()),
+        None => engine::render_song(&song)?,
+    };
+    if rendered.peak == 0.0 && !allow_silence && stem.is_none() {
+        return Err("rendered audio is silent (use --allow-silence to accept)".into());
     }
+    if let Some(json_path) = out_json {
+        let p = abs_path(Path::new(&json_path));
+        check_output(&src, &p)?;
+        if p == out_path { return Err("WAV and JSON need different output paths".into()); }
+        engine::atomic_write(&p, |file| serde_json::to_writer_pretty(file, &song).map_err(std::io::Error::other))?;
+    }
+    engine::write_wav_channels(&out_path, &rendered.pcm, rendered.sr, rendered.channels)?;
     let out_abs = fs::canonicalize(&out_path).unwrap_or_else(|_| out_path.clone());
     if quiet {
         println!("{}", out_abs.display());
@@ -192,6 +248,10 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             "events": song["events"].as_array().map(Vec::len).unwrap_or(0),
             "tracks": tracks,
             "sampleRate": rendered.sr,
+            "channels": rendered.channels,
+            "backend": if ir.is_some() { "blood-hmp2" } else { "blood-v1" },
+            "capabilities": capabilities,
+            "stem": stem,
             "frames": rendered.frames,
             "compileMs": engine::round2(compile_ms),
             "renderMs": engine::round2(rendered.render_ms),
@@ -204,9 +264,6 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             "wavBytes": fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0),
         });
         print_json(&report);
-    }
-    if !(engine::round4(rendered.peak) > 0.01) {
-        return Err("rendered audio is silent".into());
     }
     Ok(())
 }
@@ -294,12 +351,14 @@ fn compile_error_json(e: &song::CompileError) -> Value {
 }
 
 fn cmd_plan(args: &[String]) -> Result<(), String> {
-    let file = args.first().ok_or("usage: hem plan <song.js>")?;
+    let (file, strict) = project_args(args)?;
     let source = read_source(file)?;
     if song::is_v2_source(&source) {
         let ir_value = song::compile_ir_detailed(&source).map_err(|e| format!("{}: {}", e.kind, e.message))?;
-        let plan = ir::plan_summary(&ir_value)
+        let mut plan = ir::plan_summary(&ir_value)
             .map_err(|issues| issues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
+        plan["capabilities"] = render_plan::capabilities(&ir_value);
+        enforce_strict(&plan["capabilities"], strict)?;
         print_json(&plan);
     } else {
         let compiled = song::compile_song(&source)?;
@@ -309,7 +368,7 @@ fn cmd_plan(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_check(args: &[String]) -> Result<(), String> {
-    let file = args.first().ok_or("usage: hem check <song.js>")?;
+    let (file, strict) = project_args(args)?;
     let source = match read_source(file) {
         Ok(s) => s,
         Err(e) => {
@@ -329,7 +388,12 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
             Ok(()) => {
                 let summary = ir::plan_summary(&raw)
                     .map_err(|issues| issues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
-                let mut out = json!({"ok": true, "format": "v2"});
+                let capabilities = render_plan::capabilities(&raw);
+                if let Err(message) = enforce_strict(&capabilities, strict).and_then(|_| render_plan::pack_project(&raw).map(|_| ())) {
+                    print_json(&json!({"ok":false,"format":"v2","capabilities":capabilities,"errors":[{"kind":"RenderPlanError","message":message}]}));
+                    return Err(String::new());
+                }
+                let mut out = json!({"ok": true, "format": "v2", "capabilities":capabilities});
                 if let (Some(dst), Some(src)) = (out.as_object_mut(), summary.as_object()) {
                     for (k, v) in src { dst.insert(k.clone(), v.clone()); }
                 }
@@ -466,7 +530,20 @@ fn take_flag(args: &mut Vec<String>, name: &str) -> Option<String> {
 
 fn cmd_session(args: &[String]) -> Result<(), String> {
     let mut args: Vec<String> = args.to_vec();
+    for flag in ["--name", "--rev", "--source-hash", "--stem", "-o"] {
+        if let Some(pos) = args.iter().position(|v| v == flag) {
+            if args.get(pos+1).is_none_or(|v| v.starts_with("--")) || args.iter().filter(|v| *v == flag).count() != 1 {
+                return Err(format!("expected one value for {flag}"));
+            }
+        }
+    }
     let name = take_flag(&mut args, "--name").unwrap_or_else(|| "default".to_string());
+    let rev = take_flag(&mut args, "--rev").map(|v| v.parse::<u64>().map_err(|_| "invalid revision")).transpose()?;
+    let hash = take_flag(&mut args, "--source-hash");
+    if (rev.is_some() || hash.is_some()) && !matches!(args.first().map(String::as_str), Some("script"))
+        && !(args.first().is_some_and(|s| s=="snapshot") && args.get(1).is_some_and(|s| s=="restore")) {
+        return Err("revision guards require session script or snapshot restore".into());
+    }
     let sub = args.first().cloned().unwrap_or_else(|| "status".to_string());
     if args.is_empty() {
         args.push("status".into());
@@ -486,8 +563,8 @@ fn cmd_session(args: &[String]) -> Result<(), String> {
         }
         "script" => {
             let file = rest.first().ok_or("usage: hem session script <file|-> [--name default]")?;
-            let source = if file == "-" { read_stdin()? } else { read_source(file)? };
-            match daemon::call(&sock, &demo, "session.script", json!({"name": name, "source": source})) {
+            let source = read_source(file)?;
+            match daemon::call(&sock, &demo, "session.script", json!({"name": name, "source": source, "rev":rev, "sourceHash":hash})) {
                 Ok(res) => {
                     let mut out = json!({"ok": true});
                     if let (Some(obj), Some(src)) = (out.as_object_mut(), res.as_object()) {
@@ -507,11 +584,14 @@ fn cmd_session(args: &[String]) -> Result<(), String> {
         }
         "render" => {
             let mut rest = rest;
+            let stem = take_flag(&mut rest, "--stem").map(|v| parse_stem(&v)).transpose()?;
             let out = take_flag(&mut rest, "-o").or_else(|| rest.first().cloned()).ok_or("usage: hem session render <out.wav> [--name default]")?;
             let out_abs = fs::canonicalize(Path::new(&out).parent().unwrap_or(Path::new(".")))
                 .map(|p| p.join(Path::new(&out).file_name().unwrap_or_default()))
                 .unwrap_or_else(|_| std::env::current_dir().map(|d| d.join(&out)).unwrap_or_else(|_| PathBuf::from(&out)));
-            print_json(&daemon::call(&sock, &demo, "session.render", json!({"name": name, "out": out_abs.display().to_string()}))?);
+            let mut params = json!({"name": name, "out": out_abs.display().to_string()});
+            if let Some(index) = stem { params["stem"] = json!(index); }
+            print_json(&daemon::call(&sock, &demo, "session.render", params)?);
         }
         "snapshot" | "snapshots" => {
             let action = rest.first().map(String::as_str).unwrap_or("list");
@@ -524,7 +604,7 @@ fn cmd_session(args: &[String]) -> Result<(), String> {
                 "list" => print_json(&daemon::call(&sock, &demo, "session.snapshot.list", json!({"name": name}))?),
                 "restore" => {
                     let id = rest.get(1).ok_or("usage: hem session snapshot restore <id|label> [--name default]")?;
-                    print_json(&daemon::call(&sock, &demo, "session.snapshot.restore", json!({"name": name, "id": id}))?);
+                    print_json(&daemon::call(&sock, &demo, "session.snapshot.restore", json!({"name": name, "id": id, "rev":rev, "sourceHash":hash}))?);
                 }
                 other => return Err(format!("usage: hem session snapshot save|list|restore ({other})")),
             }
@@ -544,9 +624,10 @@ fn help() {
     println!(
         "hem — Hemiola native Rust host\n\n\
   hem events <song.js> [--format summary|json]\n\
-  hem plan <song.js>\n\
-  hem check <song.js>\n\
-  hem render <song.js> [-o out.wav] [--json song.json] [--quiet]\n\
+  hem pack <project.js> -o <file.hmp2> [--strict]\n\
+  hem plan <song.js> [--strict]\n\
+  hem check <song.js> [--strict]\n\
+  hem render <song.js> [-o out.wav] [--json song.json] [--stem N] [--strict] [--allow-silence] [--quiet]\n\
   hem analyze <file.wav>\n\
   hem scaffold <out.js>\n\
   hem guide [topic]\n\
@@ -567,6 +648,7 @@ fn run() -> Result<(), String> {
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
     match cmd {
         "events" => cmd_events(rest),
+        "pack" => cmd_pack(rest),
         "plan" => cmd_plan(rest),
         "check" => cmd_check(rest),
         "render" => cmd_render(rest),

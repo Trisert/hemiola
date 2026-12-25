@@ -1,0 +1,13 @@
+[package]
+name = "hemiola-rust-dsp-spike"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "rust-dsp-spike"
+path = "src/main.rs"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

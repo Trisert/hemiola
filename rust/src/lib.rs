@@ -9,3 +9,4 @@ pub mod analyze;
 pub mod serve;
 pub mod ir;
 pub mod bridge;
+pub mod render_plan;

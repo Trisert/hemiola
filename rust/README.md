@@ -9,7 +9,7 @@ Native Rust implementation of the Hemiola host, following Baku's architecture: *
 - `hem doctor` — compiles and renders the demo song in-process
 - `hem events <song.js> [--format summary|json]`
 - `hem plan <song.js>` / `hem check <song.js>` — ProjectIR v1 v2 headless projects (plan summary / JSON validation)
-- v2 projects (`// @hemiola 2` or `daw.project(...)`): clean namespace (`daw`, `strudel`, `music`), channels/patterns/playlist/automation; rendered through a temporary v1 bridge until engine S2 (`docs/PROJECT_IR_V1.md`, `docs/ENGINE_V2.md`)
+- v2 projects (`// @hemiola 2` or `daw.project(...)`): clean namespace (`daw`, `strudel`, `music`), channels/patterns/playlist/automation; rendered via native stereo HMP2, with `--stem N` and `--strict` (`docs/PROJECT_IR_V1.md`, `docs/ENGINE_V2.md`)
 - `hem render <song.js> [-o out.wav] [--json song.json] [--quiet]`
 - `hem analyze <file.wav>`
 - `hem scaffold <out.js>`
@@ -21,7 +21,7 @@ Native Rust implementation of the Hemiola host, following Baku's architecture: *
 
 ## Build
 
-Needs Rust 1.99.1 (`rust-toolchain.toml`, also at repo root), Blood 0.0.19+ on PATH and the locked Blood `audio` package (`blood pkg fetch` in `../engine`, done automatically by `build.rs`). The binary finds the repo root from its executable path; set `HEMIOLA_ROOT=/abs/path/to/hemiola` to override (e.g. if the binary is copied elsewhere).
+Needs Rust 1.99.1 (`rust-toolchain.toml`, also at repo root), Blood **0.0.22** on PATH and the locked Blood `audio` package. `build.rs` fetches the exact lockfile entry, then builds with Blood's `--frozen` mode; fetch or build errors are fatal. Cargo rebuilds the cdylib when `engine/package.lock`, any local or fetched `.blood` source, the Blood executable, or `PATH` changes. Use a clean build directory when changing the compiler in place.
 
 ```sh
 cd rust
@@ -33,6 +33,10 @@ cargo build --release
 # only one `hem` is visible on PATH at a time; use rust/target/release/hem or symlink it
 # to ~/.local/bin/hem if you prefer the native host over the Node CLI.
 ```
+
+The release workflow pins Rust 1.99.1 and Blood 0.0.22 and runs each packaged
+archive's smoke tests after extracting it outside the checkout. The package
+includes the matching native `libhem_engine` cdylib alongside the host binary.
 
 Regenerate generated Rust pieces after changing guides/runtime:
 
@@ -59,7 +63,7 @@ node rust/scripts/build-guest.mjs
 ## Tests
 
 ```sh
-cd rust && cargo test --lib          # 49 unit tests (guide/analyze/song/ir/bridge/sessions/daemon/mcp/serve)
+cd rust && cargo test --lib          # unit tests (guide/analyze/song/ir/bridge/sessions/daemon/mcp/serve)
 cd .. && node tests/rust-host.mjs    # full parity E2E: compile/render/doctor, guide/analyze/scaffold,
                                      # daemon sessions/snapshots/rollback/cache, MCP, static HTTP serve
 ```

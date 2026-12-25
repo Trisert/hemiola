@@ -1,0 +1,297 @@
+namespace engine
+
+// HMP2 v1 decoder and block renderer. All offsets are derived from the fixed
+// section sizes; the input is never trusted until the complete preflight ends.
+fn h2_u16(b: [u8], p: u64) -> u32 {
+    b[p].to_u32() | (b[p + 1].to_u32() << 8)
+}
+
+fn h2_u32(b: [u8], p: u64) -> u32 {
+    b[p].to_u32() | (b[p + 1].to_u32() << 8) | (b[p + 2].to_u32() << 16) | (b[p + 3].to_u32() << 24)
+}
+
+fn h2_f32(b: [u8], p: u64) -> f32 { f32.from_bits(h2_u32(b, p)) }
+
+fn h2_zero(b: [u8], p: u64, n: u64) -> bool {
+    let i: u64 = 0
+    while i < n {
+        if b[p + i] != 0u8 { return false }
+        i += 1
+    }
+    true
+}
+
+fn h2_finite(x: f32) -> bool { x == x && x.abs() <= 3.402823e+38 }
+
+fn h2_between(x: f32, lo: f32, hi: f32) -> bool {
+    h2_finite(x) && x >= lo && x <= hi
+}
+
+fn h2_align8(x: u64) -> u64 { ((x + 7) / 8) * 8 }
+
+fn h2_lane_key(target: u32, param: u32) -> u32 { target * 32 + param }
+
+@export("render_project")
+pub fn render_project(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32) -> u32 {
+    if buf.len() < 32 { return 2 }
+    if h2_u32(buf, 0) != 0x32504D48u32 || h2_u16(buf, 4) != 1u32 { return 2 }
+    let flags: u32 = h2_u16(buf, 6)
+    if flags > 3u32 { return 8 }
+    let total: u64 = h2_u32(buf, 8).to_u64()
+    let frames: u64 = h2_u32(buf, 12).to_u64()
+    let sr: u32 = h2_u32(buf, 16)
+    let channels: u32 = h2_u16(buf, 20)
+    let reserved: u32 = h2_u16(buf, 22)
+    let ec: u64 = h2_u32(buf, 24).to_u64()
+    let ac: u64 = h2_u32(buf, 28).to_u64()
+    if reserved != 0u32 { return 2 }
+    if channels < 1u32 || channels > 16u32 || ec > 65536u64 || ac > 65536u64 || frames < 1u64 || frames > 28800000u64 { return 4 }
+    if sr != 48000u32 || sample_rate != 48000u32 { return 3 }
+    if out.len() != frames * 2u64 { return 1 }
+    let ch_off: u64 = 32
+    let fx_off: u64 = ch_off + channels.to_u64() * 64
+    let ev_off: u64 = fx_off + 64
+    let au_off: u64 = ev_off + ec * 32
+    let end: u64 = au_off + ac * 16
+    let expected: u64 = h2_align8(end)
+    if total != expected || total != buf.len() || total & 7u64 != 0u64 { return 2 }
+    if !h2_zero(buf, end, total - end) { return 2 }
+
+    // Channel rows: validate every field and all reserved bytes before render.
+    let c: u32 = 0
+    while c < channels {
+        let p: u64 = ch_off + c.to_u64() * 64
+        let preset: u32 = h2_u16(buf, p)
+        let cf: u32 = h2_u16(buf, p + 2)
+        if preset > 15u32 { return 7 }
+        if cf > 15u32 { return 7 }
+        if !h2_between(h2_f32(buf,p+4),0.0,2.0) || !h2_between(h2_f32(buf,p+8),-1.0,1.0) ||
+           !h2_between(h2_f32(buf,p+12),0.0,1.0) || !h2_between(h2_f32(buf,p+16),0.0,1.0) ||
+           !h2_between(h2_f32(buf,p+20),0.0,1.0) || !h2_between(h2_f32(buf,p+24),0.0,1.0) ||
+           !h2_finite(h2_f32(buf,p+28)) || (h2_f32(buf,p+28) != 0.0 && !h2_between(h2_f32(buf,p+28),20.0,20000.0)) ||
+           !h2_finite(h2_f32(buf,p+32)) || (h2_f32(buf,p+32) != -1.0 && !h2_between(h2_f32(buf,p+32),0.0,1.0)) ||
+           !h2_between(h2_f32(buf,p+36),0.0,1.0) || !h2_between(h2_f32(buf,p+40),0.0,1.0) ||
+           !h2_between(h2_f32(buf,p+44),0.0,1.0) || !h2_between(h2_f32(buf,p+48),-24.0,24.0) ||
+           !h2_zero(buf,p+52,12) { return 7 }
+        c += 1
+    }
+    // FX config validation.
+    let f: u64 = fx_off
+    if !h2_between(h2_f32(buf,f),0.2,8.0) || !h2_between(h2_f32(buf,f+4),0.0,1.0) ||
+       !h2_between(h2_f32(buf,f+8),0.0,150.0) || !h2_between(h2_f32(buf,f+12),0.0,1.5) ||
+       !h2_between(h2_f32(buf,f+16),20.0,1300.0) || !h2_between(h2_f32(buf,f+20),0.0,0.82) ||
+       !h2_between(h2_f32(buf,f+24),0.0,1.5) || h2_u32(buf,f+28) != 0u32 ||
+       !h2_between(h2_f32(buf,f+32),0.05,8.0) || !h2_between(h2_f32(buf,f+36),0.0,2.0) ||
+       !h2_between(h2_f32(buf,f+40),0.0,1.0) || !h2_between(h2_f32(buf,f+44),0.0,1.5) ||
+       !h2_between(h2_f32(buf,f+48),0.0,2.0) || !h2_between(h2_f32(buf,f+52),-30.0,0.0) ||
+       !h2_between(h2_f32(buf,f+56),1.2,12.0) || !h2_between(h2_f32(buf,f+60),0.5,0.98) { return 7 }
+    // Event ranges, enum and ordering.
+    let prev_frame: u32 = 0
+    let ei: u64 = 0
+    while ei < ec {
+        let p: u64 = ev_off + ei * 32
+        let start: u32 = h2_u32(buf,p)
+        let length: u32 = h2_u32(buf,p+4)
+        let ch: u32 = h2_u16(buf,p+16)
+        let po: u32 = h2_u16(buf,p+18)
+        if start.to_u64() >= frames || length == 0u32 || ch >= channels || (po != 65535u32 && po > 15u32) ||
+           !h2_between(h2_f32(buf,p+8),0.0,24000.0) || !h2_between(h2_f32(buf,p+12),0.0,1.25) ||
+           !h2_zero(buf,p+24,8) { return 7 }
+        if ei > 0u64 && start < prev_frame { return 6 }
+        prev_frame = start
+        ei += 1
+    }
+    // Automation lane ordering and parameter-specific legal values.
+    let last_key: u32 = 0
+    let last_frame: u32 = 0
+    let ai: u64 = 0
+    while ai < ac {
+        let p: u64 = au_off + ai * 16
+        let frame: u32 = h2_u32(buf,p)
+        let ramp: u32 = h2_u32(buf,p+4)
+        let value: f32 = h2_f32(buf,p+8)
+        let target: u32 = h2_u16(buf,p+12)
+        let param: u32 = buf[p+14].to_u32()
+        let curve: u32 = buf[p+15].to_u32()
+        if frame.to_u64() >= frames || param > 18u32 || curve > 2u32 || !h2_finite(value) { return 7 }
+        if target != 65535u32 && target >= channels { return 7 }
+        // Channel automation owns channel parameters; master lanes own the
+        // master/FX parameters. Exponential interpolation is meaningful only
+        // for positive frequency/time domains.
+        if target == 65535u32 && param < 11u32 { return 7 }
+        if target != 65535u32 && param > 10u32 { return 7 }
+        if curve == 1u32 && param != 2u32 && param != 15u32 && param != 16u32 { return 7 }
+        if (param == 2u32 && value != 0.0 && !h2_between(value,20.0,20000.0) ||
+           ((param == 0u32 || param == 11u32) && !h2_between(value,0.0,2.0)) ||
+           (param == 1u32 && !h2_between(value,-1.0,1.0)) ||
+           ((param == 3u32 || param == 4u32 || param == 5u32 || param == 6u32 || param == 7u32 ||
+             param == 8u32 || param == 9u32 || param == 10u32 || param == 14u32) && !h2_between(value,0.0,1.0)) ||
+           ((param == 12u32 || param == 13u32) && !h2_between(value,0.0,1.5)) ||
+           (param == 15u32 && !h2_between(value,0.2,8.0)) ||
+           (param == 16u32 && !h2_between(value,20.0,1300.0)) ||
+           (param == 17u32 && !h2_between(value,0.0,0.82)) ||
+            (param == 18u32 && !h2_between(value,0.0,2.0))) { return 7 }
+        if ramp > 0u32 && curve == 1u32 && value <= 0.0 { return 7 }
+        if ai > 0u64 {
+            let key: u32 = h2_lane_key(target,param)
+            if key < last_key || (key == last_key && frame <= last_frame) { return 6 }
+        }
+        last_key = h2_lane_key(target,param)
+        last_frame = frame
+        ai += 1
+    }
+    if stem < -1 || stem >= channels.to_i32() { return 5 }
+
+    // Fixed shared pool: no allocation proportional to event count and no
+    // copies of HVoice. Oldest voice of the triggering channel is stolen first.
+    let voices: Vec<HVoice> = Vec.new()
+    let slot_start: Vec<u64> = Vec.new()
+    let slot_gate: Vec<u64> = Vec.new()
+    let slot_ch: Vec<u32> = Vec.new()
+    let slot_active: Vec<bool> = Vec.new()
+    let slot_released: Vec<bool> = Vec.new()
+    let vi: u64 = 0
+    while vi < 64u64 {
+        voices.push(hv_new())
+        slot_start.push(0u64)
+        slot_gate.push(0u64)
+        slot_ch.push(0u32)
+        slot_active.push(false)
+        slot_released.push(false)
+        vi += 1
+    }
+    let lanes: HLanes = lanes_new(buf, au_off, ac, channels.to_u64())
+    let mixer: HMix = mix_new(buf, fx_off, channels.to_u64())
+    let chan_sample: Vec<f32> = Vec.filled(channels.to_u64(), 0.0)
+    let has_solo: bool = false
+    let solo_scan: u32 = 0
+    while solo_scan < channels {
+        let sf: u32 = h2_u16(buf,ch_off+solo_scan.to_u64()*64+2)
+        if sf & 2u32 != 0u32 { has_solo = true }
+        solo_scan += 1
+    }
+    let z: u64 = 0
+    while z < out.len() { out[z] = 0.0; z += 1 }
+    let event_cursor: u64 = 0
+    let block: u64 = 0
+    while block < frames {
+        let block_end: u64 = if block + 128u64 < frames { block + 128u64 } else { frames }
+        let frame: u64 = block
+        while frame < block_end {
+            lanes.advance(buf, frame)
+            let ci: u32 = 0
+            while ci < channels { chan_sample[ci.to_u64()] = 0.0; ci += 1 }
+            while event_cursor < ec && h2_u32(buf,ev_off+event_cursor*32).to_u64() == frame {
+                let ep: u64 = ev_off + event_cursor * 32
+                let ch: u32 = h2_u16(buf,ep+16)
+                let cp: u64 = ch_off + ch.to_u64()*64
+                let cflags: u32 = h2_u16(buf,cp+2)
+                let audible: bool = (cflags & 1u32 == 0u32) && (!has_solo || cflags & 2u32 != 0u32) && (stem < 0 || ch == stem.to_u32())
+                if audible {
+                    let slot: u64 = 0
+                    while slot < 64u64 && slot_active[slot] && voices[slot].hv_active() { slot += 1 }
+                    if slot == 64u64 {
+                        slot = 0
+                        while slot < 64u64 && slot_ch[slot] != ch { slot += 1 }
+                        if slot == 64u64 {
+                            slot = 0
+                            let oldest: u64 = slot_start[0]
+                            let scan: u64 = 1
+                            while scan < 64u64 {
+                                if slot_start[scan] < oldest { slot = scan; oldest = slot_start[scan] }
+                                scan += 1
+                            }
+                        } else {
+                            let scan: u64 = slot + 1
+                            while scan < 64u64 {
+                                if slot_ch[scan] == ch && slot_start[scan] < slot_start[slot] { slot = scan }
+                                scan += 1
+                            }
+                        }
+                    }
+            let pp: u32 = h2_u16(buf,ep+18)
+            let preset: u32 = if pp == 65535u32 { h2_u16(buf,cp) } else { pp }
+            let basef: f32 = if h2_f32(buf,ep+8) > 0.0 { h2_f32(buf,ep+8) } else if preset == 10u32 { 49.0 } else { 440.0 }
+            let tune: f32 = h2_f32(buf,cp+48)
+            let freq: f32 = basef * audio.fast_exp2(tune / 12.0)
+            let seed: u32 = h2_u32(buf,ep+20)
+            if seed == 0u32 { seed = (event_cursor.to_u32()+1u32) ^ (frame.to_u32()<<5) ^ (ch<<24) }
+                    let bright: f32 = lanes.value(ch,4u32,h2_f32(buf,cp+12))
+                    let punch: f32 = lanes.value(ch,6u32,h2_f32(buf,cp+20))
+                    voices[slot].hv_trigger(preset,freq,h2_f32(buf,ep+12),seed,bright,punch)
+                    slot_start[slot] = frame
+                    slot_gate[slot] = h2_u32(buf,ep).to_u64() + h2_u32(buf,ep+4).to_u64()
+                    slot_ch[slot] = ch
+                    slot_active[slot] = true
+                    slot_released[slot] = false
+                }
+            event_cursor += 1
+            }
+            let q: u64 = 0
+            while q < 64u64 {
+                if slot_active[q] {
+                    if !slot_released[q] && frame >= slot_gate[q] {
+                        voices[q].hv_release()
+                        slot_released[q] = true
+                    }
+                    if voices[q].hv_active() {
+                        let ch: u32 = slot_ch[q]
+                        chan_sample[ch.to_u64()] += voices[q].hv_step()
+                    } else { slot_active[q] = false }
+                }
+                q += 1
+            }
+            let ch: u32 = 0
+            while ch < channels {
+                let cp: u64 = ch_off + ch.to_u64()*64
+                let cf: u32 = h2_u16(buf,cp+2)
+                let audible: bool = cf & 1u32 == 0u32 && (!has_solo || cf & 2u32 != 0u32) && (stem < 0 || ch == stem.to_u32())
+                if audible {
+                    let gain: f32 = lanes.value(ch,0u32,h2_f32(buf,cp+4))
+                    let pan: f32 = lanes.value(ch,1u32,h2_f32(buf,cp+8))
+                    let cutoff: f32 = lanes.value(ch,2u32,h2_f32(buf,cp+28))
+                    let res: f32 = lanes.value(ch,3u32,h2_f32(buf,cp+32))
+                    let bright: f32 = lanes.value(ch,4u32,h2_f32(buf,cp+12))
+                    let space: f32 = lanes.value(ch,5u32,h2_f32(buf,cp+16))
+                    let punch: f32 = lanes.value(ch,6u32,h2_f32(buf,cp+20))
+                    let drive: f32 = lanes.value(ch,7u32,h2_f32(buf,cp+24))
+                    let rev: f32 = lanes.value(ch,8u32,h2_f32(buf,cp+36))
+                    let delay: f32 = lanes.value(ch,9u32,h2_f32(buf,cp+40))
+                    let chorus: f32 = lanes.value(ch,10u32,h2_f32(buf,cp+44))
+                    mixer.channel(ch,chan_sample[ch.to_u64()],gain,pan,bright,drive,punch,space,cutoff,res,rev,delay,chorus,cf)
+                }
+                ch += 1
+            }
+            let mg: f32 = lanes.value(65535u32,11u32,h2_f32(buf,fx_off+48))
+            let threshold: f32 = h2_f32(buf,fx_off+52)
+            let ratio: f32 = h2_f32(buf,fx_off+56)
+            let ceiling: f32 = h2_f32(buf,fx_off+60)
+            let decay: f32 = lanes.value(65535u32,15u32,h2_f32(buf,fx_off))
+            let damp: f32 = h2_f32(buf,fx_off+4)
+            let feedback: f32 = lanes.value(65535u32,17u32,h2_f32(buf,fx_off+20))
+            let delay_ms: f32 = lanes.value(65535u32,16u32,h2_f32(buf,fx_off+16))
+            let chorus_rate: f32 = h2_f32(buf,fx_off+32)
+            let chorus_depth: f32 = lanes.value(65535u32,18u32,h2_f32(buf,fx_off+36))
+            let chorus_mix: f32 = lanes.value(65535u32,14u32,h2_f32(buf,fx_off+40))
+            let reverb_return: f32 = lanes.value(65535u32,12u32,h2_f32(buf,fx_off+12))
+            let delay_return: f32 = lanes.value(65535u32,13u32,h2_f32(buf,fx_off+24))
+            mixer.finish(mg,threshold,ratio,ceiling,stem >= 0 || flags & 2u32 != 0u32,decay,damp,feedback,delay_ms,chorus_rate,chorus_depth,chorus_mix,reverb_return,delay_return)
+            out[frame*2] = mixer.left
+            out[frame*2+1] = mixer.right
+            frame += 1
+        }
+        block = block_end
+    }
+    if flags & 1u32 != 0u32 {
+        let fade: u64 = if frames < 480u64 { frames } else { 480u64 }
+        let fi: u64 = 0
+        while fi < fade {
+            let ix: u64 = frames - fade + fi
+            let g: f32 = (fade-fi-1u64).to_f32()/fade.to_f32()
+            out[ix*2] *= g
+            out[ix*2+1] *= g
+            fi += 1
+        }
+    }
+    0
+}

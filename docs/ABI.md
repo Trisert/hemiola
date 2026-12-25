@@ -69,3 +69,8 @@ Flow: editor source -> `StrudelSongRuntime.run(source)` -> Song -> timeline/pian
 ## Render tail
 
 `render_events` applies a 10 ms linear fade-out over the final frames so a release tail clipped by `durationSec` ends at zero (no click at EOF). The fade is part of both the wasm and native engine builds.
+
+
+## Stereo project render (HMP2)
+
+See [HMP2 layout and limits](../docs/ENGINE_V2.md). Native `render_project(const uint8_t *plan, size_t bytes, float *out, size_t floats, uint32_t sample_rate, int32_t stem)` returns a `uint32_t` status. Use 48000 Hz, `stem = -1` for the master or a zero-based channel index. `floats` must equal twice the frame count; output is LR interleaved. Check `blood_last_trap_code()` on the calling thread immediately after either native export, even on status 0. WASM callers must refresh views after a memory growth. The mono ABI above remains available.

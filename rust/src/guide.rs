@@ -139,7 +139,10 @@ heard; other controls are accepted and ignored until more voices/effects are add
 const GUIDE_CLI: &str = r##"# CLI reference
 
 hem render <song.js> [-o out.wav] [--json song.json] [--sr 48000] [--quiet]
-  Compiles the song, renders through the Blood engine (native or wasm per host), writes 16-bit mono WAV at 48 kHz.
+  Compiles the song, renders through the Blood engine (native or wasm per host), writes 16-bit WAV at 48 kHz (mono v1, stereo native v2).
+  Native v2: hem check <project.js> --strict rejects ignored features; hem plan lists capabilities.
+  hem pack <project.js> -o plan.hmp2 exports the render plan. hem render accepts --strict,
+  --stem N (zero-based channel index) and --allow-silence. Browser previews use the v1 bridge.
   Prints a JSON report: title, tempo, durationSec, events, tracks, sampleRate, frames,
   compileMs, renderMs, peak, rms, peakDb, rmsDb, silentPct, wav, wavBytes.
 
@@ -177,7 +180,7 @@ Commands:
   hem session reset [--name N]
   hem session script <file|-> [--name N]     compile before commit; failure => rolledBack:true, session unchanged
   hem session events [--format summary|json] [--name N]
-  hem session render <out.wav> [--name N]   uses PCM cache per revision (cached:true)
+  hem session render <out.wav> [--name N] [--stem N]   native v2 caches by revision and stem
   hem session snapshot save [--label L] [--name N] -> id s1, s2, ...
   hem session snapshot list [--name N]
   hem session snapshot restore <id|label> [--name N]

@@ -125,7 +125,7 @@ pub fn render_events(events: [u8], mut out: [f32], sample_rate: u32) -> u32 {
                 let voice: audio.FmVoice = audio.FmVoice.new_with_rate(sr)
                 let f: f32 = if freq > 0.0 { freq } else { 440.0 }
                 voice.trigger(audio.FmAlgo.TwoTwo, f, vel, attack, decay, sustain, release)
-                let max_frames: u64 = dur_frames + 14000
+                let max_frames: u64 = dur_frames + (release.clamp(0.01, 5.0) * sr).to_u64() + 256
                 let stop: u64 = if start + max_frames < out_len { start + max_frames } else { out_len }
                 let f_i: u64 = start
                 let released: bool = false

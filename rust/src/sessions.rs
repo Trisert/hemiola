@@ -5,8 +5,15 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::engine::{render_song, round2, round4, write_wav, ENGINE_SR};
+use crate::engine::{render_project, render_song, round2, round4, write_wav, write_wav_channels, ENGINE_SR};
 use crate::song::{compile_song, compile_session};
+
+const MAX_SOURCE_BYTES: usize = 1024 * 1024;
+const MAX_SESSIONS: usize = 64;
+const MAX_SNAPSHOTS_PER_SESSION: usize = 16;
+const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_RENDER_SECONDS: f64 = 600.0;
+const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Snapshot {
@@ -32,10 +39,13 @@ pub struct Session {
     pub next_snap: u64,
     pub pcm_cache: Option<Vec<f32>>,
     pub pcm_stats: Option<Value>,
+    pub pcm_stem: Option<i32>,
 }
 
 pub struct Store {
     pub sessions: BTreeMap<String, Session>,
+    snapshot_bytes: usize,
+    cache_bytes: usize,
 }
 
 fn now_iso() -> String {
@@ -152,17 +162,38 @@ fn compile_error_value(err: &crate::song::CompileError) -> Value {
 
 impl Store {
     pub fn new() -> Self {
-        Store { sessions: BTreeMap::new() }
+        Store { sessions: BTreeMap::new(), snapshot_bytes: 0, cache_bytes: 0 }
+    }
+
+    fn check_capacity(&self, name:&str) -> Result<(), String> {
+        if name.trim().is_empty() || name.len()>128 {return Err("session name must be 1..128 bytes".into());}
+        if !self.sessions.contains_key(name) && self.sessions.len() >= MAX_SESSIONS {return Err("session limit exceeded".into());}
+        Ok(())
+    }
+
+    fn check_project_budget(&self, name:&str, source:&str, song:&Value, ir:Option<&Value>) -> Result<(),String> {
+        // Bound retained serialized project data independently of the PCM and snapshot budgets.
+        fn size(src:&str, song:&Value, ir:Option<&Value>) -> usize {
+            src.len()+song.to_string().len()+ir.map_or(0,|v| v.to_string().len())
+        }
+        let total = self.sessions.values().filter(|s|s.name!=name).map(|s|size(&s.source,&s.song,s.ir.as_ref())).sum::<usize>();
+        if total + size(source,song,ir) > 64*1024*1024 {return Err("global project budget exceeded".into());}
+        Ok(())
     }
 
     fn ensure_impl(&mut self, name: &str, demo_path: &Path) -> Result<(), String> {
+        self.check_capacity(name)?;
         if self.sessions.contains_key(name) {
             return Ok(());
+        }
+        if self.sessions.len() >= MAX_SESSIONS {
+            return Err(format!("session limit exceeded ({MAX_SESSIONS})"));
         }
         let source = fs::read_to_string(demo_path)
             .map_err(|e| format!("read {}: {e}", demo_path.display()))?;
         let t0 = std::time::Instant::now();
         let song = compile_song(&source)?;
+        self.check_project_budget(name,&source,&song,None)?;
         let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let now = now_iso();
         let session = Session {
@@ -177,6 +208,7 @@ impl Store {
             next_snap: 1,
             pcm_cache: None,
             pcm_stats: None,
+            pcm_stem: None,
         };
         self.sessions.insert(name.to_string(), session);
         Ok(())
@@ -204,7 +236,7 @@ impl Store {
     }
 
     fn status_of(s: &Session) -> Value {
-        json!({
+        let mut out = json!({
             "name": s.name,
             "title": s.song.get("title").cloned().unwrap_or(Value::Null),
             "tempo": s.song.get("tempo").cloned().unwrap_or(Value::Null),
@@ -217,7 +249,11 @@ impl Store {
             "compileMs": round2(s.compile_ms),
             "updatedAt": s.updated_at,
             "snapshots": Self::snapshots_json(s),
-        })
+        });
+        if let Some(ir) = &s.ir {
+            out["capabilities"] = crate::render_plan::capabilities(ir);
+        }
+        out
     }
 
     pub fn status(&mut self, name: &str, demo_path: &Path) -> Result<Value, String> {
@@ -232,10 +268,12 @@ impl Store {
     }
 
     pub fn reset(&mut self, name: &str, demo_path: &Path) -> Result<Value, String> {
+        self.check_capacity(name)?;
         let source = fs::read_to_string(demo_path)
             .map_err(|e| format!("read {}: {e}", demo_path.display()))?;
         let t0 = std::time::Instant::now();
         let song = compile_song(&source)?;
+        self.check_project_budget(name,&source,&song,None)?;
         let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let now = now_iso();
         let (snapshots, next_snap) = self
@@ -249,12 +287,13 @@ impl Store {
             song,
             ir: None,
             compile_ms,
-            rev: 1,
+            rev: self.sessions.get(name).map_or(1,|s| s.rev+1),
             updated_at: now,
             snapshots,
             next_snap,
             pcm_cache: None,
             pcm_stats: None,
+            pcm_stem: None,
         };
         self.sessions.insert(name.to_string(), session);
         let mut out = Self::status_of(self.sessions.get(name).unwrap());
@@ -265,7 +304,24 @@ impl Store {
     }
 
     pub fn script(&mut self, name: &str, source: &str, demo_path: &Path) -> Result<Value, String> {
+        self.script_if_match(name, source, None, None, demo_path)
+    }
+
+    pub fn script_if_match(&mut self, name: &str, source: &str, rev: Option<u64>, source_hash: Option<&str>, demo_path: &Path) -> Result<Value, String> {
         let _ = demo_path;
+        self.check_capacity(name)?;
+        if rev.is_some() || source_hash.is_some() {
+            if !self.sessions.contains_key(name) {return Err("session does not exist".into());}
+            let current = Self::status_of(self.sessions.get(name).unwrap());
+            if rev.is_some_and(|v| current["rev"].as_u64() != Some(v))
+                || source_hash.is_some_and(|v| current["sourceHash"].as_str() != Some(v))
+            {
+                return Err("Session changed. Reload the latest revision before applying edits.".into());
+            }
+        }
+        if source.len() > MAX_SOURCE_BYTES {
+            return Err(format!("source exceeds {MAX_SOURCE_BYTES} byte limit"));
+        }
         if source.trim().is_empty() {
             return Err(json!({"kind":"ExecutionFailure","message":"source is required","location":null,"rolledBack":true,"stateUnchanged":true}).to_string());
         }
@@ -277,6 +333,7 @@ impl Store {
         };
         let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let now = now_iso();
+        self.check_project_budget(name,source,&song,ir.as_ref())?;
         if let Some(s) = self.sessions.get_mut(name) {
             s.source = source.to_string();
             s.song = song;
@@ -286,7 +343,11 @@ impl Store {
             s.updated_at = now;
             s.pcm_cache = None;
             s.pcm_stats = None;
+            s.pcm_stem = None;
         } else {
+            if self.sessions.len() >= MAX_SESSIONS {
+                return Err(format!("session limit exceeded ({MAX_SESSIONS})"));
+            }
             // Node creates a fresh session (rev 1) then bumps rev => rev 2.
             let session = Session {
                 name: name.to_string(),
@@ -300,6 +361,7 @@ impl Store {
                 next_snap: 1,
                 pcm_cache: None,
                 pcm_stats: None,
+                pcm_stem: None,
             };
             self.sessions.insert(name.to_string(), session);
         }
@@ -330,17 +392,51 @@ impl Store {
     }
 
     pub fn render(&mut self, name: &str, out: &str, demo_path: &Path) -> Result<Value, String> {
+        self.render_stem(name, out, None, demo_path)
+    }
+
+    pub fn render_stem(&mut self, name: &str, out: &str, stem: Option<i32>, demo_path: &Path) -> Result<Value, String> {
         if out.trim().is_empty() {
             return Err("out path is required".into());
         }
         self.ensure_impl(name, demo_path)?;
+        if stem.is_some_and(|s| s < -1) { return Err("stem must be -1 (master) or a non-negative channel index".into()); }
+        let is_v2 = self.sessions.get(name).unwrap().ir.is_some();
+        if !is_v2 && stem.is_some() {return Err("stem requires a v2 project".into());}
+        let render_stem = if is_v2 { stem.unwrap_or(-1) } else { -1 };
+        let duration = self.sessions.get(name).unwrap().song.get("durationSec").and_then(Value::as_f64).unwrap_or(0.0);
+        if !duration.is_finite() || duration <= 0.0 || duration > MAX_RENDER_SECONDS {
+            return Err(format!("render duration must be in (0, {MAX_RENDER_SECONDS}] seconds"));
+        }
         let t0 = std::time::Instant::now();
         // Ensure cache exists.
-        let cache_hit = self.sessions.get(name).unwrap().pcm_cache.is_some();
+        let cache_hit = self.sessions.get(name).unwrap().pcm_cache.is_some()
+            && self.sessions.get(name).unwrap().pcm_stem == Some(render_stem);
         let rendered_ms;
+        let mut channels = if is_v2 { 2u16 } else { 1u16 };
+        let mut sample_rate = ENGINE_SR;
         if !cache_hit {
-            let song = self.sessions.get(name).unwrap().song.clone();
-            let rendered = render_song(&song)?;
+            let current = &self.sessions[name];
+            let rendered = if let Some(ir) = &current.ir {
+                render_project(ir, render_stem)?
+            } else {
+                render_song(&current.song)?
+            };
+            let needed = rendered.pcm.len() * 4;
+            self.cache_bytes = self.sessions.iter().filter(|(id,_)|id.as_str()!=name)
+                .filter_map(|(_,s)|s.pcm_cache.as_ref()).map(|pcm|pcm.len()*4).sum();
+            if needed <= MAX_CACHE_BYTES {
+                for (id, cached) in &mut self.sessions {
+                    if self.cache_bytes + needed <= MAX_CACHE_BYTES {break;}
+                    if id != name && let Some(pcm) = cached.pcm_cache.take() {
+                        self.cache_bytes -= pcm.len()*4;
+                        cached.pcm_stats = None;
+                        cached.pcm_stem = None;
+                    }
+                }
+            }
+            channels = rendered.channels;
+            sample_rate = rendered.sr;
             rendered_ms = rendered.render_ms;
             let stats = json!({
                 "frames": rendered.frames,
@@ -351,8 +447,10 @@ impl Store {
                 "silentPct": round2(rendered.silent_pct),
             });
             let s = self.sessions.get_mut(name).unwrap();
+            self.cache_bytes = self.cache_bytes.saturating_add(rendered.pcm.len() * 4);
             s.pcm_cache = Some(rendered.pcm);
             s.pcm_stats = Some(stats);
+            s.pcm_stem = Some(render_stem);
         } else {
             rendered_ms = 0.0;
         }
@@ -361,7 +459,11 @@ impl Store {
             (s.pcm_cache.as_ref().unwrap(), s.pcm_stats.as_ref().unwrap().clone())
         };
         let out_path = std::path::PathBuf::from(out);
-        write_wav(&out_path, pcm, ENGINE_SR)?;
+        if is_v2 {
+            write_wav_channels(&out_path, pcm, sample_rate, channels)?;
+        } else {
+            write_wav(&out_path, pcm, ENGINE_SR)?;
+        }
         let abs = fs::canonicalize(&out_path).unwrap_or_else(|_| out_path.clone());
         let wav_bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
         let s = self.sessions.get(name).unwrap();
@@ -372,7 +474,9 @@ impl Store {
             "tempo": s.song.get("tempo").cloned().unwrap_or(Value::Null),
             "durationSec": s.song.get("durationSec").cloned().unwrap_or(Value::Null),
             "events": s.song.get("events").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
-            "sampleRate": ENGINE_SR,
+            "sampleRate": if is_v2 { sample_rate } else { ENGINE_SR },
+            "channels": channels,
+            "stem": if is_v2 { json!(render_stem) } else { Value::Null },
             "renderMs": round2(if cache_hit { t0.elapsed().as_secs_f64() * 1000.0 } else { rendered_ms }),
             "wav": abs.display().to_string(),
             "wavBytes": wav_bytes,
@@ -383,11 +487,34 @@ impl Store {
                 obj.insert(k.clone(), v.clone());
             }
         }
+        if let Some(ir) = &s.ir {result["capabilities"] = crate::render_plan::capabilities(ir);}
+        if pcm.len()*4 > MAX_CACHE_BYTES {
+            let current = self.sessions.get_mut(name).unwrap();
+            current.pcm_cache = None;
+            current.pcm_stats = None;
+            current.pcm_stem = None;
+        }
         Ok(result)
     }
 
     pub fn snapshot_save(&mut self, name: &str, label: &str, demo_path: &Path) -> Result<Value, String> {
         self.ensure_impl(name, demo_path)?;
+        if self.sessions.get(name).unwrap().snapshots.len() >= MAX_SNAPSHOTS_PER_SESSION {
+            return Err(format!("snapshot limit exceeded ({MAX_SNAPSHOTS_PER_SESSION})"));
+        }
+        if label.len()>256 || label.strip_prefix('s').is_some_and(|id|!id.is_empty() && id.bytes().all(|b|b.is_ascii_digit())) {
+            return Err("snapshot labels must be <=256 bytes and cannot resemble snapshot IDs".into());
+        }
+        if !label.is_empty() && self.sessions[name].snapshots.iter().any(|snap| snap.label==label) {
+            return Err("duplicate snapshot label".into());
+        }
+        let estimate = {
+            let s = self.sessions.get(name).unwrap();
+            s.source.len() + s.song.to_string().len() + s.ir.as_ref().map(Value::to_string).unwrap_or_default().len()
+        };
+        if self.snapshot_bytes.saturating_add(estimate) > MAX_SNAPSHOT_BYTES {
+            return Err(format!("snapshot memory budget exceeded ({MAX_SNAPSHOT_BYTES} bytes)"));
+        }
         let s = self.sessions.get_mut(name).unwrap();
         let id = format!("s{}", s.next_snap);
         s.next_snap += 1;
@@ -411,6 +538,7 @@ impl Store {
             "events": events,
         });
         s.snapshots.push(snap);
+        self.snapshot_bytes = self.snapshot_bytes.saturating_add(estimate);
         let snapshots = Self::snapshots_json(s);
         Ok(json!({ "saved": true, "snapshot": meta, "snapshots": snapshots }))
     }
@@ -422,14 +550,32 @@ impl Store {
     }
 
     pub fn snapshot_restore(&mut self, name: &str, id: &str, demo_path: &Path) -> Result<Value, String> {
+        self.snapshot_restore_if_match(name, id, None, None, demo_path)
+    }
+
+    pub fn snapshot_restore_if_match(&mut self, name: &str, id: &str, rev: Option<u64>, source_hash: Option<&str>, demo_path: &Path) -> Result<Value, String> {
         self.ensure_impl(name, demo_path)?;
+        if rev.is_some() || source_hash.is_some() {
+            let current = Self::status_of(self.sessions.get(name).unwrap());
+            if rev.is_some_and(|v| current["rev"].as_u64() != Some(v))
+                || source_hash.is_some_and(|v| current["sourceHash"].as_str() != Some(v))
+            {
+                return Err("Session changed. Reload the latest revision before restoring.".into());
+            }
+        }
         let s = self.sessions.get_mut(name).unwrap();
-        let snap = s
-            .snapshots
-            .iter()
-            .find(|x| x.id == id || (!x.label.is_empty() && x.label == id))
-            .cloned()
-            .ok_or_else(|| format!("snapshot not found: {id}"))?;
+        let snap = if let Some(found) = s.snapshots.iter().find(|x| x.id == id) {
+            found
+        } else {
+            let mut matching = s.snapshots.iter().filter(|x| !x.label.is_empty() && x.label == id);
+            let first = matching.next().ok_or_else(|| format!("snapshot not found: {id}"))?;
+            if matching.next().is_some() {
+                return Err(format!("ambiguous snapshot label: {id}; restore by snapshot id"));
+            }
+            first
+        }.clone();
+        self.check_project_budget(name,&snap.source,&snap.song,snap.ir.as_ref())?;
+        let s = self.sessions.get_mut(name).unwrap();
         s.source = snap.source;
         s.song = snap.song;
         s.ir = snap.ir;
@@ -438,6 +584,7 @@ impl Store {
         s.updated_at = now_iso();
         s.pcm_cache = None;
         s.pcm_stats = None;
+        s.pcm_stem = None;
         let mut out = Self::status_of(s);
         if let Some(obj) = out.as_object_mut() {
             obj.insert("restored".into(), json!(snap.id));
@@ -536,6 +683,38 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_ids_win_over_labels_and_ambiguous_labels_are_rejected() {
+        let demo = demo_path();
+        let mut store = Store::new();
+        store.status("snap-test", &demo).unwrap();
+        assert!(store.snapshot_save("snap-test", "s2", &demo).is_err());
+        let first = store.snapshot_save("snap-test", "first", &demo).unwrap();
+        assert_eq!(first["snapshot"]["id"], "s1");
+        let second = store.snapshot_save("snap-test", "duplicate", &demo).unwrap();
+        assert_eq!(second["snapshot"]["id"], "s2");
+        let restored = store.snapshot_restore("snap-test", "s2", &demo).unwrap();
+        assert_eq!(restored["restored"], "s2");
+        assert!(store.snapshot_save("snap-test", "duplicate", &demo).is_err());
+    }
+
+    #[test]
+    fn conditional_script_and_restore_reject_stale_revision_without_mutating() {
+        let demo = demo_path();
+        let mut store = Store::new();
+        let initial = store.status("conditional", &demo).unwrap();
+        let hash = initial["sourceHash"].as_str().unwrap();
+        let snap = store.snapshot_save("conditional", "base", &demo).unwrap();
+        let changed_source = fs::read_to_string(&demo).unwrap().replace("const tempo = 120", "const tempo = 99");
+        store.script_if_match("conditional", &changed_source, Some(1), Some(hash), &demo).unwrap();
+        let stale_script = store.script_if_match("conditional", &changed_source, Some(1), Some(hash), &demo);
+        assert!(stale_script.unwrap_err().contains("Session changed"));
+        let before = store.status("conditional", &demo).unwrap();
+        let stale_restore = store.snapshot_restore_if_match("conditional", snap["snapshot"]["id"].as_str().unwrap(), Some(1), Some(hash), &demo);
+        assert!(stale_restore.unwrap_err().contains("Session changed"));
+        assert_eq!(store.status("conditional", &demo).unwrap()["rev"], before["rev"]);
+    }
+
+    #[test]
     fn reset_flag_and_failed_script_does_not_create_session() {
         let demo = demo_path();
         let mut store = Store::new();
@@ -565,7 +744,7 @@ mod tests {
         store.snapshot_save("default", "base", &demo).unwrap();
         let reset = store.reset("default", &demo).unwrap();
         assert_eq!(reset["reset"], true);
-        assert_eq!(reset["rev"], 1);
+        assert_eq!(reset["rev"], 2);
         assert_eq!(reset["snapshots"].as_array().unwrap().len(), 1);
         assert_eq!(st["rev"], 1);
     }

@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { renderHmp2, encodeWavStereo } from '../lib/hmp2.mjs';
 import { run } from '../runtime/src/run.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -129,8 +130,21 @@ try {
   assert(v2Events.events.some((e) => e.track === 'pad' && e.cutoff === 2200 && e.attack === 0.35), 'v2 channel params in events');
   const v2Wav = path.join(tmpDir, 'v2.wav');
   const v2Rep = parse(must(['render', v2Path, '-o', v2Wav]));
-  assert(v2Rep.events === 296 && v2Rep.frames === 837818 && v2Rep.peak > 0.1, 'v2 render');
+  assert(v2Rep.channels === 2 && v2Rep.backend === "blood-hmp2" && v2Rep.events === 296 && v2Rep.frames === 837818 && v2Rep.peak > 0.1, 'v2 render ' + JSON.stringify(v2Rep));
   assert(fs.readFileSync(v2Wav).readInt16LE(fs.statSync(v2Wav).size - 2) === 0, 'v2 render ends at zero');
+  const planPath = path.join(tmpDir, 'v2.hmp2');
+  must(['pack', v2Path, '-o', planPath]);
+  const packed = fs.readFileSync(planPath);
+  const blood = await WebAssembly.instantiate(fs.readFileSync(path.join(root, 'engine/engine.wasm')), {});
+  const wasmWav = encodeWavStereo(await renderHmp2(blood.instance.exports, packed));
+  const nativeWav = fs.readFileSync(v2Wav);
+  assert(nativeWav.length === wasmWav.length, 'v2 WAV size mismatch');
+  let maxDelta = 0;
+  for (let i=44; i<nativeWav.length; i+=2) {
+    maxDelta = Math.max(maxDelta, Math.abs(wasmWav.readInt16LE(i)-nativeWav.readInt16LE(i)));
+  }
+  assert(maxDelta <= 1, 'v2 native/WASM PCM mismatch: '+maxDelta+' LSB');
+  console.log('v2 native/WASM max PCM delta', maxDelta);
   const v2BadFile = path.join(tmpDir, 'v2-bad.js');
   fs.writeFileSync(v2BadFile, "// @hemiola 2\nconst proj = daw.project({ title: 'Bad', tempo: 120, bars: 1 })\nproj.channel('a', { bus: 'nope' })\n");
   const v2Bad = exe(['check', v2BadFile]);

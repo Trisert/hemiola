@@ -1,8 +1,8 @@
 //! Warm daemon: Unix-socket NDJSON RPC server + client (auto-start support).
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -110,7 +110,9 @@ fn dispatch(
                 .get("source")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "source is required".to_string())?;
-            store.script(name, source, demo_path)
+            let rev = match params.get("rev") { None | Some(Value::Null) => None, Some(v) => Some(v.as_u64().ok_or("rev must be a non-negative integer")?) };
+            let hash = match params.get("sourceHash") { None | Some(Value::Null) => None, Some(v) => Some(v.as_str().ok_or("sourceHash must be a string")?) };
+            store.script_if_match(name, source, rev, hash, demo_path)
         }
         "session.events" => {
             let format = params.get("format").and_then(Value::as_str).unwrap_or("summary");
@@ -121,7 +123,8 @@ fn dispatch(
                 .get("out")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "out path is required".to_string())?;
-            store.render(name, out, demo_path)
+            let stem = match params.get("stem") { None | Some(Value::Null) => None, Some(v) => Some(i32::try_from(v.as_i64().ok_or("stem must be an integer")?).map_err(|_| "stem is out of range")?) };
+            store.render_stem(name, out, stem, demo_path)
         }
         "session.snapshot.save" => {
             let label = params.get("label").and_then(Value::as_str).unwrap_or("");
@@ -133,7 +136,9 @@ fn dispatch(
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "snapshot id is required".to_string())?;
-            store.snapshot_restore(name, id, demo_path)
+            let rev = match params.get("rev") { None | Some(Value::Null) => None, Some(v) => Some(v.as_u64().ok_or("rev must be a non-negative integer")?) };
+            let hash = match params.get("sourceHash") { None | Some(Value::Null) => None, Some(v) => Some(v.as_str().ok_or("sourceHash must be a string")?) };
+            store.snapshot_restore_if_match(name, id, rev, hash, demo_path)
         }
         other => Err(format!("unknown method: {other}")),
     }
@@ -156,7 +161,8 @@ fn handle_connection(
     let mut line = String::new();
     loop {
         line.clear();
-        match reader.read_line(&mut line) {
+        match reader.by_ref().take(7 * 1024 * 1024).read_line(&mut line) {
+            Ok(_) if !line.ends_with('\n') => return false,
             Ok(0) => return false,
             Ok(_) => {}
             Err(_) => return false,
@@ -200,8 +206,21 @@ pub fn serve_daemon(sock: &Path, demo_path: &Path) -> Result<(), String> {
     if let Some(parent) = sock.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create socket dir: {e}"))?;
     }
-    let _ = fs::remove_file(&sock);
+    let lock = lock_path(&sock);
+    let _server_lock = acquire_server_lock(&lock)?;
+    if let Ok(meta) = fs::symlink_metadata(&sock) {
+        if !meta.file_type().is_socket() { return Err("refusing to replace non-socket path".into()); }
+        match UnixStream::connect(&sock) {
+            Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
+                let now = fs::symlink_metadata(&sock).map_err(|e|e.to_string())?;
+                if (meta.dev(),meta.ino()) != (now.dev(),now.ino()) { return Err("socket changed".into()); }
+                fs::remove_file(&sock).map_err(|e|format!("stale socket: {e}"))?;
+            }
+            _ => return Err("socket in use or inaccessible".into()),
+        }
+    }
     let listener = UnixListener::bind(&sock).map_err(|e| format!("bind {}: {e}", sock.display()))?;
+    let socket_identity = fs::metadata(&sock).map(|m| (m.dev(), m.ino())).ok();
     let _ = fs::set_permissions(&sock, fs::Permissions::from_mode(0o600));
     let pid_path = PathBuf::from(format!("{}.pid", sock.display()));
     let _ = fs::write(&pid_path, std::process::id().to_string());
@@ -228,7 +247,11 @@ pub fn serve_daemon(sock: &Path, demo_path: &Path) -> Result<(), String> {
             break;
         }
     }
-    let _ = fs::remove_file(&sock);
+    if let (Some((dev, ino)), Ok(meta)) = (socket_identity, fs::metadata(&sock)) {
+        if meta.dev() == dev && meta.ino() == ino {
+            let _ = fs::remove_file(&sock);
+        }
+    }
     let _ = fs::remove_file(&pid_path);
     Ok(())
 }
@@ -259,46 +282,31 @@ fn lock_path(sock: &Path) -> PathBuf {
     PathBuf::from(format!("{}.lock", sock.display()))
 }
 
-struct DaemonLock(PathBuf);
-
-impl Drop for DaemonLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
+// Keep the inode stable: unlinking a held lock can admit a second owner.
+// Closing the descriptor releases the kernel lock even after a crash.
+fn open_lock(path: &Path) -> Result<fs::File, String> {
+    fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600)
+        .open(path).map_err(|e| format!("open daemon lock {}: {e}",path.display()))
 }
 
-fn lock_is_stale(path: &Path) -> bool {
-    fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .map(|age| age > Duration::from_secs(8))
-        .unwrap_or(false)
+fn acquire_server_lock(lock: &Path) -> Result<fs::File, String> {
+    let file = open_lock(lock)?;
+    file.try_lock().map_err(|e|format!("daemon ownership lock {}: {e}",lock.display()))?;
+    Ok(file)
 }
 
-/// Acquire the auto-start lock. Returns `None` if another process finished starting the daemon.
-fn acquire_start_lock(sock: &Path, lock: &Path) -> Result<Option<DaemonLock>, String> {
-    let t0 = Instant::now();
+fn acquire_start_lock(sock: &Path, lock: &Path) -> Result<Option<fs::File>, String> {
+    let file = open_lock(lock)?;
+    let start = Instant::now();
     loop {
-        match fs::OpenOptions::new().write(true).create_new(true).open(lock) {
-            Ok(mut f) => {
-                let _ = write!(f, "{}", std::process::id());
-                return Ok(Some(DaemonLock(lock.to_path_buf())));
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if UnixStream::connect(sock).is_ok() { return Ok(None); }
+                if start.elapsed() > Duration::from_secs(8) {return Err("daemon startup timed out".into());}
+                std::thread::sleep(Duration::from_millis(50));
             }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                if lock_is_stale(lock) {
-                    let _ = fs::remove_file(lock);
-                    continue;
-                }
-                if is_running(sock) {
-                    return Ok(None);
-                }
-                if t0.elapsed() > Duration::from_secs(6) {
-                    return Err(format!("daemon start lock timeout: {}", lock.display()));
-                }
-                std::thread::sleep(Duration::from_millis(60));
-            }
-            Err(e) => return Err(format!("daemon start lock {}: {e}", lock.display())),
+            Err(e) => return Err(format!("daemon launch lock: {e}")),
         }
     }
 }
@@ -306,14 +314,14 @@ fn acquire_start_lock(sock: &Path, lock: &Path) -> Result<Option<DaemonLock>, St
 /// Ensure a daemon is running on `sock`; spawns `<exe> daemon serve --sock <sock>` detached if needed.
 /// Returns true if this call spawned the daemon, false if it was already running/started by another caller.
 pub fn ensure_daemon(sock: &Path, _demo_path: &Path) -> Result<bool, String> {
-    if is_running(sock) {
+    if UnixStream::connect(sock).is_ok() {
         return Ok(false);
     }
-    let lock = lock_path(sock);
+    let lock = PathBuf::from(format!("{}.launch.lock",sock.display()));
     let Some(_guard) = acquire_start_lock(sock, &lock)? else {
         return Ok(false);
     };
-    if is_running(sock) {
+    if UnixStream::connect(sock).is_ok() {
         return Ok(false);
     }
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
@@ -385,7 +393,7 @@ pub fn stop_daemon(sock: &Path) -> Result<bool, String> {
     if !is_running(sock) {
         return Ok(false);
     }
-    let _ = rpc(sock, "daemon.stop", json!({}));
+    rpc(sock, "daemon.stop", json!({}))?;
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(2) {
         if !is_running(sock) {
@@ -393,6 +401,7 @@ pub fn stop_daemon(sock: &Path) -> Result<bool, String> {
         }
         std::thread::sleep(Duration::from_millis(60));
     }
+    if UnixStream::connect(sock).is_ok() {return Err("daemon did not stop".into());}
     Ok(true)
 }
 
@@ -495,5 +504,26 @@ mod tests {
         handle.join().unwrap().unwrap();
         assert!(!sock.exists(), "socket should be unlinked on stop");
         assert!(!PathBuf::from(format!("{}.pid", sock.display())).exists());
+    }
+
+    #[test]
+    fn active_server_refuses_second_owner_without_replacing_socket() {
+        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../runtime/examples/demo-song.js");
+        let sock = std::env::temp_dir().join(format!("hemiola-owner-{}-{}.sock", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let sock2 = sock.clone();
+        let demo2 = demo.clone();
+        let handle = std::thread::spawn(move || serve_daemon(&sock2, &demo2));
+        for _ in 0..100 {
+            if is_running(&sock) { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(is_running(&sock));
+        let before = fs::metadata(&sock).unwrap();
+        assert!(serve_daemon(&sock, &demo).is_err());
+        let after = fs::metadata(&sock).unwrap();
+        assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+        rpc(&sock, "daemon.stop", json!({})).unwrap();
+        handle.join().unwrap().unwrap();
     }
 }
