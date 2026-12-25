@@ -206,12 +206,13 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let source = read_source(&src)?;
     let t0 = Instant::now();
     check_output(&src, &out_path)?;
-    let (song, ir) = song::compile_session(&source).map_err(|e| format!("{}: {}", e.kind, e.message))?;
-    let capabilities = ir.as_ref().map(render_plan::capabilities).unwrap_or(Value::Null);
+    let (song, project) = song::compile_for_render(&source).map_err(|e| format!("{}: {}", e.kind, e.message))?;
+    let capabilities = project.as_ref().map(|(ir, _)| render_plan::capabilities(ir)).unwrap_or(Value::Null);
     enforce_strict(&capabilities, strict)?;
     let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let rendered = match &ir {
-        Some(project) => engine::render_project(project, stem.unwrap_or(-1))?,
+    let v2 = project.is_some();
+    let rendered = match project {
+        Some((_, packed)) => engine::render_packed(&packed, stem.unwrap_or(-1))?,
         None if stem.is_some() => return Err("--stem requires a v2 project".into()),
         None => engine::render_song(&song)?,
     };
@@ -249,7 +250,7 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             "tracks": tracks,
             "sampleRate": rendered.sr,
             "channels": rendered.channels,
-            "backend": if ir.is_some() { "blood-hmp2" } else { "blood-v1" },
+            "backend": if v2 { "blood-hmp2" } else { "blood-v1" },
             "capabilities": capabilities,
             "stem": stem,
             "frames": rendered.frames,

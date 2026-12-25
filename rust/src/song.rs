@@ -182,6 +182,12 @@ pub fn compile_song_detailed(source: &str) -> Result<Value, CompileError> {
 
 // Keep the exact IR that produced the events, including generative choices.
 pub fn compile_session(source: &str) -> Result<(Value, Option<Value>), CompileError> {
+    compile_for_render(source).map(|(song, project)| (song, project.map(|(ir, _)| ir)))
+}
+
+/// Keep the validated plan only for immediate, single-shot rendering.
+/// Sessions must reload external samples on subsequent renders.
+pub fn compile_for_render(source: &str) -> Result<(Value, Option<(Value, Vec<u8>)>), CompileError> {
     if source.trim().is_empty() {
         return Err(CompileError {
             kind: "ExecutionFailure".into(),
@@ -191,10 +197,10 @@ pub fn compile_session(source: &str) -> Result<(Value, Option<Value>), CompileEr
     }
     if is_v2_source(source) {
         let ir = compile_ir_detailed(source)?;
-        crate::render_plan::pack_project(&ir).map_err(|message| CompileError {
+        let packed = crate::render_plan::pack_project(&ir).map_err(|message| CompileError {
             kind: "RenderPlanError".into(), message, location: None,
         })?;
-        return crate::bridge::ir_to_song(&ir).map(|song| (song, Some(ir))).map_err(|e| CompileError {
+        return crate::bridge::ir_to_song(&ir).map(|song| (song, Some((ir, packed)))).map_err(|e| CompileError {
             kind: "BridgeError".into(),
             message: e,
             location: None,
