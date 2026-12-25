@@ -92,9 +92,9 @@ fn main() {
     );
 
     // Track directories containing local .blood files (Cargo notices additions
-    // as well as edits), excluding .blood cache internals. Then watch only the
-    // exact package directory selected by the lock; no duplicate cache traversal.
     // as well as edits), excluding legacy cache internals.
+    let mut watched_dirs = BTreeSet::new();
+    watch_blood_sources(&engine_dir, &mut watched_dirs);
     for dir in watched_dirs {
         println!("cargo:rerun-if-changed={}", dir.display());
     }
