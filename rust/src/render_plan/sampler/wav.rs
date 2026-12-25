@@ -10,7 +10,7 @@ fn u32_le(b: &[u8], i: usize) -> u32 {
     u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
 }
 
-pub(super) fn load(root: &Path, name: &str) -> Result<(u32, Vec<f32>), String> {
+pub(super) fn load(root: &Path, name: &str) -> Result<super::reuse::Sample, String> {
     let rel = Path::new(name);
     if name.is_empty()
         || !matches!(rel.extension().and_then(|e| e.to_str()), Some(e) if e.eq_ignore_ascii_case("wav"))
@@ -51,7 +51,7 @@ pub(super) fn load(root: &Path, name: &str) -> Result<(u32, Vec<f32>), String> {
     if buf.len() > MAX_BYTES {
         return Err("wav exceeds 16MiB".into());
     }
-    decode(&buf)
+    super::reuse::sample(&buf, false, || decode(&buf))
 }
 
 fn decode(b: &[u8]) -> Result<(u32, Vec<f32>), String> {
@@ -204,7 +204,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("ok.wav"), wav(1, 8_000, &[16_384], &[])).unwrap();
-        assert_eq!(load(&dir, "ok.wav").unwrap(), (8_000, vec![0.5]));
+        let (sr, pcm, _) = load(&dir, "ok.wav").unwrap();
+        assert_eq!((sr, pcm.as_slice()), (8_000, &[0.5][..]));
         for p in ["", "ok.txt", "../ok.wav", "/ok.wav", "./ok.wav"] {
             assert!(load(&dir, p).is_err());
         }

@@ -21,7 +21,7 @@ fn chunks(mut b: &[u8], level: u8) -> Result<(), String> {
     }
     Ok(())
 }
-fn load(root: &Path, file: &str, remaining: &mut usize) -> Result<Arc<SoundFont>, String> {
+fn load(root: &Path, file: &str, remaining: &mut usize) -> Result<Vec<u8>, String> {
     if !file.to_ascii_lowercase().ends_with(".sf2")
         || !Path::new(file)
             .components()
@@ -49,6 +49,9 @@ fn load(root: &Path, file: &str, remaining: &mut usize) -> Result<Arc<SoundFont>
         return Err("invalid SoundFont header".into());
     }
     chunks(&b[12..], 0)?;
+    Ok(b)
+}
+fn decode(b: Vec<u8>) -> Result<Arc<SoundFont>, String> {
     std::panic::catch_unwind(|| SoundFont::new(&mut b.as_slice()))
         .map_err(|_| "invalid SF2")?
         .map(Arc::new)
@@ -57,24 +60,34 @@ fn load(root: &Path, file: &str, remaining: &mut usize) -> Result<Arc<SoundFont>
 pub(crate) fn list(file: &str) -> Result<Value, String> {
     let root = crate::render_plan::sample_root().ok_or("missing sample library")?;
     let mut remaining = LIMIT;
-    let font = load(&root, file, &mut remaining)?;
+    let font = decode(load(&root, file, &mut remaining)?)?;
     let presets:Vec<_>=font.get_presets().iter().map(|p|serde_json::json!({"bank":p.get_bank_number(),"program":p.get_patch_number(),"name":p.get_name()})).collect();
     Ok(serde_json::json!({"file":file,"count":presets.len(),"presets":presets}))
 }
 pub(super) struct Library {
     fonts: HashMap<String, Arc<SoundFont>>,
+    files: HashMap<String, (blake3::Hash, Vec<u8>)>,
     remaining: usize,
 }
 impl Library {
     pub fn new() -> Self {
         Self {
             fonts: HashMap::new(),
+            files: HashMap::new(),
             remaining: LIMIT,
         }
     }
+    pub fn fingerprint(&mut self, root: &Path, v: &Value) -> Result<blake3::Hash, String> {
+        let file = v["sf2"].as_str().ok_or("missing SF2 file")?;
+        if !self.files.contains_key(file) {
+            let data = load(root, file, &mut self.remaining)?;
+            self.files.insert(file.into(), (blake3::hash(&data), data));
+        }
+        Ok(self.files[file].0)
+    }
     pub fn render(
         &mut self,
-        root: &Path,
+        _root: &Path,
         v: &Value,
         plan: &RenderPlan,
         i: usize,
@@ -86,8 +99,12 @@ impl Library {
         let program = opt_u64(m, "program", 0, 0, 127, "sampler")? as i32;
         let gain = opt_f64(m, "gain", 1., 0., 8., "sampler")? as f32;
         if !self.fonts.contains_key(file) {
-            self.fonts
-                .insert(file.into(), load(root, file, &mut self.remaining)?);
+            self.fonts.insert(
+                file.into(),
+                decode(std::mem::take(
+                    &mut self.files.get_mut(file).ok_or("missing SF2 bytes")?.1,
+                ))?,
+            );
         }
         let f = &self.fonts[file];
         if !f

@@ -320,3 +320,5 @@ DSP 2.4 also loads local SoundFont 2 banks. Discover patches with `soundfont_lis
 DSP 2.5 adds optional channel `expression` to native v2 projects: articulation, phrase dynamics, breathing gaps and delayed sampled vibrato. See the [performance controls](skills/hemiola/references/sampler.md#channel-expression-native-25-v2-projects).
 
 DSP 2.6 uses Blood 0.0.23 for [SFZ region import and sampled-channel convolution](skills/hemiola/references/sampler.md#sfz-and-convolution-native-26). See [audio integration notes](docs/BLOOD_AUDIO.md) for boundaries and verification.
+
+DSP 2.7 adds MCP `song_inspect` and `song_patch` for bounded, revision-checked edits. The serialized daemon keeps up to 128 MiB of sampled channel data after effects and 32 MiB of decoded WAV/embedded PCM payloads (LRU, separate from the final-mix cache). It fingerprints content, events and playback settings with BLAKE3, including external banks and IRs. Sample files are reread, so missing files still fail. Mixer and synthesis run on every incremental bounce. See [agent examples](skills/hemiola/SKILL.md#native-27-compact-edits-and-incremental-rendering).

@@ -103,6 +103,8 @@ fn dispatch(
             Ok(out)
         }
         "session.list" => Ok(store.list()),
+        "session.inspect" => store.inspect(name,params),
+        "session.patch" => store.patch(name,params,demo_path),
         "session.status" => store.status(name, demo_path),
         "session.source" => store.source(name, demo_path),
         "session.reset" => store.reset(name, demo_path),
@@ -190,8 +192,9 @@ fn handle_connection(
             let _ = writer.flush();
             return true;
         }
+        crate::render_plan::sampler::reuse::begin();
         let resp = match dispatch(store, method, &params, demo_path, started_wall_ms, started) {
-            Ok(result) => json!({"id": id, "ok": true, "result": result}),
+            Ok(mut result) => { if matches!(method,"session.render"|"session.patch"|"session.script") && let Some(stats)=crate::render_plan::sampler::reuse::stats(){result["sampleCache"]=stats;} json!({"id": id, "ok": true, "result": result}) },
             Err(e) => json!({"id": id, "ok": false, "error": error_value(&e)}),
         };
         if writeln!(writer, "{}", resp).is_err() {

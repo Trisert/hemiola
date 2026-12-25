@@ -85,7 +85,7 @@ pub(super) fn expand(root: &Path, v: &Value) -> Result<Value, String> {
     opts.insert("zones".into(), Value::Array(zones));
     Ok(Value::Object(opts))
 }
-fn wet(pcm: &mut [f32], ir: &[f32], mix: f32) -> Result<(), String> {
+pub(super) fn wet(pcm: &mut [f32], ir: &[f32], mix: f32) -> Result<(), String> {
     if ir.is_empty()
         || ir.len() > 96000
         || pcm.len().saturating_mul(ir.len().div_ceil(1024)) > 400_000_000
@@ -113,20 +113,20 @@ fn wet(pcm: &mut [f32], ir: &[f32], mix: f32) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn apply(root: &Path, v: &Value, pcm: &mut [f32]) -> Result<(), String> {
+pub(super) fn impulse(root: &Path, v: &Value) -> Result<(reuse::Sample, f32), String> {
     let m = v.as_object().ok_or("convolution must be an object")?;
     check_keys(m, &["ir", "mix"], "convolution")?;
     let mix = opt_f64(m, "mix", 0.2, 0., 1., "convolution")?;
-    let (sr, ir) = wav::load(
+    let ir = wav::load(
         root,
         v["ir"]
             .as_str()
             .ok_or("convolution.ir must be a WAV path")?,
     )?;
-    if sr != 48000 {
+    if ir.0 != 48000 {
         return Err("IR must be 48 kHz".into());
     }
-    wet(pcm, &ir, mix as f32)
+    Ok((ir, mix as f32))
 }
 #[cfg(test)]
 mod tests {

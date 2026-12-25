@@ -197,6 +197,8 @@ Tools:
 - session_list {} -> warm sessions
 - song_status {name?} -> current song/session status + snapshots
 - song_source {name?} -> current PsychoScript source
+- song_inspect {name?, view?: summary|channels|events|source, channel?, bar?, bars?, find?, limit?, offset?} -> compact revision and selection (bars from 0)
+- song_patch {name?, rev, sourceHash?, edits:[{find,replace}]} -> atomic literal edits, strict validation, sampleCache stats
 - song_reset {name?} -> reset session to demo song
 - song_script {source, name?} -> compile & apply script; failed compile returns isError with kind/message/location/rolledBack
 - song_events {name?, format?: "summary"|"json"} -> compiled events
@@ -284,6 +286,7 @@ fn alias_target(key: &str) -> Option<&'static str> {
         "plan" => Some("cli"),
         "check" => Some("cli"),
         "song_script" => Some("mcp"),
+        "song_inspect" | "song_patch" => Some("mcp"),
         "song_render" => Some("mcp"),
         "song_status" => Some("mcp"),
         "song_events" => Some("mcp"),

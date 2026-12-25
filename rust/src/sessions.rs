@@ -1,4 +1,6 @@
 //! Session store: compiled songs, snapshots (source+song), rollback-on-failure, PCM cache.
+mod edit;
+mod compact;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -308,6 +310,10 @@ impl Store {
     }
 
     pub fn script_if_match(&mut self, name: &str, source: &str, rev: Option<u64>, source_hash: Option<&str>, demo_path: &Path) -> Result<Value, String> {
+        self.apply_script(name,source,rev,source_hash,demo_path,false)
+    }
+
+    fn apply_script(&mut self, name:&str, source:&str, rev:Option<u64>, source_hash:Option<&str>, demo_path:&Path, strict:bool)->Result<Value,String>{
         let _ = demo_path;
         self.check_capacity(name)?;
         if rev.is_some() || source_hash.is_some() {
@@ -331,6 +337,10 @@ impl Store {
             Ok(s) => s,
             Err(e) => return Err(compile_error_value(&e).to_string()),
         };
+        if strict && let Some(project)=&ir {
+            let caps=crate::render_plan::capabilities(project);
+            if caps["ignored"].as_array().is_some_and(|a|!a.is_empty()){return Err(format!("Unsupported controls: {}",caps["ignored"]));}
+        }
         let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let now = now_iso();
         self.check_project_budget(name,source,&song,ir.as_ref())?;
@@ -411,7 +421,8 @@ impl Store {
         let t0 = std::time::Instant::now();
         // Ensure cache exists.
         // A sample file can change without a new source revision.
-        let cache_hit = !self.sessions[name].ir.as_ref().is_some_and(crate::render_plan::uses_samples)
+        let external = self.sessions[name].ir.as_ref().is_some_and(crate::render_plan::uses_samples);
+        let cache_hit = !external
             && self.sessions.get(name).unwrap().pcm_cache.is_some()
             && self.sessions.get(name).unwrap().pcm_stem == Some(render_stem);
         let rendered_ms;
@@ -427,7 +438,7 @@ impl Store {
             let needed = rendered.pcm.len() * 4;
             self.cache_bytes = self.sessions.iter().filter(|(id,_)|id.as_str()!=name)
                 .filter_map(|(_,s)|s.pcm_cache.as_ref()).map(|pcm|pcm.len()*4).sum();
-            if needed <= MAX_CACHE_BYTES {
+            if !external && needed <= MAX_CACHE_BYTES {
                 for (id, cached) in &mut self.sessions {
                     if self.cache_bytes + needed <= MAX_CACHE_BYTES {break;}
                     if id != name && let Some(pcm) = cached.pcm_cache.take() {
@@ -490,7 +501,8 @@ impl Store {
             }
         }
         if let Some(ir) = &s.ir {result["capabilities"] = crate::render_plan::capabilities(ir);}
-        if pcm.len()*4 > MAX_CACHE_BYTES {
+        if external || pcm.len()*4 > MAX_CACHE_BYTES {
+            self.cache_bytes = self.cache_bytes.saturating_sub(pcm.len()*4);
             let current = self.sessions.get_mut(name).unwrap();
             current.pcm_cache = None;
             current.pcm_stats = None;

@@ -276,6 +276,10 @@ fn call_tool(name: &str, args: &Value, sock: &Path, demo_path: &Path, deps: Deps
 
     let method = match name {
         "session_list" => "session.list",
+        "song_inspect" | "song_patch" => {
+            for k in ["view","channel","bar","bars","offset","limit","find","rev","sourceHash","edits"] {if let Some(x)=get(k){params.insert(k.to_owned(),x.clone());}}
+            if name=="song_patch" {"session.patch"} else {"session.inspect"}
+        }
         "song_status" => "session.status",
         "song_source" => "session.source",
         "song_reset" => "session.reset",
@@ -447,6 +451,24 @@ fn tools() -> Value {
                 "required": ["source"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name":"song_inspect",
+            "description":"Compact session summary, v2 channels, event onsets (zero-based 4-beat bars), or numbered source lines starting at the first literal find. Offset counts matching items.",
+            "inputSchema":{"type":"object","additionalProperties":false,"properties":{
+                "name":{"type":"string"},"view":{"type":"string","enum":["summary","channels","events","source"]},
+                "channel":{"type":"string"},"bar":{"type":"integer","minimum":0},"bars":{"type":"integer","minimum":1},
+                "find":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":64}
+            }}
+        },
+        {
+            "name":"song_patch",
+            "description":"Atomically replace unique nonoverlapping literal passages in the original source. Requires current rev from song_inspect. Strict validation before commit.",
+            "inputSchema":{"type":"object","additionalProperties":false,"required":["rev","edits"],"properties":{
+                "name":{"type":"string"},"rev":{"type":"integer","minimum":0},"sourceHash":{"type":"string"},
+                "edits":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","additionalProperties":false,
+                    "required":["find","replace"],"properties":{"find":{"type":"string","minLength":1},"replace":{"type":"string"}}}}
+            }}
         },
         {
             "name": "song_events",
@@ -637,10 +659,10 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_has_19_expected_tools() {
+    fn tools_list_has_21_expected_tools() {
         let tools = tools();
         let arr = tools.as_array().expect("tools array");
-        assert_eq!(arr.len(), 19);
+        assert_eq!(arr.len(), 21);
         let names: Vec<&str> = arr
             .iter()
             .map(|t| t["name"].as_str().expect("tool name"))
@@ -662,6 +684,8 @@ mod tests {
                 "song_source",
                 "song_reset",
                 "song_script",
+                "song_inspect",
+                "song_patch",
                 "song_events",
                 "song_render",
                 "song_snapshot_save",
@@ -698,7 +722,7 @@ mod tests {
         assert_eq!(ping, json!({"jsonrpc":"2.0","id":3,"result":{}}));
 
         let list = call(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#, deps_failing_ensure());
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 19);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 21);
     }
 
     #[test]

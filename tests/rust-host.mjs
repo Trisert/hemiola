@@ -19,8 +19,8 @@ if (!bin) {
   process.exit(1);
 }
 const sock = `${process.env.TMPDIR || "/tmp/opencode"}/hem-rust-host-${process.pid}.sock`;
-const env = { ...process.env, SB_DAEMON_SOCK: sock };
 const tmpDir = `${process.env.TMPDIR || "/tmp/opencode"}/hem-rust-host-${process.pid}`;
+const env = { ...process.env, SB_DAEMON_SOCK: sock, HEMIOLA_SAMPLES: tmpDir };
 fs.rmSync(tmpDir, { recursive: true, force: true });
 fs.mkdirSync(tmpDir, { recursive: true });
 for (const f of [sock, sock + '.pid', sock + '.log']) { try { fs.unlinkSync(f); } catch {} }
@@ -218,7 +218,7 @@ try {
   mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
   const tl = await call('tools/list');
   const names = tl.result.tools.map((t) => t.name);
-  assert(names.length === 19 && names.includes("soundfont_list") && names.includes('engine_update') && names.includes('engine_update_check'), 'mcp tools/list');
+  assert(names.length === 21 && names.includes("song_patch") && names.includes("song_inspect") && names.includes("soundfont_list") && names.includes('engine_update') && names.includes('engine_update_check'), 'mcp tools/list');
   const denied = await call('tools/call', {name:'engine_update',arguments:{action:'apply'}});
   assert(denied.result.isError && denied.result.content[0].text.includes('confirm:true'), 'update requires confirmation');
   const mcpGuide = await call('tools/call', { name: 'hemiola_guide', arguments: { topic: 'start' } });
@@ -250,6 +250,46 @@ try {
   const mcpRender = JSON.parse((await call('tools/call', { name: 'song_render', arguments: { out: mcpWav } })).result.content[0].text);
   assert((await invoke('song_analyze',{path:mcpWav})).frames === 384000, 'MCP analysis');
   assert(mcpRender.frames === 384000 && fs.existsSync(mcpWav), 'mcp song_render');
+  const name = 'incremental';
+  const sample = path.join(tmpDir, 'hit.wav');
+  const wave = Buffer.alloc(44+9600);
+  wave.write('RIFF'); wave.writeUInt32LE(wave.length-8,4); wave.write('WAVEfmt ',8);
+  wave.writeUInt32LE(16,16); wave.writeUInt16LE(1,20); wave.writeUInt16LE(1,22);
+  wave.writeUInt32LE(48000,24); wave.writeUInt32LE(96000,28); wave.writeUInt16LE(2,32);
+  wave.writeUInt16LE(16,34); wave.write('data',36); wave.writeUInt32LE(9600,40);
+  for(let i=0;i<4800;i++) wave.writeInt16LE(Math.round(6000*Math.sin(i/15)),44+i*2);
+  fs.writeFileSync(sample,wave);
+  const src27 = `// @hemiola 2
+const p=daw.project({title:'Incremental',tempo:120,bars:1})
+p.channel('hit',{sampler:{zones:[{file:'hit.wav',root:60}]}})
+p.channel('harp',{preset:'concert_harp',gainDb:-4})
+p.pattern('a',{bars:1}).notes('hit',[{beat:0,dur:1,note:60}]).notes('harp',[{beat:2,dur:1,note:64}])
+p.clip('a',{bar:0})`;
+  const first27 = await invoke('song_script',{name,source:src27});
+  assert(first27.sampleCache?.built===2,JSON.stringify(first27));
+  const inspect = args=>invoke('song_inspect',{name,...args});
+  const rev = first27.rev;
+  assert((await inspect({view:'channels',channel:'harp'})).items[0].id==='harp','channel lookup');
+  assert((await inspect({view:'events',bar:0,limit:1})).next===1,'pagination');
+  assert((await inspect({view:'source',find:'gainDb',limit:1})).items[0].line===4,'source line');
+  const patch = (rev,find,replace)=>invoke('song_patch',{name,rev,edits:[{find,replace}]});
+  for (const [v,a,b] of [[rev-1,'note:60','note:62'],[rev,'note:','pitch:'],[rev,'note:60','note:('],[rev,'gainDb','notAParam']]) {
+    const failed = await patch(v,a,b);
+    assert(!failed.applied && (await inspect({})).rev===rev,'failed patch rollback');
+  }
+  const change = await patch(rev,'note:60','note:62');
+  assert(change.applied && change.sampleCache.reused===1 && change.sampleCache.built===1,JSON.stringify(change));
+  const mix = await patch(change.rev,'gainDb:-4','gainDb:-6');
+  assert(mix.applied && mix.sampleCache.reused===2,JSON.stringify(mix));
+  const bounce = ()=>invoke('song_render',{name,out:path.join(tmpDir,'inc.wav')});
+  assert((await bounce()).sampleCache.reused===2,'warm render');
+  const before = fs.readFileSync(path.join(tmpDir,'inc.wav'));
+  wave.fill(0,44); fs.writeFileSync(sample,wave);
+  const changed = await bounce();
+  assert(changed.sampleCache.reused===1 && changed.sampleCache.built===1,'same-size WAV invalidation');
+  assert(!before.equals(fs.readFileSync(path.join(tmpDir,'inc.wav'))),'stale audio');
+  fs.unlinkSync(sample);
+  assert(!(await bounce()).frames,'deleted sample must fail');
   mcp.stdin.end();
   mcp.kill('SIGTERM');
   if (mcpErr.trim()) console.error('mcp stderr:', mcpErr.slice(0, 300));

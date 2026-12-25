@@ -4,8 +4,10 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub(crate) mod acoustic;
+pub(crate) mod reuse;
 pub(crate) mod sf2;
 mod wav;
+use std::sync::Arc;
 
 const SR: f64 = 48_000.0;
 const MAX_ZONES: usize = 96;
@@ -152,7 +154,7 @@ fn select_zone<'a>(
         .nth(pick)
 }
 
-fn load_sample(root: &Path, file: &str) -> Result<(u32, Vec<f32>), String> {
+fn load_sample(root: &Path, file: &str) -> Result<reuse::Sample, String> {
     let Some(pair) = file.strip_prefix("@bank:") else {
         return wav::load(root, file);
     };
@@ -167,12 +169,14 @@ fn load_sample(root: &Path, file: &str) -> Result<(u32, Vec<f32>), String> {
         .checked_add(frames * 2)
         .ok_or("invalid sample range")?;
     let data = BANK.get(offset..end).ok_or("invalid bank offset")?;
-    Ok((
-        24000,
-        data.chunks_exact(2)
-            .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.)
-            .collect(),
-    ))
+    reuse::sample(data, true, || {
+        Ok((
+            24000,
+            data.chunks_exact(2)
+                .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.)
+                .collect(),
+        ))
+    })
 }
 
 // The attack plays once. The repeating part is measured in playback order,
@@ -192,7 +196,7 @@ fn loop_position(pos: f64, start: usize, len: usize, bounce: bool) -> f64 {
 fn parse_sampler(
     val: &Value,
     root: &Path,
-    cache: &mut HashMap<String, (u32, Vec<f32>)>,
+    cache: &mut HashMap<String, reuse::Sample>,
     total_src: &mut usize,
     ctx: &str,
 ) -> Result<Sampler, String> {
@@ -236,7 +240,8 @@ fn parse_sampler(
         let rev = opt_bool(zm, "reverse", false, &zctx)?;
         let (min_velocity, max_velocity, round_robin) = parse_layer_fields(zm, &zctx)?;
         if !cache.contains_key(&file) {
-            let (sr, data) = load_sample(root, &file).map_err(|e| format!("{zctx}.file: {e}"))?;
+            let (sr, data, digest) =
+                load_sample(root, &file).map_err(|e| format!("{zctx}.file: {e}"))?;
             if sr == 0 {
                 return Err(format!("{zctx}.file: invalid sample rate 0"));
             }
@@ -247,9 +252,9 @@ fn parse_sampler(
                 .checked_add(data.len())
                 .filter(|&n| n <= MAX_SRC)
                 .ok_or_else(|| "sampler source frame limit exceeded".to_string())?;
-            cache.insert(file.clone(), (sr, data));
+            cache.insert(file.clone(), (sr, data, digest));
         }
-        let &(sr, ref data) = &cache[&file];
+        let &(sr, ref data, _) = &cache[&file];
         let end = opt_u64(zm, "end", data.len() as u64, 1, data.len() as u64, &zctx)? as usize;
         if start >= end || end > data.len() {
             return Err(format!(
@@ -296,7 +301,8 @@ pub(super) fn prepare(
     ir: &Value,
     plan: &mut RenderPlan,
     root: &Path,
-) -> Result<Vec<(u16, Vec<f32>)>, String> {
+    motions: &[super::expression::Motion],
+) -> Result<Vec<(u16, Arc<Vec<f32>>)>, String> {
     let Some(chans) = ir.get("channels") else {
         return Ok(Vec::new());
     };
@@ -310,6 +316,9 @@ pub(super) fn prepare(
     let mut mixes = vec![None; plan.channels.len()];
     let mut out = Vec::new();
     for (i, ch) in chans.iter().enumerate() {
+        if ch["params"].get("convolution").is_some() && ch["params"].get("sampler").is_none() {
+            return Err("convolution requires a sampled channel".into());
+        }
         let Some(sval) = ch.get("params").and_then(|p| p.get("sampler")) else {
             continue;
         };
@@ -321,15 +330,10 @@ pub(super) fn prepare(
         if !tune.is_finite() {
             return Err(format!("channels[{i}]: non-finite tune"));
         }
-        if sval.get("sf2").is_some() {
-            total_out = total_out
-                .checked_add(frames)
-                .filter(|n| *n <= MAX_OUT)
-                .ok_or("sampler output frame limit exceeded")?;
-            out.push((ch_id, fonts.render(root, sval, plan, i)?));
-            mixes[i] = Some(0.0);
-            continue;
-        }
+        total_out = total_out
+            .checked_add(frames)
+            .filter(|n| *n <= MAX_OUT)
+            .ok_or("sampler output frame limit exceeded")?;
         let expanded;
         let sfz = sval.get("sfz").is_some();
         let sval = if sfz {
@@ -338,99 +342,137 @@ pub(super) fn prepare(
         } else {
             sval
         };
-        let s = parse_sampler(
-            sval,
-            root,
-            &mut cache,
-            &mut total_src,
-            &format!("channels[{i}].params.sampler"),
-        )?;
-        total_out = total_out
-            .checked_add(frames)
-            .filter(|&n| n <= MAX_OUT)
-            .ok_or_else(|| "sampler output frame limit exceeded".to_string())?;
-        let atk_f = (s.attack * SR).round() as usize;
-        let rel_f = (s.release * SR).round() as usize;
-        let mut buf = vec![0.0f32; frames];
-        let mut rr_counts = HashMap::new();
-        for ev in plan.events.iter().filter(|e| e.channel == ch_id) {
-            let freq = ev.freq as f64;
-            if !freq.is_finite() || freq <= 0.0 || !ev.gain.is_finite() {
-                return Err(format!("channels[{i}]: invalid event freq/gain"));
-            }
-            let start_f = ev.frame as usize;
-            if start_f >= frames {
-                continue;
-            }
-            let midi = (69.0 + 12.0 * (freq / 440.0).log2()).round();
-            let vel = event_velocity(ev.gain);
-            let vel = if sfz {
-                (vel * 127.).round().max(1.) / 127.
-            } else {
-                vel
-            };
-            let Some(z) = select_zone(&s.zones, midi, vel, &mut rr_counts) else {
-                continue;
-            };
-            let gate = ev.length as usize;
-            let end_t = gate.saturating_add(rel_f).min(frames - start_f);
-            let step = (z.sr as f64 / SR)
-                * (freq / 440.0)
-                * 2f64.powf((69.0 - z.root as f64 + tune) / 12.0);
-            if !step.is_finite() || step <= 0.0 {
-                return Err(format!("channels[{i}]: invalid resample step"));
-            }
-            let sl = &cache[&z.file].1[z.start..z.end];
-            let len = sl.len();
-            let len_f = len as f64;
-            let amp = ev.gain as f64 * s.gain * z.level;
-            let gate_lvl = if atk_f > 0 && gate < atk_f {
-                gate as f64 / atk_f as f64
-            } else {
-                1.0
-            };
-            let at = |idx: usize| -> f64 { sl[if z.rev { len - 1 - idx } else { idx }] as f64 };
-            let mut pos = 0.0f64;
-            for t in 0..end_t {
-                if !z.looped && pos >= len_f {
-                    break;
-                }
-                work += 1;
-                if work > MAX_WORK {
-                    return Err("sampler playback work limit exceeded".to_string());
-                }
-                let phase = if z.looped {
-                    loop_position(pos, z.loop_start, len, z.ping_pong)
-                } else {
-                    pos
-                };
-                let p0 = (phase.floor() as usize).min(len - 1);
-                let frac = phase - p0 as f64;
-                let s0 = at(p0);
-                let s1 = if p0 + 1 < len {
-                    at(p0 + 1)
-                } else if z.looped {
-                    at(z.loop_start)
-                } else {
-                    0.0
-                };
-                let env = if t < gate {
-                    if atk_f > 0 && t < atk_f {
-                        t as f64 / atk_f as f64
-                    } else {
-                        1.0
-                    }
-                } else if rel_f > 0 {
-                    gate_lvl * (1.0 - (t - gate) as f64 / rel_f as f64).max(0.0)
-                } else {
-                    0.0
-                };
-                buf[start_f + t] += ((s0 + (s1 - s0) * frac) * amp * env) as f32;
-                pos += step;
-            }
+        let mut assets = Vec::new();
+        let parsed = if sval.get("sf2").is_some() {
+            assets.push(fonts.fingerprint(root, sval)?);
+            mixes[i] = Some(0.0);
+            None
+        } else {
+            let s = parse_sampler(
+                sval,
+                root,
+                &mut cache,
+                &mut total_src,
+                &format!("channels[{i}].params.sampler"),
+            )?;
+            assets.extend(s.zones.iter().map(|z| cache[&z.file].2));
+            mixes[i] = Some(s.synth_mix);
+            Some(s)
+        };
+        let impulse = ch["params"]
+            .get("convolution")
+            .map(|v| acoustic::impulse(root, v))
+            .transpose()?;
+        if let Some(((_, _, hash), _)) = &impulse {
+            assets.push(*hash);
         }
-        mixes[i] = Some(s.synth_mix);
-        out.push((ch_id, buf));
+        let key = reuse::key(plan, i, &ch["params"], sval, assets.into_iter());
+        let before = work;
+        if let Some((pcm, cost)) = reuse::get(key) {
+            work += cost;
+            if work > MAX_WORK {
+                return Err("sampler playback work limit exceeded".into());
+            }
+            out.push((ch_id, pcm));
+            continue;
+        }
+        let mut buf = if let Some(s) = parsed {
+            let atk_f = (s.attack * SR).round() as usize;
+            let rel_f = (s.release * SR).round() as usize;
+            let mut buf = vec![0.0f32; frames];
+            let mut rr_counts = HashMap::new();
+            for ev in plan.events.iter().filter(|e| e.channel == ch_id) {
+                let freq = ev.freq as f64;
+                if !freq.is_finite() || freq <= 0.0 || !ev.gain.is_finite() {
+                    return Err(format!("channels[{i}]: invalid event freq/gain"));
+                }
+                let start_f = ev.frame as usize;
+                if start_f >= frames {
+                    continue;
+                }
+                let midi = (69.0 + 12.0 * (freq / 440.0).log2()).round();
+                let vel = event_velocity(ev.gain);
+                let vel = if sfz {
+                    (vel * 127.).round().max(1.) / 127.
+                } else {
+                    vel
+                };
+                let Some(z) = select_zone(&s.zones, midi, vel, &mut rr_counts) else {
+                    continue;
+                };
+                let gate = ev.length as usize;
+                let end_t = gate.saturating_add(rel_f).min(frames - start_f);
+                let step = (z.sr as f64 / SR)
+                    * (freq / 440.0)
+                    * 2f64.powf((69.0 - z.root as f64 + tune) / 12.0);
+                if !step.is_finite() || step <= 0.0 {
+                    return Err(format!("channels[{i}]: invalid resample step"));
+                }
+                let sl = &cache[&z.file].1[z.start..z.end];
+                let len = sl.len();
+                let len_f = len as f64;
+                let amp = ev.gain as f64 * s.gain * z.level;
+                let gate_lvl = if atk_f > 0 && gate < atk_f {
+                    gate as f64 / atk_f as f64
+                } else {
+                    1.0
+                };
+                let at = |idx: usize| -> f64 { sl[if z.rev { len - 1 - idx } else { idx }] as f64 };
+                let mut pos = 0.0f64;
+                for t in 0..end_t {
+                    if !z.looped && pos >= len_f {
+                        break;
+                    }
+                    work += 1;
+                    if work > MAX_WORK {
+                        return Err("sampler playback work limit exceeded".to_string());
+                    }
+                    let phase = if z.looped {
+                        loop_position(pos, z.loop_start, len, z.ping_pong)
+                    } else {
+                        pos
+                    };
+                    let p0 = (phase.floor() as usize).min(len - 1);
+                    let frac = phase - p0 as f64;
+                    let s0 = at(p0);
+                    let s1 = if p0 + 1 < len {
+                        at(p0 + 1)
+                    } else if z.looped {
+                        at(z.loop_start)
+                    } else {
+                        0.0
+                    };
+                    let env = if t < gate {
+                        if atk_f > 0 && t < atk_f {
+                            t as f64 / atk_f as f64
+                        } else {
+                            1.0
+                        }
+                    } else if rel_f > 0 {
+                        gate_lvl * (1.0 - (t - gate) as f64 / rel_f as f64).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    buf[start_f + t] += ((s0 + (s1 - s0) * frac) * amp * env) as f32;
+                    pos += step;
+                }
+            }
+            buf
+        } else {
+            fonts.render(root, sval, plan, i)?
+        };
+        if let Some(m) = motions.iter().find(|m| m.channel == ch_id) {
+            super::vibrato::apply(&mut buf, &m.starts, m.cents, m.hz, m.delay);
+        }
+        if let Some(((_, ir, _), mix)) = impulse {
+            acoustic::wet(&mut buf, &ir, mix)?;
+        }
+        if buf.iter().any(|v| !(-128.0..=128.0).contains(v)) {
+            return Err("sampler overload".into());
+        }
+        let pcm = Arc::new(buf);
+        reuse::put(key, &pcm, work - before);
+        out.push((ch_id, pcm));
     }
     plan.events
         .retain_mut(|ev| match mixes.get(ev.channel as usize) {

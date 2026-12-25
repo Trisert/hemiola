@@ -1021,22 +1021,13 @@ pub fn pack_project(ir: &Value) -> Result<Vec<u8>, String> {
     let ir = &crate::instruments::resolve(ir)?;
     let mut plan = RenderPlan::from_ir(ir)?;
     let motions=expression::prepare(ir,&mut plan)?;
-    let mut planes = if uses_samples(ir) {
+    let planes = if uses_samples(ir) {
         let root = sample_root().ok_or("Set HEMIOLA_SAMPLES to your sample library")?;
-        sampler::prepare(ir, &mut plan, &root)?
-    } else { Vec::new() };
-    for motion in motions {
-        let (_,pcm)=planes.iter_mut().find(|(id,_)|*id==motion.channel).ok_or("missing sample plane")?;
-        vibrato::apply(pcm,&motion.starts,motion.cents,motion.hz,motion.delay);
-    }
-    if let Some(channels) = ir["channels"].as_array() {
-        for (i,ch) in channels.iter().enumerate() {
-            if let Some(v)=ch["params"].get("convolution") {
-                let (_,pcm)=planes.iter_mut().find(|(id,_)|*id as usize==i).ok_or("convolution requires a sampled channel")?;
-                sampler::acoustic::apply(&sample_root().ok_or("missing sample root")?,v,pcm)?;
-            }
-        }
-    }
+        sampler::prepare(ir, &mut plan, &root, &motions)?
+    } else {
+        if ir["channels"].as_array().is_some_and(|cs|cs.iter().any(|c|c["params"].get("convolution").is_some())) { return Err("convolution requires a sampled channel".into()); }
+        Vec::new()
+    };
     let mut bytes = plan.pack()?;
     crate::routing::append(ir, &mut bytes)?;
     if !planes.is_empty() {
@@ -1047,7 +1038,7 @@ pub fn pack_project(ir: &Value) -> Result<Vec<u8>, String> {
             let offset = bytes.len() as u32;
             put_u32(&mut bytes, table + index as usize * 4, offset);
             bytes.reserve(pcm.len()*4);
-            for value in pcm {
+            for &value in pcm.iter() {
                 if !(-128.0..=128.0).contains(&value) { return Err("sampler overload".into()); }
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
