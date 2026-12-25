@@ -366,7 +366,7 @@ pub fn ensure_daemon(sock: &Path, _demo_path: &Path) -> Result<bool, String> {
 /// Send one request over `sock`; returns result or error message.
 pub fn rpc(sock: &Path, method: &str, params: Value) -> Result<Value, String> {
     let mut stream = UnixStream::connect(sock).map_err(|e| format!("daemon connection failed: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(if method == "session.render" { 1800 } else { 60 })));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let req = json!({"id": 1, "method": method, "params": params});
     writeln!(stream, "{}", req).map_err(|e| format!("daemon write failed: {e}"))?;
