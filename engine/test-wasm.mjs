@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Engine self-test: load engine.wasm, render a pattern, check determinism and write WAV.
 import fs from 'node:fs';
 import path from 'node:path';

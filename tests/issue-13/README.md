@@ -12,7 +12,7 @@ Verifies that Hemiola documents and exposes the actual phase-preserving `.s16le`
 ## Running
 
 ```sh
-HEM_BIN=/path/to/hem node tests/issue-13/run.mjs
+HEM_BIN=/path/to/hem bun tests/issue-13/run.mjs
 ```
 
 Uses an isolated temp directory under `$HOME/.cache`, private `SB_DAEMON_SOCK`, private `HEMIOLA_SAMPLES`, and synthetic audio only. Stops only the daemon it started.

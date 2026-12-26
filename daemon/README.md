@@ -1,6 +1,6 @@
 # daemon + MCP (Baku-style layer)
 
-Warm daemon holding sessions, compiled songs, PCM render cache, and snapshots over a local Unix socket (NDJSON RPC). Two compatible implementations ship: native Rust (`rust/src/daemon.rs`, default `hem`) and Node (`daemon/server.mjs`, reference host `bin/hem.mjs`). Both expose the same protocol, CLI commands and JSON shapes. The CLI auto-starts the daemon on first session call; auto-start is serialized with a `<socket>.lock` file so concurrent first calls spawn only one daemon.
+Warm daemon holding sessions, compiled songs, PCM render cache, and snapshots over a local Unix socket (NDJSON RPC). The native implementation lives in `rust/src/daemon.rs`. The CLI auto-starts the daemon on first session call; auto-start is serialized with a `<socket>.lock` file so concurrent first calls spawn only one daemon.
 
 - Socket: `$SB_DAEMON_SOCK` or `$TMPDIR/hemiola-<uid>.sock` (chmod 0600)
 - Files beside socket: `.pid`, `.log` (and transient `.lock` during autostart)
@@ -29,7 +29,7 @@ hem mcp
 
 `hemiola_guide`, `session_list`, `song_status`, `song_source`, `song_reset`, `song_script`, `song_events`, `song_render`, `song_snapshot_save`, `song_snapshot_list`, `song_snapshot_restore`. `hemiola_guide {topic?}` returns the same in-tool guide as `hem guide` without needing the daemon.
 
-Example OpenCode MCP entry (native default, or use `["node", "/abs/hemiola/bin/hem.mjs", "mcp"]` for the Node host):
+Example OpenCode MCP entry:
 
 ```json
 { "mcp": { "hemiola": { "type": "local", "command": ["/abs/hemiola/rust/target/release/hem", "mcp"] } } }
@@ -39,4 +39,4 @@ Tool errors return `isError: true` with JSON text including `kind`, `message`, `
 
 ## Tests
 
-`node tests/daemon-mcp.mjs` runs the full flow on an isolated socket: auto-start, warm session, script apply, failed-script rollback, snapshot restore, cached render, analyze, MCP initialize/tools/list/tools/call (valid + error), daemon stop.
+`bun tests/daemon-mcp.mjs` runs the full flow on an isolated socket: auto-start, warm session, script apply, failed-script rollback, snapshot restore, cached render, analyze, MCP initialize/tools/list/tools/call (valid + error), daemon stop.

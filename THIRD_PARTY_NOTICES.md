@@ -34,7 +34,7 @@ SIL Open Font License 1.1, sourced from the Rune / OpenCode theme assets
 
 ## Other tools
 
-- **PsychoScript** (https://github.com/anomalyco/psychoscript) — MIT, npm dependency `psychoscript`.
+- **PsychoScript** (https://github.com/anomalyco/psychoscript) — MIT, JavaScript dependency `psychoscript`.
 - **Blood** (https://github.com/anomalyco/blood), release **v0.0.23**
   (commit `f3fc22cb0beab5bef698feaf274a7d472deb61af`) — MIT. Used as the
   compiler and its `pkg/audio` package is compiled into the native engine
@@ -59,7 +59,7 @@ SIL Open Font License 1.1, sourced from the Rune / OpenCode theme assets
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
-- **fraction.js** — MIT, npm dependency.
+- **fraction.js** — MIT, JavaScript dependency.
 
 ## RustySynth 1.3.8 (MIT)
 

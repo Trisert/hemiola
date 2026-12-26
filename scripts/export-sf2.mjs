@@ -1,7 +1,7 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Export Hemiola's CC0 acoustic bank (rust/acoustic/bank.json + voices.pcm)
 // as a standard SoundFont 2.01 (.sf2) bank for rustysynth and other DAWs.
-// Usage: node scripts/export-sf2.mjs <output.sf2>
+// Usage: bun scripts/export-sf2.mjs <output.sf2>
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -476,7 +476,7 @@ function buildSf2(bank, pcm, sourcesText) {
 function main() {
   const args = process.argv.slice(2);
   if (args.length !== 1 || args[0] === '-h' || args[0] === '--help') {
-    console.error('Usage: node scripts/export-sf2.mjs <output.sf2>');
+    console.error('Usage: bun scripts/export-sf2.mjs <output.sf2>');
     process.exit(args.length === 1 ? 0 : 1);
   }
 

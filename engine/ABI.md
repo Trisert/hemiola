@@ -12,7 +12,7 @@ Build:
 cd engine
 blood check
 blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm
-node test-wasm.mjs
+bun test-wasm.mjs
 ```
 
 Result: `engine/engine.wasm` (~38 KB), **zero imports**, exports:
@@ -31,7 +31,7 @@ Result: `engine/engine.wasm` (~38 KB), **zero imports**, exports:
 - Output: `outSamples` mono f32 frames at 48 kHz, soft-limited to ±0.98, with a 10 ms end fade-out.
 - Deterministic; no imports/filesystem/allocations in the render loop (PluckVoice allocates its ring once per event).
 
-Self-test `node test-wasm.mjs`: renders 2 s / 28 events at 48 kHz, peak ~0.80, deterministic across runs, finite samples, writes `engine/test-out.wav`.
+Self-test `bun test-wasm.mjs`: renders 2 s / 28 events at 48 kHz, peak ~0.80, deterministic across runs, finite samples, writes `engine/test-out.wav`.
 
 
 ## Stereo project render (HMP2)

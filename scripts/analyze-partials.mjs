@@ -1,5 +1,5 @@
 // HSP1: sinusoidal analysis of a supplied local audio file. No PCM or absolute phase saved.
-// node scripts/analyze-partials.mjs input.wav output.hsp [maxPeaks]
+// bun scripts/analyze-partials.mjs input.wav output.hsp [maxPeaks]
 import {spawnSync} from 'node:child_process';
 import {writeFileSync,statSync} from 'node:fs';
 const [file,dest,limit='40']=process.argv.slice(2),K=Number(limit);

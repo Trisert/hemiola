@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * Deterministic synthetic audio fixture generator for Hemiola issue #6.
  *
@@ -7,7 +7,7 @@
  * channel layout, and SHA-256 checksums. Zero external dependencies.
  *
  * Usage:
- *   node tests/issue-6/generate.mjs <out-dir>
+ *   bun tests/issue-6/generate.mjs <out-dir>
  */
 
 import {createHash} from 'node:crypto';
@@ -608,7 +608,7 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(proc
 if (isMain) {
   const outArg = process.argv[2];
   if (!outArg) {
-    console.error('Usage: node tests/issue-6/generate.mjs <out-dir>');
+    console.error('Usage: bun tests/issue-6/generate.mjs <out-dir>');
     process.exit(1);
   }
   const {outDir, manifestPath, manifest} = writeFixtures(outArg);

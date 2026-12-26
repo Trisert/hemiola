@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Issue #14 verification suite:
 // Compare native (`hem render`) and WebAssembly (`engine/engine.wasm`) DSP under
 // identical synthetic inputs, matching sample rates (48 kHz), and channel mappings.
@@ -37,7 +37,7 @@ const args = process.argv.slice(2);
 const jsonOutIdx = args.indexOf('--json');
 const jsonOutPath = jsonOutIdx >= 0 ? args[jsonOutIdx + 1] : null;
 if (jsonOutIdx >= 0 && !jsonOutPath) {
-  console.error('Usage: node tests/issue-14/run.mjs [--json <path>]');
+  console.error('Usage: bun tests/issue-14/run.mjs [--json <path>]');
   process.exit(1);
 }
 

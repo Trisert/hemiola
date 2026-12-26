@@ -1,6 +1,6 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Headless, Baku-style render: PsychoScript + Strudel song script -> Blood wasm -> WAV.
-// Usage: node scripts/render.mjs [song.ps.js] [out.wav] [--json out.json] [--sr 44100]
+// Usage: bun scripts/render.mjs [song.ps.js] [out.wav] [--json out.json] [--sr 44100]
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

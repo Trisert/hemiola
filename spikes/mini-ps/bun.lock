@@ -1,0 +1,20 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 0,
+  "workspaces": {
+    "": {
+      "name": "mini-ps-spike",
+      "dependencies": {
+        "fraction.js": "5.3.4",
+        "psychoscript": "0.21.0",
+      },
+    },
+  },
+  "packages": {
+    "acorn": ["acorn@8.16.0", "", { "bin": "bin/acorn" }, "sha512-UVJyE9MttOsBQIDKw1skb9nAwQuR5wuGD3+82K6JgJlm/Y+KI92oNsMNGZCYdDsVtRHSak0pcV5Dno5+4jh9sw=="],
+
+    "fraction.js": ["fraction.js@5.3.4", "", {}, "sha512-1X1NTtiJphryn/uLQz3whtY6jK3fTqoE3ohKs0tT+Ujr1W59oopxmoEh7Lu5p6vBaPbgoM0bzveAW4Qi5RyWDQ=="],
+
+    "psychoscript": ["psychoscript@0.21.0", "", { "dependencies": { "acorn": "8.16.0" }, "peerDependencies": { "effect": "^4.1.0" }, "optionalPeers": ["effect"] }, "sha512-ATIdvGsxNpmK30Jpf/8w+1r8sqcalNGfF4FnlvvqTehKEUvCAt7e8QB1deOqCC2XL+y3OX33ojUfTzYRKTM5DQ=="],
+  }
+}

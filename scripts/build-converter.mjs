@@ -6,7 +6,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const text = readFileSync(resolve(root, 'shared/converter.js'), 'utf8');
 
 const runtimeOut =
-  `// generated from shared/converter.js — run node scripts/build-converter.mjs\n` +
+  `// generated from shared/converter.js — run bun scripts/build-converter.mjs\n` +
   `export const CONVERTER = ${JSON.stringify(text)};\n`;
 
 writeFileSync(resolve(root, 'runtime/src/converter-source.js'), runtimeOut);

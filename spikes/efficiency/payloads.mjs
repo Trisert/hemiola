@@ -6,7 +6,7 @@ import {Tiktoken} from 'js-tiktoken/lite';
 import ranks from 'js-tiktoken/ranks/o200k_base';
 
 const sessions = process.argv.slice(2);
-if (!sessions.length) throw Error('Usage: node payloads.mjs session-name ...');
+if (!sessions.length) throw Error('Usage: bun payloads.mjs session-name ...');
 const tokenizer = new Tiktoken(ranks);
 const tokens = s => tokenizer.encode(s, [], []).length;
 const compact = v => tokens(JSON.stringify(v));

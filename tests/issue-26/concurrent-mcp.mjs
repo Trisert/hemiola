@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Issue #26: Two concurrent MCP clients editing the same base revision.
 // Verifies optimistic concurrency conflicts, zero partial mutations,
 // selective re-inspection before retry, and snapshot integrity.

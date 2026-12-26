@@ -1,6 +1,6 @@
 # Issue #26: Concurrent MCP Revision Conflict Test
 
-This standalone Node.js (`.mjs`) test verifies optimistic concurrency across two independent `hem mcp` stdio clients sharing the same private daemon socket and synthetic v2 PsychoScript session.
+This standalone Bun (`.mjs`) test verifies optimistic concurrency across two independent `hem mcp` stdio clients sharing the same private daemon socket and synthetic v2 PsychoScript session.
 
 ## What It Tests
 
@@ -18,7 +18,7 @@ Use an isolated temporary directory under `~/.cache` (short path for Unix socket
 export HEMIOLA_ROOT="$PWD"
 export TMPDIR="$(mktemp -d "$HOME/.cache/hem26.XXXXXXXX")"
 export HEM_BIN=${HOME}/hemiola/rust/target/release/hem
-~/.local/bin/node tests/issue-26/concurrent-mcp.mjs
+bun tests/issue-26/concurrent-mcp.mjs
 ```
 
 The script creates its own subdirectory, `d.sock`, and `samples/` inside `TMPDIR`, stops only the daemon it started, and removes its temporary directory on exit. Remove the outer `TMPDIR` afterwards if desired:

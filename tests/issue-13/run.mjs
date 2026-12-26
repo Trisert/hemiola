@@ -1,11 +1,11 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // tests/issue-13/run.mjs — Phase-preserving .s16le discovery, metadata, and validation (issue #13).
 // Tests actual MCP discovery (tools/list, engine_info, hemiola_guide, song_validate),
 // MCP song_script/song_render, and hem pack --strict against synthetic assets in an isolated root.
 // No builds, no private audio, no network, no shared daemons.
 //
 // Usage:
-//   HEM_BIN=/path/to/hem node tests/issue-13/run.mjs
+//   HEM_BIN=/path/to/hem bun tests/issue-13/run.mjs
 // Optional env:
 //   OUT_JSON=/path/to/results.json
 

@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { spawn } from 'node:child_process';
 
 const SR = 12000, SEG_S = 30, FFT_N = 2048, HOP = 512, ON_N = 256, ON_HOP = 128;

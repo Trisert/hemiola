@@ -1,4 +1,4 @@
-// tests/daw-dsl.mjs — Node ESM tests for shared/daw.js (ProjectIR v1 builder DSL).
+// tests/daw-dsl.mjs — Bun ESM tests for shared/daw.js (ProjectIR v1 builder DSL).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';

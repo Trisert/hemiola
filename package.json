@@ -2,17 +2,14 @@
   "name": "hemiola",
   "private": true,
   "type": "module",
-  "bin": {
-    "hem": "./bin/hem.mjs",
-    "sb": "./bin/hem.mjs"
-  },
   "scripts": {
-    "serve": "node scripts/serve.mjs",
-    "render": "node scripts/render.mjs",
-    "test": "node --test tests/studio.mjs && node tests/e2e.mjs",
-    "test:cli": "node tests/cli.mjs",
-    "test:daemon": "node tests/daemon-mcp.mjs",
-    "test:rust": "node tests/rust-host.mjs",
-    "build:converter": "node scripts/build-converter.mjs"
-  }
+    "serve": "rust/target/release/hem serve",
+    "render": "rust/target/release/hem render",
+    "test": "bun test ./tests/studio.mjs && bun tests/e2e.mjs",
+    "test:cli": "bun tests/cli.mjs",
+    "test:daemon": "bun tests/daemon-mcp.mjs",
+    "test:rust": "bun tests/rust-host.mjs",
+    "build:converter": "bun scripts/build-converter.mjs"
+  },
+  "packageManager": "bun@1.5.0"
 }

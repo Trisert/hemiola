@@ -6,7 +6,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const shared = readFileSync(resolve(root, 'shared/converter.js'), 'utf8');
 
 const expectedRuntime =
-  `// generated from shared/converter.js — run node scripts/build-converter.mjs\n` +
+  `// generated from shared/converter.js — run bun scripts/build-converter.mjs\n` +
   `export const CONVERTER = ${JSON.stringify(shared)};\n`;
 
 const runtimeSrc = readFileSync(resolve(root, 'runtime/src/converter-source.js'), 'utf8');
@@ -22,7 +22,7 @@ if (rustSrc !== shared) {
   failed = true;
 }
 if (failed) {
-  console.error('Run: node scripts/build-converter.mjs');
+  console.error('Run: bun scripts/build-converter.mjs');
   process.exit(1);
 }
 console.log('ok: converter sources are in sync with shared/converter.js');

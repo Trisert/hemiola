@@ -1,4 +1,4 @@
-// Node-side host helpers around engine.wasm (shared by CLI, render script, daemon).
+// Bun helpers for independent WASM parity checks.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

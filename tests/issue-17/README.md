@@ -23,7 +23,7 @@ flock "$HOME/.cache/hem-five-heavy.lock" \
   env TMPDIR="$TMPDIR" HEMIOLA_ROOT="$PWD" \
   HEM_BIN="$PWD/rust/target/release/hem" \
   OUT_JSON="$PWD/tests/issue-17/results.json" \
-  node tests/issue-17/run.mjs
+  bun tests/issue-17/run.mjs
 ```
 
 ## Key Results (48 kHz, release build)

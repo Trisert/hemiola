@@ -19,7 +19,7 @@ defaults:
 env:
   BLOOD_VERSION: "0.0.23"
   RUST_VERSION: "1.99.1"
-  NODE_VERSION: "24"
+  BUN_VERSION: "1.5.0"
 
 jobs:
   headless:
@@ -50,9 +50,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          bun-version: ${{ env.BUN_VERSION }}
 
       - name: Install Rust ${{ env.RUST_VERSION }}
         run: rustup toolchain install "${RUST_VERSION}" --profile minimal --no-self-update
@@ -90,11 +90,16 @@ jobs:
         run: |
           test -x "$HEM_BIN"
           mkdir -p /tmp/opencode
-          npm ci --prefix runtime --ignore-scripts --no-audit --no-fund
+          (cd runtime && bun install --frozen-lockfile --ignore-scripts)
           export HMP2_WASM="$PWD/engine/engine.wasm"
           test -s "$HMP2_WASM"
-          node --test tests/hmp2-reference.mjs
-          node tests/rust-host.mjs
+          bun test --timeout 120000 ./tests/hmp2-reference.mjs
+          bun test ./tests/studio.mjs
+          bun tests/converter-sync.mjs
+          bun tests/daw-dsl.mjs
+          bun tests/rust-host.mjs
+          bun tests/daemon-mcp.mjs
+          bun tests/cli.mjs
 
       - name: Package smoke archive
         run: |

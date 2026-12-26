@@ -31,14 +31,14 @@ export HEMIOLA_SAMPLES="$TMPDIR/samples"
 mkdir -p "$HEMIOLA_SAMPLES"
 
 OUT="$TMPDIR/pack-synth"
-HEM_BIN="${HEM_BIN:-hem}" ~/.local/bin/node tests/issue-8/render-listening-pack.mjs "$OUT" --preset-mode synth
+HEM_BIN="${HEM_BIN:-hem}" bun tests/issue-8/render-listening-pack.mjs "$OUT" --preset-mode synth
 ```
 
 To prepare the embedded acoustic set as well (no external sample files needed):
 
 ```sh
 OUT_ACOUSTIC="$TMPDIR/pack-acoustic"
-HEM_BIN="${HEM_BIN:-hem}" ~/.local/bin/node tests/issue-8/render-listening-pack.mjs "$OUT_ACOUSTIC" --preset-mode acoustic
+HEM_BIN="${HEM_BIN:-hem}" bun tests/issue-8/render-listening-pack.mjs "$OUT_ACOUSTIC" --preset-mode acoustic
 ```
 
 Each pack directory contains:

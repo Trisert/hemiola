@@ -59,7 +59,7 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
 5. Learn it from the tool: hem guide (topics: start, scripting, mini, patterns, cli, daemon, mcp,
    troubleshooting, examples), hem --help, hem describe <command|topic>. Over MCP call
    hemiola_guide {topic}. Also read skills/hemiola/SKILL.md and examples/*.js.
-6. Node.js/npm are only needed for the optional Node reference host or rebuilding the browser bundle.
+6. Use Bun 1.5.0 for development scripts and browser builds.
 ```
 
 ![Hemiola UI](tests/screenshot.png)
@@ -94,7 +94,7 @@ Use the extracted directory as the Hemiola root (or set `HEMIOLA_ROOT` to it if 
 
 ## Build from source (native Rust host)
 
-Requirements: **Rust 1.99.1** (pinned by `rust/rust-toolchain.toml`; rustup selects it automatically once installed) and **Blood 0.0.23** on PATH (matching `engine/package.lock`). `build.rs` fetches the locked Blood `audio` package and builds the native engine automatically. **No Node.js or npm is needed at runtime.**
+Requirements: **Rust 1.99.1** (pinned by `rust/rust-toolchain.toml`; rustup selects it automatically once installed) and **Blood 0.0.23** on PATH (matching `engine/package.lock`). `build.rs` fetches the locked Blood `audio` package and builds the native engine automatically. **No JavaScript runtime or package manager is required to run hem.**
 
 ```sh
 git clone https://github.com/Trisert/hemiola.git
@@ -122,28 +122,27 @@ hem analyze out/demo.wav
 hem serve 8140                            # open http://127.0.0.1:8140/?song=songs/demo.js for a saved song, or / for the demo
 ```
 
-### Optional: Node host (reference + browser-runtime build tool)
+### Development tools
 
-Hemiola also ships a Node implementation exposing the same `hem` CLI (alias `sb`), commands and JSON shapes. It is not required for normal use; you need it only as a reference or to rebuild the browser runtime.
+The Rust binary is the only CLI, daemon and MCP server. Install Bun 1.5.0 for JavaScript tests and browser tooling. Bun provides the `node:*` compatibility APIs used by these tools. From the repository root:
 
 ```sh
-npm --prefix runtime install              # psychoscript + fraction.js
-npm link                                  # puts `hem` (and `sb`) on PATH; or symlink bin/hem.mjs
+(cd runtime && bun install --frozen-lockfile --ignore-scripts)
+export HEM_BIN="$PWD/rust/target/release/hem" HMP2_WASM="$PWD/engine/engine.wasm"
+bun test --timeout 120000 ./tests/hmp2-reference.mjs
 ```
-
-Only one `hem` can win on PATH; pick either the native binary (`rust/target/release/hem`) or the Node link. Node is also used by the test suite.
 
 **Optional rebuild tools:** **Blood 0.0.23** (engine wasm) and **Bun** (browser runtime bundle). `engine.wasm`, `song-runtime.js` and the vendored runtime are committed, so a normal install does not need them.
 
 ```sh
 # rebuild engine wasm (uses Blood pkg/audio; blood pkg fetch installs the locked audio package)
-cd engine && blood pkg fetch && blood check && blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm && node test-wasm.mjs
+(cd engine && blood pkg fetch && blood check && blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm && bun test-wasm.mjs)
 
 # rebuild runtime guest + browser bundle
-cd runtime && node scripts/build-guest.mjs && node run-demo.mjs && bun build src/browser-entry.js --bundle --target browser --format iife --outfile song-runtime.js
+(cd runtime && bun scripts/build-guest.mjs && bun run-demo.mjs && bun build src/browser-entry.js --bundle --target browser --format iife --outfile song-runtime.js)
 
 # tests
-cd .. && node tests/cli.mjs && node tests/daemon-mcp.mjs && node tests/e2e.mjs && node tests/rust-host.mjs
+bun tests/cli.mjs && bun tests/daemon-mcp.mjs && bun tests/e2e.mjs && bun tests/rust-host.mjs
 ```
 
 ## What works
@@ -159,10 +158,9 @@ A **PsychoScript** song script using **Strudel** pattern combinators and real **
 - `engine/` — Blood synth package (`engine.blood`) using `pkg/audio` voices (FM lead, PluckVoice bass, CinemaDrum kick, ChipOsc hat), built to `engine.wasm` (~38 KB, zero imports, 48 kHz), `test-wasm.mjs`, `ABI.md`
 - `runtime/` — PsychoScript + vendored Strudel (`@strudel/pattern`, patched `@strudel/mini`, `controls.mjs`), `src/run.js`, browser bundle `song-runtime.js`, `examples/demo-song.js`, `run-demo.mjs`
 - `web/` — static browser frontend (`index.html`, `style.css`, `app.js`), minimal dark theme: warm monochrome palette, Inter + IBM Plex Mono (`web/assets/fonts/`), hairline borders, restrained semantic accents
-- `bin/hem.mjs` — agent-first CLI (`hem`, alias `sb`): `render|events|scaffold|analyze|doctor|serve|guide|describe|daemon|session|mcp`
 - `rust/` — **native Rust host**: `hem` embeds the Rust `psychoscript` crate (like Baku) and links the Blood native engine cdylib; full CLI, daemon/sessions/snapshots, MCP stdio server and static serve — see `rust/README.md`
 - `lib/guide.mjs` — in-tool guide source for `hem guide`/`hemiola_guide`; `rust/scripts/gen-guide.mjs` generates `rust/src/guide.rs` so both hosts return identical guide text
-- `daemon/` — warm daemon (Unix socket NDJSON RPC, sessions, snapshots, rollback, PCM cache) + stdio MCP server; see `daemon/README.md`
+- `rust/src/daemon.rs` and `rust/src/mcp.rs` — sessions, snapshots, rollback, PCM cache and MCP. See `daemon/README.md`.
 - `examples/` — extra song scripts (`minimal.js`, `ambient.js`, `breakbeat.js`, `groove.js`, `v2-headless.js`)
 - `spikes/` — `mini-ps/` mini-notation PsychoScript patch + report; `audio-wasm/` Blood `pkg/audio` wasm32 spike
 - `skills/hemiola/` — agent skill (`SKILL.md` + `references/scripting.md`, `patterns.md`, `daemon-mcp.md`)
@@ -221,9 +219,9 @@ The URL printed by `hem serve` opens `?session=default`. Use the same session na
 
 - **Script** accepts v1 and v2. V1 shows a read-only grid in shared mode. For v2, edit steps, notes and channel levels or drag a clip with its repeats. Use the script for structural changes. **Apply** appends graphical edits as `daw.edit([...])` to the source, then compiles and commits the draft. The agent can read it with `song_source`. A failed compile leaves the previous revision intact.
 - If another client updates your revision while you edit, use **Save .js** to download the draft including graphical edits, then **Reload** and reconcile your changes. No automatic merge occurs. Save a **Snapshot** before larger changes. **Restore** changes the shared session for everyone. Sessions and snapshots live in daemon memory; download source before shutting it down.
-- `/` and `/?song=…` retain the standalone workspace. **Open session** opens a separate tab without uploading local edits. Node's static reference server only supports standalone editing.
+- `/` and `/?song=…` retain the standalone workspace. **Open session** opens a separate tab without uploading local edits.
 
-Run `HEM_STUDIO_BIN=./rust/target/release/hem node tests/e2e.mjs` with Chromium to test both modes against a temporary daemon socket.
+Run `HEM_STUDIO_BIN=./rust/target/release/hem bun tests/e2e.mjs` with Chromium to test both modes against a temporary daemon socket.
 
 ### Warm daemon, sessions and MCP (Baku-style)
 
@@ -292,13 +290,12 @@ cargo build --release          # needs Rust 1.99.1, Blood 0.0.23 on PATH (build.
 ./target/release/hem render ../runtime/examples/demo-song.js -o ../out/demo-rs.wav
 ./target/release/hem guide
 ./target/release/hem serve 8140
-# daemon/sessions/MCP have parity with the Node CLI:
+# daemon, sessions and MCP:
 ./target/release/hem session status
 ./target/release/hem mcp
-cd .. && node tests/rust-host.mjs   # parity + daemon + MCP + serve E2E (uses rust/target/debug/hem)
+cd .. && bun tests/rust-host.mjs   # parity + daemon + MCP + serve E2E (uses rust/target/debug/hem)
 ```
 
-Full parity with the Node CLI: `events`, `render`, `analyze`, `scaffold`, `guide`, `describe`, `serve`, `doctor`, `daemon`, `session` (status/source/reset/events/script/render/snapshot), and `mcp` (18 native tools). Demo Song JSON matches the Node runtime exactly (124 events); native vs wasm PCM differs by at most 1 LSB on 98/384000 samples. The Node CLI (`bin/hem.mjs`, aliases `hem`/`sb`) remains as reference and browser-runtime build tool; see `rust/README.md`.
 
 ## Verified
 
@@ -307,7 +304,7 @@ Full parity with the Node CLI: `events`, `render`, `analyze`, `scaffold`, `guide
 - `tests/e2e.mjs`: Chromium headless — `wasmReady=true`, `runtimeReady=true`, `engineMode=wasm`, mini-notation 124 events, editor rerun, Play advances transport, AudioContext running, meter active, error path clean.
 - `tests/cli.mjs`: doctor → scaffold → events → render → analyze — **CLI PASSED**.
 - `tests/daemon-mcp.mjs`: auto-start, warm session, apply, failed rollback, snapshot restore, cached render, MCP initialize/tools/list/tools/call — **DAEMON + MCP PASSED**.
-- `tests/rust-host.mjs`: Rust host full parity — 124 events identical to Node runtime, groove/swing/humanize parity (189 events, deterministic, identical Node/Rust), native render 384000 frames @ 48 kHz peak 0.9307, 10 ms end fade, guide/describe/analyze/scaffold, guide text identical to Node, user-relative errors, sha256 sourceHash, silent-render failure, daemon start/stop shapes + autostart race, MCP 18 tools, static serve + `/songs/` route, Node serve hardening — **RUST HOST PASSED**; `cargo test --lib` 34 tests passed.
+- `tests/rust-host.mjs`: compares native events and PCM against the browser compiler and WASM, checks the generated guide, and exercises sessions, rollback, MCP and HTTP serving.
 - `spikes/mini-ps/run.mjs`: mini-notation in PsychoScript works.
 - `spikes/audio-wasm/test-wasm.mjs`: Blood `pkg/audio` compiles to wasm32 with zero imports.
 
@@ -325,7 +322,7 @@ DSP 2.7 adds MCP `song_inspect` and `song_patch` for bounded, revision-checked e
 
 ### Native DSP 2.8
 
-The Rust/Blood host accepts 1–256 channels, up to 128 stereo buses and 65,536 events. The shared synthesis pool grows from 64 to 1,024 slots; further triggers steal voices. Sessions previously exceeding 64 voices may sound different. Realtime playback capacity depends on the machine. Browser and Node compatibility hosts keep their existing limits.
+The Rust/Blood host accepts 1–256 channels, up to 128 stereo buses and 65,536 events. The shared synthesis pool grows from 64 to 1,024 slots; further triggers steal voices. Sessions previously exceeding 64 voices may sound different. Realtime playback capacity depends on the machine. Browser previews keep their existing limits.
 
 Sampled channels use 4,096-frame pages. Plain WAV, embedded and SFZ resampling can run on up to four CPU threads. SF2, sampled vibrato and convolution still use contiguous temporary channel buffers. The final Blood mix stays serial. This is sparse in-memory storage, not continuous disk streaming. Limits per project: 32 million decoded WAV frames, 64 million allocated sample-page frames (including in-flight pages), 192 million WAV playback steps, 256 MiB SF2 input. Concurrent preparation can require more pages than the final compressed result.
 
@@ -342,4 +339,4 @@ Native v2 supports up to 900 seconds at 48 kHz. Event, automation, sampler and m
 - `filterMode:'lowpass'|'bandpass'|'highpass'` uses the resonant channel filter. `autoPan:{rateHz:1,depth:0.6}` adds sinusoidal stereo motion at 0.01–20 Hz and depth 0–1.
 - `p.automateCurve('tone.cutoff',{bar:0,val:300},{bar:1,val:3000},[300,2900],16)` samples a cubic Bézier in value space over linear time, with 2–256 segments (default 32). Points count toward the automation budget.
 
-Run `node --test tests/electronic.mjs` with a release build for deterministic signal checks and duration boundary tests.
+Run `bun test ./tests/electronic.mjs` with a release build for deterministic signal checks and duration boundary tests.

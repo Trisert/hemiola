@@ -41,12 +41,12 @@ export HEMIOLA_SAMPLES="$TMPDIR/samples"
 mkdir -p "$HEMIOLA_SAMPLES"
 cargo build --manifest-path rust/Cargo.toml --release --locked
 cargo test --manifest-path rust/Cargo.toml --release --locked --lib -- --test-threads=1
-node tests/daw-dsl.mjs
+bun tests/daw-dsl.mjs
 rust/target/release/hem guide start
 git diff --check
 ```
 
-Check `README.md` and test prerequisites for the current branch. Run `node tests/rust-host.mjs` with a current debug binary for host changes, `node tests/daemon-mcp.mjs` for protocol changes and `node tests/electronic.mjs` where available for electronic DSP. Test browser parity when changing shared code. Report missing dependencies and debug-only failures separately. Reproduce timeouts in isolation before changing limits. Do not mask a slow script by raising every RPC timeout.
+Check `README.md` and test prerequisites for the current branch. Run `bun tests/rust-host.mjs` with a current debug binary for host changes, `bun tests/daemon-mcp.mjs` for protocol changes and `bun test ./tests/electronic.mjs` where available for electronic DSP. Test browser parity when changing shared code. Report missing dependencies and debug-only failures separately. Reproduce timeouts in isolation before changing limits. Do not mask a slow script by raising every RPC timeout.
 
 Only stop the daemon you started. A stop timeout, stale PID file and live daemon are distinct conditions; check process identity and socket ownership before cleanup. Never use global process kills. Preserve old version-specific launchers, sockets and saved sessions. Only run the managed update procedure on an explicit update request such as “Aggiorna Hemiola”.
 

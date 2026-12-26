@@ -18,7 +18,7 @@ The generated Peggy parser (`vendor/mini/krill-parser.js`) used two patterns tha
 
 Source of truth for the patched copy now used by the app: `runtime/vendor/strudel/mini/` (copied from this spike).
 
-## Verification (`node run.mjs`)
+## Verification (`bun run.mjs`)
 
 - `s("bd [sd sd]")` → `["bd","sd","sd"]`
 - `note("c3 [e3 g3]")` → `["c3","e3","g3"]`
@@ -31,5 +31,5 @@ Reproduce:
 
 ```sh
 cd spikes/mini-ps
-node run.mjs
+bun run.mjs
 ```

@@ -1,5 +1,5 @@
-#!/usr/bin/env node
-// Verify Rust host parity with the Node host: compile/render/doctor, guides, analyze,
+#!/usr/bin/env bun
+// Verify the Rust host against the browser compiler, WASM and guide sources.
 // daemon sessions/snapshots/rollback, MCP stdio server, and static HTTP workspace.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,6 +9,8 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { renderHmp2, encodeWavStereo } from '../lib/hmp2.mjs';
 import { run } from '../runtime/src/run.js';
+import { guideFor } from "../lib/guide.mjs";
+import { loadEngine, renderSong, writeWav } from "../engine/host.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const debugBin = path.join(root, 'rust/target/debug/hem');
@@ -48,19 +50,19 @@ function exeAsync(args, opts = {}) {
 }
 
 try {
-  // 1. parity: events/render/doctor with Node runtime
+  // 1. parity: events/render/doctor with browser compiler
   const demo = path.join(root, 'runtime/examples/demo-song.js');
-  const nodeSong = await run(fs.readFileSync(demo, 'utf8'));
+  const referenceSong = await run(fs.readFileSync(demo, 'utf8'));
   const rustSong = parse(must(['events', demo, '--format', 'json']));
   const canon = (s) => JSON.stringify({ title: s.title, tempo: s.tempo, durationSec: s.durationSec, events: s.events.map((e) => [e.start, e.dur, e.freq, e.gain, e.timbre, e.track]) });
-  assert(canon(nodeSong) === canon(rustSong), 'Rust Song JSON differs from Node runtime');
+  assert(canon(referenceSong) === canon(rustSong), 'Rust Song JSON differs from browser compiler');
   assert(rustSong.events.length === 124, 'expected 124 events');
   const groovePath = path.join(root, 'examples/groove.js');
-  const grooveNode = await run(fs.readFileSync(groovePath, 'utf8'));
+  const grooveWasm = await run(fs.readFileSync(groovePath, 'utf8'));
   const grooveRust = parse(must(['events', groovePath, '--format', 'json']));
   const grooveRust2 = parse(must(['events', groovePath, '--format', 'json']));
   const canonGroove = (s) => JSON.stringify({ title: s.title, tempo: s.tempo, durationSec: s.durationSec, events: s.events.map((e) => [e.start, e.dur, e.freq.toFixed(6), e.gain, e.timbre, e.track]) });
-  assert(canonGroove(grooveNode) === canonGroove(grooveRust), 'Rust groove Song JSON differs from Node runtime');
+  assert(canonGroove(grooveWasm) === canonGroove(grooveRust), 'Rust groove Song JSON differs from browser compiler');
   assert(JSON.stringify(grooveRust) === JSON.stringify(grooveRust2), 'groove humanization must be deterministic');
   assert(grooveRust.events.length === 189, 'expected 189 groove events, got ' + grooveRust.events.length);
   const hats = grooveRust.events.filter((e) => e.track === 'hat');
@@ -72,14 +74,14 @@ try {
   console.log('groove swing/humanize + FX parity OK', { events: grooveRust.events.length, hatGains: new Set(hats.map((e) => e.gain.toFixed(6))).size });
   const fxFile = path.join(tmpDir, 'fx.js');
   fs.writeFileSync(fxFile, "const title = 'FX'\nconst tempo = 120\nconst durationSec = 3\nconst p = note(\"c4 ~ ~ ~\")\nconst tracks = [{ name: 'dry', timbre: 0, gain: 0.5, pat: p }, { name: 'fx', timbre: 0, gain: 0.5, attack: 0.1, release: 0.4, cutoff: 800, delay: 0.25, delayFeedback: 0.4, delayMix: 0.35, pat: p }]\n");
-  const fxNodeWav = path.join(tmpDir, 'fx-node.wav');
+  const fxWasmWav = path.join(tmpDir, 'fx-wasm.wav');
   const fxRustWav = path.join(tmpDir, 'fx-rust.wav');
-  spawnSync(process.execPath, [path.join(root, 'bin/hem.mjs'), 'render', fxFile, '-o', fxNodeWav], { cwd: root, encoding: 'utf8', timeout: 30000 });
+  writeWav(fxWasmWav, renderSong(await run(fs.readFileSync(fxFile, "utf8")), loadEngine()));
   must(['render', fxFile, '-o', fxRustWav]);
-  const fbNode = fs.readFileSync(fxNodeWav), fbRust = fs.readFileSync(fxRustWav);
-  assert(fbNode.length === fbRust.length, 'fx wav lengths differ');
+  const fbWasm = fs.readFileSync(fxWasmWav), fbRust = fs.readFileSync(fxRustWav);
+  assert(fbWasm.length === fbRust.length, 'fx wav lengths differ');
   let maxLsb = 0;
-  for (let i = 44; i < fbNode.length; i += 2) maxLsb = Math.max(maxLsb, Math.abs(fbNode.readInt16LE(i) - fbRust.readInt16LE(i)));
+  for (let i = 44; i < fbWasm.length; i += 2) maxLsb = Math.max(maxLsb, Math.abs(fbWasm.readInt16LE(i) - fbRust.readInt16LE(i)));
   assert(maxLsb <= 1, 'fx native vs wasm PCM differs by ' + maxLsb + ' LSB');
   assert(fbRust.readInt16LE(fbRust.length - 2) === 0, 'fx wav should end at zero');
   const outWav = path.join(tmpDir, 'demo.wav');
@@ -97,7 +99,7 @@ try {
   const silentFile = path.join(tmpDir, 'silent.js');
   fs.writeFileSync(silentFile, "const title = 'Silent'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\n");
   const silent = exe(['render', silentFile, '-o', path.join(tmpDir, 'silent.wav')]);
-  assert(silent.status !== 0 && silent.stderr.includes('rendered audio is silent'), 'silent render should fail like Node');
+  assert(silent.status !== 0 && silent.stderr.includes('rendered audio is silent'), 'silent render should fail');
   console.log('compile/render/doctor parity OK', { events: rustSong.events.length, peak: report.peak, frames: report.frames });
 
   // 2. guide/describe/analyze/scaffold
@@ -107,10 +109,10 @@ try {
   assert(desc.includes('hem render'), 'describe render');
   for (const t of ['start', 'scripting', 'mini', 'patterns', 'cli', 'daemon', 'mcp', 'troubleshooting', 'examples']) {
     const rustGuide = must(['guide', t]);
-    const nodeGuide = spawnSync(process.execPath, [path.join(root, 'bin/hem.mjs'), 'guide', t], { cwd: root, encoding: 'utf8', timeout: 15000 }).stdout;
-    assert(rustGuide === nodeGuide, 'guide differs between hosts for topic ' + t);
+    const referenceGuide = guideFor(t);
+    assert(rustGuide.trimEnd() === referenceGuide.trimEnd(), 'guide differs from source for topic ' + t);
   }
-  assert(must(['guide']) === spawnSync(process.execPath, [path.join(root, 'bin/hem.mjs'), 'guide'], { cwd: root, encoding: 'utf8', timeout: 15000 }).stdout, 'guide overview differs between hosts');
+  assert(must(["guide"]).trimEnd() === guideFor().trimEnd(), "guide overview differs from source");
   const an = parse(must(['analyze', outWav]));
   assert(an.channels === 1 && an.sampleRate === 48000 && an.durationSec === 8 && an.peak > 0.9, 'analyze');
   const scaffoldPath = path.join(tmpDir, 'scaffold.js');
@@ -364,35 +366,6 @@ p.clip('a',{bar:0})`;
     try { fs.unlinkSync(serveSongPath); } catch {}
   }
 
-  // 6. Node static server hardening (path traversal + malformed URI)
-  const nodePort = 8148;
-  const nodeSrv = spawn(process.execPath, [path.join(root, 'scripts/serve.mjs'), String(nodePort)], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
-  try {
-    let up = false;
-    for (let i = 0; i < 40; i++) {
-      try { const r = await fetch(`http://127.0.0.1:${nodePort}/health`); if (r.ok && (await r.text()) === 'ok') { up = true; break; } } catch {}
-      await sleep(100);
-    }
-    assert(up, 'node serve did not start');
-    const tr = await fetch(`http://127.0.0.1:${nodePort}/runtime/examples/..%2f..%2fREADME.md`);
-    assert(tr.status === 403 || tr.status === 404, 'node serve traversal blocked');
-    const tr2 = await fetch(`http://127.0.0.1:${nodePort}/..%2f..%2fREADME.md`);
-    assert(tr2.status === 403 || tr2.status === 404, 'node serve traversal blocked 2');
-    const nodeSongPath = path.join(root, 'songs', serveSongName);
-    fs.writeFileSync(nodeSongPath, "const title = 'Serve Test'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\n");
-    const nsong = await fetch(`http://127.0.0.1:${nodePort}/songs/${serveSongName}`);
-    assert(nsong.ok && (await nsong.text()).includes('Serve Test'), 'node serve songs route');
-    fs.unlinkSync(nodeSongPath);
-    const nsongTrav = await fetch(`http://127.0.0.1:${nodePort}/songs/..%2fREADME.md`);
-    assert(nsongTrav.status === 403 || nsongTrav.status === 404, 'node serve songs traversal blocked');
-    const mal = await fetch(`http://127.0.0.1:${nodePort}/%E0%A4%A`);
-    assert(mal.status === 400, 'node serve malformed URI should be 400');
-    const alive = await fetch(`http://127.0.0.1:${nodePort}/health`);
-    assert(alive.ok && (await alive.text()) === 'ok', 'node serve should survive malformed URI');
-    console.log('node static serve hardening OK');
-  } finally {
-    nodeSrv.kill('SIGTERM');
-  }
 
   console.log('RUST HOST PASSED');
 } catch (e) {

@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Issue #1 verification suite:
 // Independent JS gain / equal-power pan / master compressor / soft limiter /
 // end-fade / PCM16 differential test for native stereo HMP2 rendering.

@@ -5,7 +5,7 @@
 //   3. Native Blood rendering (bypassComp=true vs false/default on a hot synthetic signal)
 //
 // Usage:
-//   HEM_BIN=/path/to/hem node tests/issue-3/run.mjs
+//   HEM_BIN=/path/to/hem bun tests/issue-3/run.mjs
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';

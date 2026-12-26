@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node run-demo.mjs",
-    "build": "node scripts/build-browser.mjs"
+    "test": "bun run-demo.mjs",
+    "build": "bun build src/browser-entry.js --bundle --target browser --format iife --outfile song-runtime.js"
   },
   "dependencies": {
     "fraction.js": "^5.3.4",

@@ -1,6 +1,6 @@
 # Hemiola — Engine V2 (`HMP2`, Blood)
 
-> **Stato implementazione:** il percorso nativo HMP2 v1 è disponibile via `hem pack` e `hem render`. Le sezioni seguenti descrivono anche obiettivi progettuali. Il renderer corrente usa blocchi di 128 frame, un pool globale di 64 voci, 16 preset, insert per canale, tre ritorni fissi, compressione e limiter. Le implementazioni di oscillatori, filtri, drum ed effetti possono differire dai dettagli proposti sotto. Le capacità effettive per progetto sono in `hem check`; `--strict` rifiuta i controlli ignorati. Per i test usare `HEM_BIN=$PWD/rust/target/release/hem HMP2_WASM=engine/engine.wasm node --test tests/hmp2-reference.mjs` e `HEM_BIN=$PWD/rust/target/release/hem node tests/rust-host.mjs` con Node 24 e dipendenze runtime installate. Lo spike Rust in `spikes/rust-dsp/` è separato dalla build distribuita.
+> **Stato implementazione:** il percorso nativo HMP2 v1 è disponibile via `hem pack` e `hem render`. Le sezioni seguenti descrivono anche obiettivi progettuali. Il renderer corrente usa blocchi di 128 frame, un pool globale di 64 voci, 16 preset, insert per canale, tre ritorni fissi, compressione e limiter. Le implementazioni di oscillatori, filtri, drum ed effetti possono differire dai dettagli proposti sotto. Le capacità effettive per progetto sono in `hem check`; `--strict` rifiuta i controlli ignorati. Per i test usare `HEM_BIN=$PWD/rust/target/release/hem HMP2_WASM=engine/engine.wasm bun test ./tests/hmp2-reference.mjs` e `HEM_BIN=$PWD/rust/target/release/hem bun tests/rust-host.mjs` con Bun 1.5.0 e dipendenze runtime installate. Lo spike Rust in `spikes/rust-dsp/` è separato dalla build distribuita.
 
 
 Documento di design per il motore headless code-first. Riferimenti verificati: `engine/engine.blood` (v1),
@@ -171,7 +171,7 @@ senza heap) e `release()` a fine gate. I drum nuovi sono ~40 righe ciascuno, `Co
   linee/skip send inattivi, riportare tempi reali — non dichiarare “fatto” senza misura).
 - **S2c — hardening e integrazione:** layering/loudness dei preset, eventuale lookahead limiter 64 campioni,
   test di troncamento/fuzz su header/tabelle, test stem-somma ≈ master pre-compressore, regressione v1
-  bit-exact, aggiornamento `docs/ABI.md`/`engine/ABI.md` e host Node/Rust (pack HMP2, wrapper outFrames→outFloats,
+  bit-exact, aggiornamento `docs/ABI.md`/`engine/ABI.md` e host Bun/Rust (pack HMP2, wrapper outFrames→outFloats,
   export stem WAV, re-view `memory.buffer` dopo la chiamata). *Done:* suite completa verde, tempi documentati,
   ABI aggiornata.
 

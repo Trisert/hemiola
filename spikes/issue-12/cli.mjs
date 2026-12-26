@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // CLI for standalone STFT transient/sustained separation spike (Hemiola issue #12).
 // Writes synthetic mixture, isolated references, separated WAV stems, residual, and JSON report.
 import { mkdirSync } from 'node:fs';
@@ -68,7 +68,7 @@ function parseArgs(argv) {
 
 function usage() {
   return [
-    'Usage: node spikes/issue-12/cli.mjs --out <dir> [options]',
+    'Usage: bun spikes/issue-12/cli.mjs --out <dir> [options]',
     'Options:',
     '  --sample-rate <hz>     Sample rate in [16000, 96000] (default: 48000)',
     '  --fft-size <n>         Power-of-2 FFT size in [128, 8192] (default: 2048)',
@@ -150,7 +150,7 @@ function main() {
   const report = {
     experiment: 'hemiola-issue-12-stft-transient-sustained',
     listeningPerformed: false,
-    nodeVersion: process.version,
+    bunVersion: Bun.version,
     sampleRate: fixture.sampleRate,
     samples: fixture.length,
     durationSec: round(fixture.length / fixture.sampleRate, 4),

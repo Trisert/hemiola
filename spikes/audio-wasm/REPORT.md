@@ -9,7 +9,7 @@ cd spikes/audio-wasm
 blood pkg add audio --caps Fs
 # package.blood: deps: [Dep { name: "audio", source: .Blood, caps: [.Fs] }]
 blood build audio_wasm_spike.main --target wasm32-unknown-unknown --emit cdylib -o audio-spike.wasm
-node test-wasm.mjs
+bun test-wasm.mjs
 ```
 
 The package has `caps: [.Fs]` because of WAV I/O helpers, but the DSP code we call touches no filesystem and the final wasm has **no imports**.

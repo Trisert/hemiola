@@ -21,7 +21,7 @@ Use `hem version` and `hem update --check` or `engine_update_check` for status. 
 
 The default host is the **native Rust host**: `cd rust && cargo build --release --locked` (needs Rust 1.99.1 + Blood 0.0.23 on PATH) → `rust/target/release/hem`, symlinked as `hem`. No Node/npm needed at runtime; full CLI, daemon/sessions/MCP/serve.
 
-The optional **Node host** (`bin/hem.mjs`) is the reference implementation and browser-runtime build tool: `npm --prefix runtime install && npm link`, or run `node <repo>/bin/hem.mjs`. It exposes the same `hem` CLI and JSON shapes.
+Use Bun 1.5.0 for development tools and browser builds. Run `(cd runtime && bun install --frozen-lockfile --ignore-scripts)` from the repository root.
 
 Verify with `hem doctor`. Only one `hem` binary wins on PATH.
 
@@ -106,7 +106,7 @@ const tracks = [
 - Keep arrangements alive: contrast sections, add fills/stops, use accents + swing/humanize on drums/plucks, and give chord symbols the exact notes you play (see `references/patterns.md`).
 - Engine sample rate is fixed at **48000 Hz**; `audio.SR` voices require it.
 - Legacy v1 uses four voices. Native v2 projects support PCM16 WAV sampling and mixer effects on DSP 2.3.
-- Dependencies: native host needs Rust 1.99.1 + Blood 0.0.23 at build time (no Node/npm at runtime). Node host needs `npm --prefix runtime install` (psychoscript + fraction.js).
+- Dependencies: native host needs Rust 1.99.1 + Blood 0.0.23 at build time (no Node/npm at runtime).
 
 More detail: [references/scripting.md](references/scripting.md) · [references/patterns.md](references/patterns.md) · [references/daemon-mcp.md](references/daemon-mcp.md) · [references/project-ir.md](references/project-ir.md)
 - Native MCP: check `engine_info.compatible` before composing. Preserve old sessions on mismatch.

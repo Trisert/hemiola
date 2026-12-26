@@ -1,4 +1,4 @@
-// Regenerate rust/src/guide.rs from ../../lib/guide.mjs: node rust/scripts/gen-guide.mjs
+// Regenerate rust/src/guide.rs from ../../lib/guide.mjs: bun rust/scripts/gen-guide.mjs
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -104,7 +104,7 @@ mod tests {
     }
 
     #[test]
-    fn aliases_resolve_like_node() {
+    fn aliases_resolve_to_topics() {
         let cases = [
             ("song", "scripting"),
             ("script", "scripting"),

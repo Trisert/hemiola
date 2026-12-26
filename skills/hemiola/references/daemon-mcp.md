@@ -2,7 +2,7 @@
 
 ## Warm daemon
 
-Socket: `$SB_DAEMON_SOCK` or `$TMPDIR/hemiola-<uid>.sock` (0600). Auto-starts on first session/MCP call. The native Rust daemon (`rust/src/daemon.rs`, default) and the Node daemon (`daemon/`) are protocol-compatible and expose the same CLI and JSON shapes under the same `hem` binary name (only one `hem` on PATH at a time).
+Socket: `$SB_DAEMON_SOCK` or `$TMPDIR/hemiola-<uid>.sock` (0600). Auto-starts on first session/MCP call. The Rust daemon is implemented in `rust/src/daemon.rs`.
 
 ```sh
 hem daemon start | status | stop
@@ -26,7 +26,7 @@ hem session list
 - Failed script error: `{kind:'ParseError'|'ExecutionFailure', message, location:{line,column}|null, rolledBack:true, stateUnchanged:true}`; lines refer to your song script.
 - `sourceHash` is `sha256(source)[:12]`.
 
-## MCP tools (`hem mcp`, stdio JSON-RPC; Node and native Rust hosts)
+## MCP tools (`hem mcp`, stdio JSON-RPC)
 
 | Tool | Args | Result |
 |---|---|---|
@@ -48,4 +48,4 @@ OpenCode config under `mcp.servers`:
 "hemiola": { "type": "local", "command": ["hem", "mcp"], "cwd": "~", "pool": true }
 ```
 
-If `hem` is not on PATH: use `["node", "/abs/path/to/hemiola/bin/hem.mjs", "mcp"]` (Node host) or `["/abs/path/to/hemiola/rust/target/release/hem", "mcp"]` (native Rust host, no Node runtime).
+If `hem` is not on PATH, use `["/abs/path/to/hemiola/rust/target/release/hem", "mcp"]`.

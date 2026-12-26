@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Issue #4: Daemon lifecycle and shutdown test after a large synthetic render.
 // Covers:
 // - Isolated Unix socket paths (< 104 bytes), sample root, and output dir

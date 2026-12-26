@@ -7,7 +7,7 @@ rejects non-finite output, and distinguishes the browser mono preview bridge.
 
 ## Files
 
-- `run.mjs` — Self-contained Node ESM runner reusing `engine/host.mjs`,
+- `run.mjs` — Self-contained Bun ESM runner reusing `engine/host.mjs`,
   `lib/hmp2.mjs`, `web/engine.js`, `tests/issue-30/fixtures/*`, and
   `tests/issue-6/generate.mjs` (no new binary fixtures).
 
@@ -21,7 +21,7 @@ TMPDIR="$T" \
 SB_DAEMON_SOCK="$T/d.sock" \
 HEMIOLA_SAMPLES="$T/samples" \
 HEM_BIN="$PWD/rust/target/release/hem" \
-node tests/issue-14/run.mjs
+bun tests/issue-14/run.mjs
 rm -rf "$T"
 ```
 

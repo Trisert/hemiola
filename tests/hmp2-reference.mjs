@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -20,8 +20,7 @@ by Hemiola are:
 
 Any other name (`signal`, `stack`, `gain`, ...) is free for your own top-level `const`s.
 
-> v2 is currently implemented in the native Rust host (`hem`). The Node reference host still
-> runs legacy v1 scripts.
+> v2 is currently implemented in the native Rust host (`hem`).
 
 ## DSL quickstart
 

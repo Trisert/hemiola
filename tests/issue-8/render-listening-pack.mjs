@@ -1,5 +1,5 @@
 // Generates randomized blind A/B WAV pairs and a sealed manifest for issue #8.
-// Usage: node tests/issue-8/render-listening-pack.mjs <out-dir> [--preset-mode synth|acoustic]
+// Usage: bun tests/issue-8/render-listening-pack.mjs <out-dir> [--preset-mode synth|acoustic]
 // Always write <out-dir> outside the repository (for example under ~/.cache/).
 
 import { execFileSync } from 'node:child_process';
@@ -21,7 +21,7 @@ import {
 const args = process.argv.slice(2);
 const outArg = args.find((a) => !a.startsWith('--'));
 if (!outArg) {
-  console.error('Usage: node tests/issue-8/render-listening-pack.mjs <out-dir> [--preset-mode synth|acoustic]');
+  console.error('Usage: bun tests/issue-8/render-listening-pack.mjs <out-dir> [--preset-mode synth|acoustic]');
   process.exit(2);
 }
 

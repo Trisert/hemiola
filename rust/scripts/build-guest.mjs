@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Generates rust/guest/strudel-guest.js from runtime/build/strudel-guest.js.
 // The Rust PsychoScript engine has no `globalObject` option: we bootstrap a guest
 // globalThis, stub performance/console in-guest, then destructure all Strudel

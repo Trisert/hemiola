@@ -53,12 +53,12 @@ Feedback/conditionals: use Strudel's pattern functions; PsycoScript closures wor
 
 ## Debugging
 
-- `hem events song.js` prints counts per track + first 5 events. Both hosts (`hem` Node and `hem` native Rust in `rust/target/release/hem`) accept identical commands.
+- `hem events song.js` prints counts per track + first 5 events.
 - If `session script` fails: the response contains `error.kind` (`ParseError` or `ExecutionFailure`), `message`, `location` (`{line,column}` 1-based in your song script, or `null`) and `rolledBack: true`; the session keeps its previous source/song.
-- Use `hem doctor` to verify the host: Node checks wasm engine, runtime bundle, frontend files and daemon status; native Rust compiles and renders the demo in-process.
+- Use `hem doctor` to verify the host: the native host compiles and renders the demo in-process.
 - Silent WAV → check `timbre`, `gain > 0`, note names, and that events fall inside `durationSec`.
 - Peak near 0.98 is normal (soft limiter); lower per-track `gain` if RMS is too hot.
 - Rebuild browser bundle after runtime changes:
-  `cd runtime && node scripts/build-guest.mjs && bun build src/browser-entry.js --bundle --target browser --format iife --outfile song-runtime.js`
+  `cd runtime && bun scripts/build-guest.mjs && bun build src/browser-entry.js --bundle --target browser --format iife --outfile song-runtime.js`
 - Rebuild engine after Blood changes:
-  `cd engine && blood check && blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm && node test-wasm.mjs`
+  `cd engine && blood check && blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm && bun test-wasm.mjs`

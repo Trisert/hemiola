@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Issue #30 verification suite:
 // - Legacy v1 script compilation, native mono render, analysis, and browser mono preview
 // - Both HMP2 layouts (v1 and v2): strict check, plan, events, binary pack/validation,
@@ -488,10 +488,10 @@ async function runBrowserPreviewCheck(fixturePath, expectedSong, expectedBrowser
     assert.equal(snapshot.irBuses, 2, 'Chromium IR buses');
     assert.equal(snapshot.endSampleAbs, 0, 'Chromium preview end sample must fade to zero');
 
-    const nodePreview = readWavHeader(expectedBrowserWav);
-    const nodePreviewSha = sha256(nodePreview.data);
-    assert.equal(snapshot.pcmFrames, nodePreview.frames, 'Chromium vs Node browser bridge frame count');
-    assert.equal(snapshot.pcm16Sha256, nodePreviewSha, 'Chromium vs Node browser bridge PCM16 SHA-256');
+    const bunPreview = readWavHeader(expectedBrowserWav);
+    const bunPreviewSha = sha256(bunPreview.data);
+    assert.equal(snapshot.pcmFrames, bunPreview.frames, 'Chromium vs Bun browser bridge frame count');
+    assert.equal(snapshot.pcm16Sha256, bunPreviewSha, 'Chromium vs Bun browser bridge PCM16 SHA-256');
 
     return { ran: true, browser: path.basename(chromeBin), ...snapshot };
   } finally {
@@ -741,7 +741,7 @@ async function main() {
             endSampleAbs: live.endSampleAbs,
             pcm16Sha256: live.pcm16Sha256,
           };
-          console.log(`ok - live Chromium mono preview (${live.browser}, frames=${live.pcmFrames}, exact match with Node bridge)`);
+          console.log(`ok - live Chromium mono preview (${live.browser}, frames=${live.pcmFrames}, exact match with Bun bridge)`);
         } else {
           console.log(`skip - live Chromium mono preview (${live.reason})`);
         }

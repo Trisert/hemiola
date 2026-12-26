@@ -52,7 +52,7 @@ p.channel('keys',{sampler:{sf2:'Chamber.sf2',bank:1,program:0,gain:1},pan:-0.2})
 
 Use a relative path, bank 0–128 (128 percussion), program 0–127, gain 0–8. Unknown combinations fail. Use a separate channel for each patch. RustySynth renders dry at 48 kHz, with 64 voices per channel and 16-frame blocks; pitches round to MIDI keys. Stereo patches fold to mono before Blood pan and effects. The project limit is 256 MiB of unique fonts plus the shared sample plane limits above. Use trusted banks only; parsing is in-process. No SF3.
 
-From the repository, `node scripts/export-sf2.mjs ~/.local/share/hemiola/samples/Chamber.sf2` creates a portable CC0 example without overwriting an existing file. Bank 0 has the seven embedded instruments (first take only); bank 1 layers piano/glock and strings/horn. Node is only needed to export the example.
+From the repository, `bun scripts/export-sf2.mjs ~/.local/share/hemiola/samples/Chamber.sf2` creates a portable CC0 example without overwriting an existing file. Bank 0 has the seven embedded instruments (first take only); bank 1 layers piano/glock and strings/horn. Bun is only needed to export the example.
 
 ## Channel expression (native 2.5, v2 projects)
 

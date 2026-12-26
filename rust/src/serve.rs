@@ -1,4 +1,4 @@
-//! Static HTTP dev server for the browser workspace (parity with scripts/serve.mjs).
+//! Static HTTP dev server for the browser workspace.
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

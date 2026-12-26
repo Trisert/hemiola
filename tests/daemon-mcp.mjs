@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Daemon + session + snapshot + MCP stdio test (isolated socket).
 import { spawnSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -8,16 +8,15 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const sock = `/tmp/opencode/sb-test-${process.pid}.sock`;
-const outDir = `/tmp/opencode/sb-daemon-test-${process.pid}`;
-fs.rmSync(outDir, { recursive: true, force: true });
-fs.mkdirSync(outDir, { recursive: true });
-for (const f of [sock, sock + '.pid', sock + '.log']) { try { fs.unlinkSync(f); } catch {} }
-const env = { ...process.env, SB_DAEMON_SOCK: sock };
+const outDir = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'hem-mcp-'));
+const sock = path.join(outDir, 'd.sock');
+const env = { ...process.env, SB_DAEMON_SOCK: sock, HEMIOLA_SAMPLES: outDir };
+const bin = process.env.HEM_BIN || path.join(root, 'rust/target/release/hem');
+let mcp;
 const demo = fs.readFileSync(path.join(root, 'runtime/examples/demo-song.js'), 'utf8');
 
 function cli(args, input) {
-  const r = spawnSync(process.execPath, [path.join(root, 'bin/hem.mjs'), ...args], {
+  const r = spawnSync(bin, args, {
     cwd: root, env, input, encoding: 'utf8', timeout: 30000,
   });
   return { status: r.status, out: r.stdout, err: r.stderr };
@@ -91,7 +90,7 @@ try {
   console.log('session source/list OK');
 
   // ---- MCP stdio server ----
-  const mcp = spawn(process.execPath, [path.join(root, 'bin/hem.mjs'), 'mcp'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  mcp = spawn(bin, ['mcp'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] });
   const rl = readline.createInterface({ input: mcp.stdout });
   const pending = new Map();
   let mcpErr = '';
@@ -108,9 +107,9 @@ try {
   let nextId = 1;
   const call = (method, params = {}) => new Promise((resolve, reject) => {
     const id = nextId++;
-    pending.set(id, resolve);
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error('MCP timeout ' + method)); }, 15000);
+    pending.set(id, msg => { clearTimeout(timer); resolve(msg); });
     mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-    setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error('MCP timeout ' + method)); } }, 15000);
   });
   const init = await call('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
   assert(init.result.serverInfo.name === 'hemiola' && init.result.capabilities.tools, 'mcp initialize');
@@ -133,7 +132,8 @@ const mcpStatus = await call('tools/call', { name: 'song_status', arguments: {} 
   const mcpBad = await call('tools/call', { name: 'song_script', arguments: { source: bad } });
   assert(mcpBad.result.isError === true, 'mcp error isError');
   const mcpBadInfo = JSON.parse(mcpBad.result.content[0].text);
-  assert(mcpBadInfo.error && mcpBadInfo.rolledBack === true, 'mcp error payload rolledBack');
+  assert(mcpBadInfo.kind === 'ExecutionFailure' && mcpBadInfo.rolledBack === true &&
+    mcpBadInfo.message.includes('boom-rollback-check'), 'mcp rollback error payload');
   const still = JSON.parse((await call('tools/call', { name: 'song_status', arguments: {} })).result.content[0].text);
   assert(still.tempo === 120 && still.rev === restored.rev, 'mcp failed script must not mutate session');
 
@@ -167,5 +167,8 @@ const mcpStatus = await call('tools/call', { name: 'song_status', arguments: {} 
   try { cli(['daemon', 'stop']); } catch {}
   process.exitCode = 1;
 } finally {
-  for (const f of [sock, sock + '.pid']) { try { fs.unlinkSync(f); } catch {} }
+  if (mcp && !mcp.killed) mcp.kill('SIGTERM');
+  if (j(cli(['daemon', 'status'])).running === false && !fs.existsSync(sock)) {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 }

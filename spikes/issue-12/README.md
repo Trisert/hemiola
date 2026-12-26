@@ -1,6 +1,6 @@
 # Issue #12 Spike: Complementary STFT Transient / Sustained Separation
 
-Standalone, zero-dependency Node ESM experiment separating transient and sustained content using complementary Wiener masks derived from temporal and spectral median filtering (HPSS-style) over a periodic Hann `N/8` STFT.
+Standalone, zero-dependency Bun ESM experiment separating transient and sustained content using complementary Wiener masks derived from temporal and spectral median filtering (HPSS-style) over a periodic Hann `N/8` STFT.
 
 ## STFT & Masking Convention
 
@@ -20,7 +20,7 @@ The complementary masks reconstruct the input to floating-point precision. The t
 ## CLI Usage
 
 ```sh
-node spikes/issue-12/cli.mjs --out /path/to/output-dir
+bun spikes/issue-12/cli.mjs --out /path/to/output-dir
 ```
 
 Optional bounded flags: `--sample-rate`, `--fft-size`, `--time-window`, `--freq-window`, `--power`.
@@ -39,7 +39,7 @@ Outputs (mono 16-bit PCM WAV + report):
 ## Verification
 
 ```sh
-node --test spikes/issue-12/stft.test.mjs
+bun test --timeout 60000 ./spikes/issue-12/stft.test.mjs
 ```
 
 ## Limitations

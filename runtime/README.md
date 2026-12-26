@@ -23,7 +23,7 @@ const tracks = [
 ## API
 
 - Browser global `window.StrudelSongRuntime.run(source) -> Promise<Song>`
-- Node: `import { run } from './src/run.js'`
+- Bun: `import { run } from './src/run.js'`
 
 `Song` schema is in `../docs/ABI.md` (start/dur in seconds, freq Hz, gain, timbre, track).
 
@@ -33,9 +33,9 @@ The runtime bundles `@strudel/pattern`, patched `@strudel/mini`, and `@strudel/c
 
 ```sh
 cd runtime
-npm install
-node scripts/build-guest.mjs      # rebuilds src/strudel-guest-source.js from vendor/
-node run-demo.mjs                 # runs examples/demo-song.js, writes runtime/song.json
+bun install --frozen-lockfile --ignore-scripts
+bun scripts/build-guest.mjs      # rebuilds src/strudel-guest-source.js from vendor/
+bun run-demo.mjs                 # runs examples/demo-song.js, writes runtime/song.json
 bun build src/browser-entry.js --bundle --target browser --format iife --outfile song-runtime.js
 ```
 

@@ -1,17 +1,16 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 function run(args) {
-  const r = spawnSync(process.execPath, [path.join(root, 'bin/hem.mjs'), ...args], { cwd: root, encoding: 'utf8' });
+  const r = spawnSync(process.env.HEM_BIN || path.join(root, 'rust/target/release/hem'), [...args], { cwd: root, encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`hem ${args.join(' ')} failed: ${r.stderr}`);
   return r.stdout;
 }
-const scratch = '/tmp/opencode/sb-cli-test';
-fs.rmSync(scratch, { recursive: true, force: true });
-fs.mkdirSync(scratch, { recursive: true });
+const scratch = fs.mkdtempSync(path.join(process.env.TMPDIR || "/tmp", "hem-cli-"));
+process.on("exit", () => fs.rmSync(scratch, { recursive: true, force: true }));
 
 const doc = JSON.parse(run(['doctor']));
 if (!doc.ok) throw new Error('doctor not ok: ' + JSON.stringify(doc));

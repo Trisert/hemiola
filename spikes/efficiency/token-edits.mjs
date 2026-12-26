@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Benchmarks selective inspection + guarded song_patch vs full-source replacement
 // across three synthetic v2 PsychoScript sizes using an actual tokenizer
 // (optional js-tiktoken@1.0.21) and verifies final IR / HMP2 equivalence.
@@ -31,7 +31,7 @@ function parseArgs(argv) {
     else if (a === '--out' && argv[i + 1]) opts.out = argv[++i];
     else if (a === '--keep-tmp') opts.keepTmp = true;
     else if (a === '--help' || a === '-h') {
-      console.log(`Usage: node spikes/efficiency/token-edits.mjs [options]
+      console.log(`Usage: bun spikes/efficiency/token-edits.mjs [options]
   --hem <path>           Path to hem binary (default: HEM_BIN or rust/target/release/hem)
   --encoding <name>      js-tiktoken rank encoding (default: TOKEN_ENCODING or o200k_base)
   --tiktoken-dir <dir>   Optional node_modules directory containing js-tiktoken
@@ -822,7 +822,7 @@ async function main() {
         dspVersion: info.dspVersion,
         compatible: info.compatible,
       },
-      platform: { node: process.version, arch: process.arch, os: `${os.platform()} ${os.release()}` },
+      platform: { bun: Bun.version, arch: process.arch, os: `${os.platform()} ${os.release()}` },
       notes: [
         `${tok.encoding} token counts from ${tok.package}@${tok.version} are offline estimates, not provider billing.`,
         'Request sizes measure compact JSON {name,arguments} passed to MCP tools/call.',

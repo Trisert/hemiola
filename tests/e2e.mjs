@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // End-to-end browser check: starts dev server + headless Chromium (CDP), loads the
 // PoC, runs the PS song script, checks wasm PCM/engine, clicks Play, verifies
 // transport advances, and saves a screenshot.
@@ -10,10 +10,8 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 8145;
 const CDP_PORT = 9225;
-const chromeProfile = '/tmp/opencode/strudel-blood-chrome-' + process.pid;
-fs.rmSync(chromeProfile, { recursive: true, force: true });
-fs.mkdirSync(chromeProfile, { recursive: true });
-const shotPath = process.env.UPDATE_SCREENSHOT === '1' ? path.join(root, 'tests', 'screenshot.png') : `/tmp/opencode/hemiola-e2e-${process.pid}.png`;
+const chromeProfile = fs.mkdtempSync(path.join(process.env.TMPDIR || "/tmp", "hem-chrome-"));
+const shotPath = process.env.UPDATE_SCREENSHOT === '1' ? path.join(root, 'tests', 'screenshot.png') : `${process.env.TMPDIR || "/tmp"}/hemiola-e2e-${process.pid}.png`;
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 async function waitFor(fn, timeoutMs = 15000, label = 'condition') {
@@ -26,10 +24,10 @@ async function waitFor(fn, timeoutMs = 15000, label = 'condition') {
   throw new Error(`timeout waiting for ${label}: ${last}`);
 }
 
-const native = process.env.HEM_STUDIO_BIN;
+const native = process.env.HEM_STUDIO_BIN || process.env.HEM_BIN || path.join(root, 'rust/target/release/hem');
 const env = { ...process.env, SB_DAEMON_SOCK: `${chromeProfile}/studio.sock` };
 const hem = (...args) => execFileSync(native, args, { cwd: root, env, encoding: 'utf8' });
-const server = spawn(native || process.execPath, [native ? 'serve' : 'scripts/serve.mjs', String(PORT)], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+const server = spawn(native, ['serve', String(PORT)], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
 const pageUrl = process.env.E2E_SONG ? `http://127.0.0.1:${PORT}/?song=${encodeURIComponent(process.env.E2E_SONG)}` : `http://127.0.0.1:${PORT}/`;
 const chrome = spawn('chromium', [
   '--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',

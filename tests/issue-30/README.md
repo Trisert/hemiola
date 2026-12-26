@@ -4,7 +4,7 @@ Versioned end-to-end verification covering legacy v1 scripts, both HMP2 binary l
 
 ## Layout
 
-- `run.mjs` — Node ESM test runner (built-in Node APIs plus repo helpers `engine/host.mjs`, `lib/hmp2.mjs`, and `web/engine.js`).
+- `run.mjs` — Bun ESM test runner (Bun compatibility APIs plus repo helpers `engine/host.mjs`, `lib/hmp2.mjs`, and `web/engine.js`).
 - `expectations.json` — Versioned baseline for engine metadata, canonical event summaries, HMP2 binary layouts, native mono/stereo metrics and SHA-256 digests, and browser mono preview digests (`schemaVersion: 1`).
 - `fixtures/v1-legacy.js` — Synthetic 2 s legacy v1 script exercising all four timbres (FM lead, pluck bass, kick, hat), swing/humanize/humanizeGain, ADSR, cutoff, and mono echo.
 - `fixtures/v2-hmp2-v1.js` — Synthetic 1-bar (`2 s`) `// @hemiola 2` script targeting HMP2 layout v1 (no buses, no channel ADSR/echo, no delay cutoff), with stereo panning, all three sends, automation, and `master: { gainDb, ceilingDb }`.
@@ -20,13 +20,13 @@ TMPDIR="$T" \
 SB_DAEMON_SOCK="$T/d.sock" \
 HEMIOLA_SAMPLES="$T/samples" \
 HEM_BIN="$PWD/rust/target/release/hem" \
-node tests/issue-30/run.mjs
+bun tests/issue-30/run.mjs
 rm -rf "$T"
 ```
 
 Flags:
 
-- `--no-browser` — Skip the live headless Chromium check against `hem serve` (Node-side `web/engine.js` mono WASM preview checks still run).
+- `--no-browser` — Skip the live headless Chromium check against `hem serve` (Bun-side `web/engine.js` mono WASM preview checks still run).
 - `--update-expectations` — Rewrite `expectations.json` after an intentional, reviewed engine change.
 
 ## Environment Overrides
@@ -40,7 +40,7 @@ Flags:
 1. **Engine handshake**: `hem version` (`dspVersion`, `bloodVersion`, `hmp2: [1, 2]`, channel counts) and `hem doctor`.
 2. **Legacy v1 script**: `hem check`, `hem plan` fallback, `hem events`, native mono `hem render`, `hem analyze`, `web/engine.js` mono WASM preview (`renderSong` + `encodeWav`), equality with `engine/host.mjs`, and `<= 1 LSB` parity between native mono and browser WASM mono PCM16.
 3. **HMP2 v1 and v2 layouts**: strict `hem check`, `hem plan`, `hem events`, deterministic double `hem pack --strict`, `validateHmp2 === 0`, binary header/section inspection (magic, version, flags, exact byte length, sample rate, buses, extension offsets, bus parent order, shared delay cutoff), native stereo master and stem 0 `hem render`, `hem analyze`, `<= 1 LSB` native-vs-WASM HMP2 parity, stereo separation (`maxLrDiff > 0.05`), and browser mono preview over compiled event JSON.
-4. **Live Chromium mono preview**: Launches `hem serve` on an ephemeral port with a private `SB_DAEMON_SOCK`, loads `v2-hmp2-v2.js` via `hem session script`, verifies `wasmReady`, `engineMode === 'wasm'`, `session.ir` projection, end fade, zero console errors, and exact PCM16 SHA-256 parity with the Node `web/engine.js` bridge.
+4. **Live Chromium mono preview**: Launches `hem serve` on an ephemeral port with a private `SB_DAEMON_SOCK`, loads `v2-hmp2-v2.js` via `hem session script`, verifies `wasmReady`, `engineMode === 'wasm'`, `session.ir` projection, end fade, zero console errors, and exact PCM16 SHA-256 parity with the Bun `web/engine.js` bridge.
 
 ## Observed Behavior and Limitations
 

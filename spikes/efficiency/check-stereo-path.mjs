@@ -2,7 +2,7 @@
 // A residual includes intentional processing (filters, master etc.), not just errors.
 import {readFileSync} from 'node:fs';
 const [plan,wav,start='0',duration]=process.argv.slice(2);
-if(!plan||!wav)throw Error('Usage: node check-stereo-path.mjs plan.hmp2 bounce.wav [startSeconds [durationSeconds]]');
+if(!plan||!wav)throw Error('Usage: bun check-stereo-path.mjs plan.hmp2 bounce.wav [startSeconds [durationSeconds]]');
 const b=readFileSync(plan),w=readFileSync(wav),u=i=>b.readUInt32LE(i);
 const frames=u(12),pages=Math.ceil(frames/4096),table=224;
 const payload=table+pages*8;

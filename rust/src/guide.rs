@@ -25,7 +25,7 @@ Hemiola turns a PsychoScript song script (Strudel patterns + mini-notation) into
 6. hem analyze out/my-track.wav          # peakDb/rmsDb/duration/silentPct
 7. hem serve 8140                        # workspace: http://127.0.0.1:8140/ or /?song=songs/my-track.js
 
-No runtime dependencies are needed for the native Rust host (npm --prefix runtime install is only for the Node host).
+The native Rust host runs without a JavaScript runtime installed.
 
 ## Song contract (required top-level consts)
 const title = 'My Track'
@@ -45,7 +45,7 @@ hem guide scripting | mini | patterns | cli | daemon | mcp | troubleshooting | e
 hem describe render   (or events, session, song_script, ...)
 More docs: skills/hemiola/SKILL.md, skills/hemiola/references/scripting.md
 
-Hemiola ships two hosts with identical commands: the native Rust host (default, binary `hem`, no Node runtime) and the Node reference host (`bin/hem.mjs`, alias `sb`)."##;
+Use the native hem binary for the CLI, daemon, MCP and Studio server."##;
 
 const GUIDE_SCRIPTING: &str = r##"# Scripting contract
 
@@ -189,7 +189,7 @@ hem daemon start|stop|status
 hem session status|source|reset|events|render|script|snapshot|list [--name default]
 hem mcp                         Start the stdio MCP server (auto-starts the daemon).
 
-Aliases: the Node CLI provides hem and sb; the native Rust binary is also called hem with identical commands."##;
+Run hem help for a command summary."##;
 
 const GUIDE_DAEMON: &str = r##"# Daemon, sessions, snapshots
 
@@ -253,7 +253,7 @@ const GUIDE_TROUBLESHOOTING: &str = r##"# Troubleshooting
 - "engine: js fallback" in browser: engine.wasm missing/failed; rebuild in engine/ (blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm).
 - Runtime offline in browser: /runtime/song-runtime.js missing; rebuild with bun build src/browser-entry.js --bundle --target browser --format iife --outfile song-runtime.js.
 - Sample rate errors: engine requires 48000 Hz.
-- CLI not found: build the native Rust host (cd rust && cargo build --release; put rust/target/release/hem on PATH), or use the Node host (node <repo>/bin/hem.mjs ..., npm link, or symlink bin/hem.mjs to ~/.local/bin/hem).
+- CLI not found: build with cargo build --release --locked --manifest-path rust/Cargo.toml and put rust/target/release on PATH.
 - Daemon stale/socket: hem daemon status; hem daemon stop; retry.
 - Browser audio does not start: click Play (audio context requires user gesture).
 - Workspace shows demo instead of your song: open http://127.0.0.1:8140/?song=songs/<name>.js (script must be in the repo songs/ folder), or paste it into the editor.
@@ -405,7 +405,7 @@ mod tests {
     }
 
     #[test]
-    fn aliases_resolve_like_node() {
+    fn aliases_resolve_to_topics() {
         let cases = [
             ("song", "scripting"),
             ("script", "scripting"),

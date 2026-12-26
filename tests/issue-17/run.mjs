@@ -4,7 +4,7 @@
 // All stimuli are synthetic. No private audio, no builds, isolated TMPDIR/socket/sample root.
 //
 // Usage:
-//   HEM_BIN=/path/to/hem node tests/issue-17/run.mjs
+//   HEM_BIN=/path/to/hem bun tests/issue-17/run.mjs
 // Optional env:
 //   OUT_JSON=/path/to/results.json
 
