@@ -6,15 +6,22 @@ const LIMIT: usize = 24 * 1024 * 1024;
 const BANDS: [f64; 9] = [90., 450., 850., 1500., 2400., 3700., 5500., 8000., 11200.];
 pub(super) fn load(root: &Path, v: &Value) -> Result<Vec<u8>, String> {
     let m = v.as_object().ok_or("expected spectral sampler")?;
-    check_keys(
-        m,
-        &["spectral", "side", "noise", "width", "tilt"],
-        "spectral",
-    )?;
     let path = Path::new(v["spectral"].as_str().ok_or("missing spectral file")?);
-    if path.extension().and_then(|x| x.to_str()) != Some("hsp") {
-        return Err("expected relative .hsp path".into());
-    }
+    let pcm = path.extension().and_then(|x| x.to_str()) == Some("s16le");
+    let limit = if pcm {
+        check_keys(m, &["spectral", "floor", "cutoffHz"], "phase")?;
+        64_000_000
+    } else {
+        check_keys(
+            m,
+            &["spectral", "side", "noise", "width", "tilt"],
+            "spectral",
+        )?;
+        if path.extension().and_then(|x| x.to_str()) != Some("hsp") {
+            return Err("expected relative .hsp or .s16le path".into());
+        }
+        LIMIT
+    };
     let mut file = root.canonicalize().map_err(|e| e.to_string())?;
     for c in path.components() {
         let Component::Normal(name) = c else {
@@ -30,9 +37,15 @@ pub(super) fn load(root: &Path, v: &Value) -> Result<Vec<u8>, String> {
     }
     let mut b = Vec::new();
     std::fs::File::open(file)
-        .and_then(|f| f.take(LIMIT as u64 + 1).read_to_end(&mut b))
+        .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut b))
         .map_err(|e| e.to_string())?;
-    validate(&b)?;
+    if pcm {
+        if b.is_empty() || b.len() > limit || b.len() % 2 != 0 {
+            return Err("invalid mono PCM16 length".into());
+        }
+    } else {
+        validate(&b)?;
+    }
     Ok(b)
 }
 fn validate(b: &[u8]) -> Result<usize, String> {
@@ -148,7 +161,6 @@ pub(super) fn render(
     plan: &RenderPlan,
     i: usize,
 ) -> Result<Vec<f32>, String> {
-    let len = validate(data)?;
     let mut events = plan.events.iter().filter(|e| e.channel as usize == i);
     let e = events
         .next()
@@ -156,6 +168,22 @@ pub(super) fn render(
     if events.next().is_some() || (e.freq - 261.62558).abs() > 0.05 || plan.channels[i].tune != 0. {
         return Err("spectral sampler accepts one untuned C4 trigger".into());
     }
+    if v["spectral"]
+        .as_str()
+        .is_some_and(|s| s.ends_with(".s16le"))
+    {
+        let m = v.as_object().ok_or("phase parameters")?;
+        let floor = opt_f64(m, "floor", 0.2, 0., 10., "phase")?;
+        let cutoff = opt_f64(m, "cutoffHz", 11200., 100., 24000., "phase")?;
+        let mut out = vec![0.; plan.frames as usize];
+        let start = (e.frame as usize).min(out.len());
+        let n = (data.len() / 2)
+            .min(e.length as usize)
+            .min(out.len() - start);
+        super::phase::render(data, &mut out[start..start + n], e.gain, floor, cutoff);
+        return Ok(out);
+    }
+    let len = validate(data)?;
     let side = match v["side"].as_str() {
         Some("left") => 0,
         Some("right") => 1,

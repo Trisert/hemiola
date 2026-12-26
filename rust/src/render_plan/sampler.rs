@@ -7,6 +7,7 @@ pub(crate) mod acoustic;
 pub(crate) mod reuse;
 pub(crate) mod sf2;
 mod spectral;
+mod phase;
 mod wav;
 use std::sync::Arc;
 
