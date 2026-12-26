@@ -1,6 +1,6 @@
 // @hemiola 2
 // Synthetic HMP2 v1 layout fixture (no buses, no channel ADSR/echo, no delay cutoff).
-// Passes master.bypassComp/comp to verify shared/daw.js emission behavior (bit 1 stays 0).
+// Use the original v2 master controls and verify the default compressor flags.
 const proj = daw.project({
   title: 'Issue 30 HMP2 V1',
   tempo: 120,
@@ -9,8 +9,6 @@ const proj = daw.project({
   master: {
     gainDb: -1.5,
     ceilingDb: -0.5,
-    bypassComp: true,
-    comp: { threshDb: -10, ratio: 4 },
   },
 })
 

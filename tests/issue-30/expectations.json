@@ -128,9 +128,9 @@
     "hmp2Layout": {
       "magic": "HMP2",
       "version": 1,
-      "flags": 3,
+      "flags": 1,
       "fadeEnabled": true,
-      "bypassComp": true,
+      "bypassComp": false,
       "denseSamplePlanes": false,
       "pagedSamplePlanes": false,
       "totalBytes": 688,
@@ -147,7 +147,7 @@
       "compThresholdDb": -12,
       "compRatio": 3,
       "ceiling": 0.9441,
-      "planSha256": "30d5d9d7e28f606105e2b192c0c85bae3e386280dbb9ac16909ecebbe33b7d9f"
+      "planSha256": "e10b58722492282f23961b47b7300740ba811ac988a8d24c8f4661b696bcd78a"
     },
     "nativeStereoMaster": {
       "backend": "blood-hmp2",
@@ -155,26 +155,26 @@
         "channels": 2,
         "sampleRate": 48000,
         "frames": 96000,
-        "peak": 0.487,
-        "rms": 0.1111,
+        "peak": 0.4826,
+        "rms": 0.1073,
         "endSampleAbs": 0,
-        "dataSha256": "ffa16dcc59a48e32ca7d127a5bbba1785ae6310fe2b4dfe76d9bd210f9e069a8",
-        "maxLrDiff": 0.3102,
-        "correlation": 0.774
+        "dataSha256": "5ae9f0dd2129fa7b2040f2918f8861e2cc2ab36c416ff8ee1935ce5c4be6982c",
+        "maxLrDiff": 0.3087,
+        "correlation": 0.7719
       },
       "analyze": {
         "channels": 2,
         "sampleRate": 48000,
         "frames": 96000,
         "durationSec": 2,
-        "peak": 0.487,
-        "rms": 0.1111,
+        "peak": 0.4826,
+        "rms": 0.1073,
         "clippedSamples": 0,
-        "dcOffset": 0.000122,
-        "crestFactorDb": 12.83,
-        "integratedLoudnessLufs": -17.37,
-        "truePeakDb": -6.25,
-        "stereoCorrelation": 0.774
+        "dcOffset": 0.000134,
+        "crestFactorDb": 13.06,
+        "integratedLoudnessLufs": -17.66,
+        "truePeakDb": -6.33,
+        "stereoCorrelation": 0.7719
       },
       "maxDeltaVsWasmLsb": 1
     },

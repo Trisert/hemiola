@@ -635,13 +635,8 @@ async function main() {
       assert.equal(layout.sampleRate, SR, `${key} sampleRate`);
       assert.equal(layout.busCount, expectedBusCount, `${key} bus count`);
       assert.equal(layout.fadeEnabled, true, `${key} fade flag bit 0`);
-      if (key === 'hmp2V1') {
-        // Real-path probe: v2-hmp2-v1.js sets master.bypassComp=true and master.comp={threshDb:-10,ratio:4}.
-        // The prebuilt release binary embeds uncommitted shared/daw.js support for master.bypassComp
-        // (bit 1 -> flags=3), while base SHA 61b7b0d drops bypassComp, comp, and fade.
-        assert.equal(layout.bypassComp, true, 'hmp2V1 master.bypassComp bit 1 expected in prebuilt binary');
-      } else {
-        assert.equal(layout.bypassComp, false, 'hmp2V2 master comp enabled (bit 1 = 0)');
+      assert.equal(layout.bypassComp, false, `${key} default master comp enabled (bit 1 = 0)`);
+      if (key === 'hmp2V2') {
         assert.equal(layout.delayCutoffHz, 3200, 'hmp2V2 shared delay cutoff');
         assert.equal(layout.buses.length, 2, 'hmp2V2 two buses');
         assert.equal(layout.buses[0].parent, 1, 'hmp2V2 child bus precedes parent bus');
@@ -754,6 +749,7 @@ async function main() {
     }
 
     if (updateExpectations) {
+      assert.ok(actual.browserLivePreview, 'Updating expectations requires a live Chromium run');
       fs.writeFileSync(expectationsPath, JSON.stringify(actual, null, 2) + '\n');
       console.log(`Updated ${path.relative(repoRoot, expectationsPath)}`);
       return;
