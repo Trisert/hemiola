@@ -203,8 +203,13 @@ function createDaw() {
     }
     let masterGainDb = 0;
     let masterCeilingDb = -1;
+    let bypassComp = false;
     if (opts.master !== undefined) {
       if (!isObj(opts.master)) fail('project: master must be a plain object');
+      if (opts.master.bypassComp !== undefined) {
+        if (typeof opts.master.bypassComp !== 'boolean') fail('project: master.bypassComp must be boolean');
+        bypassComp = opts.master.bypassComp;
+      }
       if (opts.master.gainDb !== undefined) {
         if (!isNum(opts.master.gainDb)) fail('project: master.gainDb must be a finite number');
         masterGainDb = opts.master.gainDb;
@@ -707,6 +712,7 @@ function createDaw() {
         gainDb: state.master.gainDb,
         ceilingDb: state.master.ceilingDb
       };
+      if (bypassComp) master.bypassComp = true;
       const sends = [];
       for (let i = 0; i < state.sends.length; i++) {
         const s = state.sends[i];
