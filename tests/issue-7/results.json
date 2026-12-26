@@ -1,0 +1,1245 @@
+{
+  "schema": "hemiola-issue7-bench-v1",
+  "timestamp": "2026-12-26T08:34:23.354Z",
+  "serial": true,
+  "config": {
+    "runs": 5,
+    "bars": 8,
+    "sampleRate": 48000,
+    "loadRatioThreshold": 0.75
+  },
+  "git": {
+    "commit": "61b7b0d0b1ab154f61c97c43152eb728f86845f6",
+    "shortCommit": "61b7b0d",
+    "branch": "helium/7",
+    "dirty": true
+  },
+  "binary": {
+    "path": "/home/hermes/hemiola/rust/target/release/hem",
+    "sha256": "27583f5a59359e39a461735d0db2edbd42e57ca0cdeb064612d93aa7f42adfb1",
+    "engineInfo": {
+      "backend": "Blood",
+      "bloodVersion": "0.0.23",
+      "catalogVersion": 2,
+      "dspVersion": "2.10.0",
+      "expression": true,
+      "hmp2": [
+        1,
+        2
+      ],
+      "hostVersion": "0.1.0",
+      "incrementalSamples": true,
+      "legacyChannels": 1,
+      "nativeUpdater": true,
+      "projectChannels": 2,
+      "protocol": 1,
+      "sampleRoot": "/home/hermes/.cache/hem7full.5y4aJMzP/hem7-5T8BCv/samples",
+      "sampler": "PCM16 WAV, HSP1, SF2, SFZ, convolution"
+    }
+  },
+  "hardware": {
+    "platform": "linux",
+    "arch": "arm64",
+    "kernel": "Linux 7.0.0-1017-oracle aarch64 GNU/Linux",
+    "cpuModel": "Neoverse-N1",
+    "cpus": 2,
+    "totalMemMiB": 11924,
+    "node": "v26.8.2",
+    "clkTck": 100,
+    "cpuTickMs": 10
+  },
+  "hostLoad": {
+    "start": {
+      "timestamp": "2026-12-26T08:32:40.488Z",
+      "load1": 4.41,
+      "load5": 4.27,
+      "load15": 3.24,
+      "loadRatio1": 2.21,
+      "loadRatio5": 2.13,
+      "runningTasks": 9,
+      "totalTasks": 935,
+      "freeMemMiB": 2096,
+      "flagged": true
+    },
+    "end": {
+      "timestamp": "2026-12-26T08:34:23.354Z",
+      "load1": 6,
+      "load5": 5.01,
+      "load15": 3.62,
+      "loadRatio1": 3,
+      "loadRatio5": 2.51,
+      "runningTasks": 4,
+      "totalTasks": 890,
+      "freeMemMiB": 2348,
+      "flagged": true
+    },
+    "concurrentLoadFlagged": true,
+    "warning": "Concurrent host load detected (load1/cpus exceeded 0.75: start=4.41/2, end=6/2). Wall times may be inflated.",
+    "busyProcessesAtStart": [
+      "3184277  200 ps",
+      "3184228 52.4 hindsight-api",
+      "3184034 49.8 clang",
+      "3184276 44.4 hem",
+      "3184241 30.9 node-MainThread",
+      "3184023 22.6 node-MainThread"
+    ]
+  },
+  "limitations": [
+    "CPU time is derived from /proc/<pid>/stat utime+stime ticks (CLK_TCK=100, 10 ms resolution); sub-tick warm runs may quantize to 0 ms.",
+    "Peak RSS is daemon kernel VmHWM (KiB) across the process lifetime; warm modes share the cold daemon process so VmHWM reflects the high-water mark reached through that phase.",
+    "warm_pcm includes NDJSON Unix-socket RPC plus full WAV write (not just cache lookup).",
+    "warm_premaster alternates static master.gainDb (-0.2/-0.1) to bypass the final PCM cache while reusing the stereo pre-master buffer; compileMs is reported separately.",
+    "Standalone CLI (hem render) process spawn overhead is excluded; this benchmark isolates the warm-daemon RPC path."
+  ],
+  "workloads": [
+    {
+      "name": "synth",
+      "description": "5 channels (va_pad unison=3 + autoPan + automateCurve, acid_bass, fm_lead delay, kick, hat); no sampler/buses",
+      "capabilities": {
+        "format": "HMP2",
+        "ignored": [],
+        "limits": {
+          "automation": 65536,
+          "buses": 128,
+          "channels": [
+            1,
+            256
+          ],
+          "events": 65536,
+          "frames": 43200000,
+          "sampleBlockFrames": 4096,
+          "voices": 1024
+        },
+        "sampleRate": 48000,
+        "supported": [
+          "16 base instruments, 96 variants, 7 acoustic instruments, HSP1 additive resynthesis, SF2, SFZ regions, convolution, expression (articulation, phrasing, sampler vibrato), PCM16 WAV sample zones, slices, loops, reverse and synthMix",
+          "channel ADSR and echo, nested stereo buses with lowpass, drive and compressor",
+          "channel mute/solo/gain/pan/macros/cutoff/resonance/tune/sends",
+          "playlist repeat/transpose/gain/mute and deterministic bridge-compatible groove (swing/humanize/humanizeGain/accent)",
+          "deterministic event seeds",
+          "reverb/delay/chorus FxConfig send parameters (including delay timeBeats) and returns",
+          "master gainDb/ceilingDb/comp threshDb/ratio/bypass/fade",
+          "automation gain/gainDb/pan/cutoff/resonance/brightness/space/punch/drive/sends/master/send FX with linear/exp/step ramps"
+        ],
+        "version": 2
+      },
+      "pcmMatchesCold": true,
+      "hostLoad": {
+        "before": {
+          "timestamp": "2026-12-26T08:32:40.604Z",
+          "load1": 4.41,
+          "load5": 4.27,
+          "load15": 3.24,
+          "loadRatio1": 2.21,
+          "loadRatio5": 2.13,
+          "runningTasks": 5,
+          "totalTasks": 935,
+          "freeMemMiB": 2073,
+          "flagged": true
+        },
+        "after": {
+          "timestamp": "2026-12-26T08:33:28.497Z",
+          "load1": 6.47,
+          "load5": 4.85,
+          "load15": 3.49,
+          "loadRatio1": 3.24,
+          "loadRatio5": 2.42,
+          "runningTasks": 4,
+          "totalTasks": 936,
+          "freeMemMiB": 1800,
+          "flagged": true
+        },
+        "concurrentLoadFlagged": true
+      },
+      "cold": {
+        "runs": 5,
+        "frames": 768000,
+        "durationSec": 16,
+        "channels": 2,
+        "sampleRate": 48000,
+        "wavBytes": 3072044,
+        "events": 264,
+        "pcmSha256": "0181e2371d64a8b71488fb429a91729ff6e90bf15c908e07fd271e346d4b9e19",
+        "deterministic": true,
+        "wallMs": {
+          "median": 7244.06,
+          "min": 4606.779,
+          "max": 11948.408,
+          "samples": [
+            11948.408,
+            7244.06,
+            4606.779,
+            5859.238,
+            9715.314
+          ]
+        },
+        "compileMs": {
+          "median": 275.684,
+          "min": 131.37,
+          "max": 970.345,
+          "samples": [
+            264.919,
+            970.345,
+            276.064,
+            131.37,
+            275.684
+          ]
+        },
+        "engineRenderMs": {
+          "median": 7208.62,
+          "min": 4582.86,
+          "max": 11860.98,
+          "samples": [
+            11860.98,
+            7208.62,
+            4582.86,
+            5795.42,
+            9657.06
+          ]
+        },
+        "cpuUserMs": {
+          "median": 2920,
+          "min": 2890,
+          "max": 3100,
+          "samples": [
+            3100,
+            2920,
+            3050,
+            2890,
+            2920
+          ]
+        },
+        "cpuSysMs": {
+          "median": 30,
+          "min": 10,
+          "max": 70,
+          "samples": [
+            30,
+            20,
+            70,
+            10,
+            40
+          ]
+        },
+        "cpuTotalMs": {
+          "median": 2960,
+          "min": 2900,
+          "max": 3130,
+          "samples": [
+            3130,
+            2940,
+            3120,
+            2900,
+            2960
+          ]
+        },
+        "peakRssKiB": {
+          "median": 37196,
+          "min": 36520,
+          "max": 41480,
+          "samples": [
+            36520,
+            38040,
+            37196,
+            41480,
+            37192
+          ]
+        },
+        "cachedAll": false,
+        "cachedAny": false,
+        "premasterReusedAll": false,
+        "lastSampleCache": {
+          "built": 0,
+          "decodedHits": 0,
+          "residentBytes": 0,
+          "reused": 0
+        }
+      },
+      "warmPcm": {
+        "runs": 5,
+        "frames": 768000,
+        "durationSec": 16,
+        "channels": 2,
+        "sampleRate": 48000,
+        "wavBytes": 3072044,
+        "events": 264,
+        "pcmSha256": "0181e2371d64a8b71488fb429a91729ff6e90bf15c908e07fd271e346d4b9e19",
+        "deterministic": true,
+        "wallMs": {
+          "median": 45.381,
+          "min": 30.476,
+          "max": 193.675,
+          "samples": [
+            36.259,
+            47.758,
+            30.476,
+            45.381,
+            193.675
+          ]
+        },
+        "compileMs": {
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "samples": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "engineRenderMs": {
+          "median": 40.26,
+          "min": 29.23,
+          "max": 181.8,
+          "samples": [
+            31.84,
+            40.78,
+            29.23,
+            40.26,
+            181.8
+          ]
+        },
+        "cpuUserMs": {
+          "median": 0,
+          "min": 0,
+          "max": 10,
+          "samples": [
+            0,
+            10,
+            0,
+            10,
+            0
+          ]
+        },
+        "cpuSysMs": {
+          "median": 0,
+          "min": 0,
+          "max": 10,
+          "samples": [
+            0,
+            0,
+            0,
+            10,
+            0
+          ]
+        },
+        "cpuTotalMs": {
+          "median": 0,
+          "min": 0,
+          "max": 20,
+          "samples": [
+            0,
+            10,
+            0,
+            20,
+            0
+          ]
+        },
+        "peakRssKiB": {
+          "median": 37192,
+          "min": 37192,
+          "max": 37192,
+          "samples": [
+            37192,
+            37192,
+            37192,
+            37192,
+            37192
+          ]
+        },
+        "cachedAll": true,
+        "cachedAny": true,
+        "premasterReusedAll": false,
+        "lastSampleCache": {
+          "built": 0,
+          "decodedHits": 0,
+          "residentBytes": 0,
+          "reused": 0
+        }
+      },
+      "warmPremaster": {
+        "runs": 5,
+        "frames": 768000,
+        "durationSec": 16,
+        "channels": 2,
+        "sampleRate": 48000,
+        "wavBytes": 3072044,
+        "events": 264,
+        "pcmSha256": [
+          "72d6b8b04e68c779d9e89d517c4701fc67315f95c8f59bb4e58bc1688ac440a9",
+          "0181e2371d64a8b71488fb429a91729ff6e90bf15c908e07fd271e346d4b9e19"
+        ],
+        "deterministic": true,
+        "wallMs": {
+          "median": 338.467,
+          "min": 263.988,
+          "max": 423.672,
+          "samples": [
+            410.293,
+            338.467,
+            315.075,
+            263.988,
+            423.672
+          ]
+        },
+        "compileMs": {
+          "median": 348.405,
+          "min": 245.151,
+          "max": 425.961,
+          "samples": [
+            348.405,
+            425.961,
+            314.547,
+            378.297,
+            245.151
+          ]
+        },
+        "engineRenderMs": {
+          "median": 298.63,
+          "min": 246.8,
+          "max": 381.48,
+          "samples": [
+            318.4,
+            298.63,
+            250.71,
+            246.8,
+            381.48
+          ]
+        },
+        "cpuUserMs": {
+          "median": 90,
+          "min": 80,
+          "max": 90,
+          "samples": [
+            90,
+            80,
+            80,
+            90,
+            90
+          ]
+        },
+        "cpuSysMs": {
+          "median": 10,
+          "min": 10,
+          "max": 10,
+          "samples": [
+            10,
+            10,
+            10,
+            10,
+            10
+          ]
+        },
+        "cpuTotalMs": {
+          "median": 100,
+          "min": 90,
+          "max": 100,
+          "samples": [
+            100,
+            90,
+            90,
+            100,
+            100
+          ]
+        },
+        "peakRssKiB": {
+          "median": 49700,
+          "min": 43608,
+          "max": 55908,
+          "samples": [
+            43608,
+            43700,
+            49700,
+            55908,
+            55908
+          ]
+        },
+        "cachedAll": false,
+        "cachedAny": false,
+        "premasterReusedAll": true,
+        "lastSampleCache": {
+          "built": 0,
+          "decodedHits": 0,
+          "residentBytes": 0,
+          "reused": 0
+        },
+        "pcmSha256ByGain": {
+          "-0.2": [
+            "72d6b8b04e68c779d9e89d517c4701fc67315f95c8f59bb4e58bc1688ac440a9"
+          ],
+          "-0.1": [
+            "0181e2371d64a8b71488fb429a91729ff6e90bf15c908e07fd271e346d4b9e19"
+          ]
+        }
+      }
+    },
+    {
+      "name": "sampler",
+      "description": "3 synthetic-WAV channels (velocity/round-robin/pingPong loop + vibrato expression + 0.25s IR convolution)",
+      "capabilities": {
+        "format": "HMP2",
+        "ignored": [],
+        "limits": {
+          "automation": 65536,
+          "buses": 128,
+          "channels": [
+            1,
+            256
+          ],
+          "events": 65536,
+          "frames": 43200000,
+          "sampleBlockFrames": 4096,
+          "voices": 1024
+        },
+        "sampleRate": 48000,
+        "supported": [
+          "16 base instruments, 96 variants, 7 acoustic instruments, HSP1 additive resynthesis, SF2, SFZ regions, convolution, expression (articulation, phrasing, sampler vibrato), PCM16 WAV sample zones, slices, loops, reverse and synthMix",
+          "channel ADSR and echo, nested stereo buses with lowpass, drive and compressor",
+          "channel mute/solo/gain/pan/macros/cutoff/resonance/tune/sends",
+          "playlist repeat/transpose/gain/mute and deterministic bridge-compatible groove (swing/humanize/humanizeGain/accent)",
+          "deterministic event seeds",
+          "reverb/delay/chorus FxConfig send parameters (including delay timeBeats) and returns",
+          "master gainDb/ceilingDb/comp threshDb/ratio/bypass/fade",
+          "automation gain/gainDb/pan/cutoff/resonance/brightness/space/punch/drive/sends/master/send FX with linear/exp/step ramps"
+        ],
+        "version": 1
+      },
+      "pcmMatchesCold": true,
+      "hostLoad": {
+        "before": {
+          "timestamp": "2026-12-26T08:33:28.498Z",
+          "load1": 6.47,
+          "load5": 4.85,
+          "load15": 3.49,
+          "loadRatio1": 3.24,
+          "loadRatio5": 2.42,
+          "runningTasks": 5,
+          "totalTasks": 936,
+          "freeMemMiB": 1800,
+          "flagged": true
+        },
+        "after": {
+          "timestamp": "2026-12-26T08:33:49.790Z",
+          "load1": 6.56,
+          "load5": 5,
+          "load15": 3.58,
+          "loadRatio1": 3.28,
+          "loadRatio5": 2.5,
+          "runningTasks": 4,
+          "totalTasks": 907,
+          "freeMemMiB": 1978,
+          "flagged": true
+        },
+        "concurrentLoadFlagged": true
+      },
+      "cold": {
+        "runs": 5,
+        "frames": 768000,
+        "durationSec": 16,
+        "channels": 2,
+        "sampleRate": 48000,
+        "wavBytes": 3072044,
+        "events": 64,
+        "pcmSha256": "82e7343be0b6878aa6592e2db9c27bd69c0b73f88df385546e8bb45c8ed0a7c0",
+        "deterministic": true,
+        "wallMs": {
+          "median": 1697.679,
+          "min": 1152.491,
+          "max": 3668.801,
+          "samples": [
+            3668.801,
+            1862.261,
+            1697.679,
+            1512.911,
+            1152.491
+          ]
+        },
+        "compileMs": {
+          "median": 981.498,
+          "min": 435.107,
+          "max": 1832.24,
+          "samples": [
+            1499.751,
+            1832.24,
+            817.525,
+            981.498,
+            435.107
+          ]
+        },
+        "engineRenderMs": {
+          "median": 1583.68,
+          "min": 1094.79,
+          "max": 3356.92,
+          "samples": [
+            3356.92,
+            1717.92,
+            1583.68,
+            1420.1,
+            1094.79
+          ]
+        },
+        "cpuUserMs": {
+          "median": 730,
+          "min": 690,
+          "max": 770,
+          "samples": [
+            770,
+            730,
+            730,
+            700,
+            690
+          ]
+        },
+        "cpuSysMs": {
+          "median": 10,
+          "min": 0,
+          "max": 60,
+          "samples": [
+            60,
+            0,
+            10,
+            10,
+            0
+          ]
+        },
+        "cpuTotalMs": {
+          "median": 730,
+          "min": 690,
+          "max": 830,
+          "samples": [
+            830,
+            730,
+            740,
+            710,
+            690
+          ]
+        },
+        "peakRssKiB": {
+          "median": 49120,
+          "min": 48916,
+          "max": 50328,
+          "samples": [
+            49860,
+            49120,
+            48916,
+            50328,
+            49076
+          ]
+        },
+        "cachedAll": false,
+        "cachedAny": false,
+        "premasterReusedAll": false,
+        "lastSampleCache": {
+          "built": 0,
+          "decodedHits": 4,
+          "residentBytes": 8906944,
+          "reused": 3
+        }
+      },
+      "warmPcm": {
+        "runs": 5,
+        "frames": 768000,
+        "durationSec": 16,
+        "channels": 2,
+        "sampleRate": 48000,
+        "wavBytes": 3072044,
+        "events": 64,
+        "pcmSha256": "82e7343be0b6878aa6592e2db9c27bd69c0b73f88df385546e8bb45c8ed0a7c0",
+        "deterministic": true,
+        "wallMs": {
+          "median": 44.829,
+          "min": 27.55,
+          "max": 99.971,
+          "samples": [
+            44.829,
+            33.439,
+            27.55,
+            99.971,
+            75.25
+          ]
+        },
+        "compileMs": {
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "samples": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "engineRenderMs": {
+          "median": 43.66,
+          "min": 26.69,
+          "max": 93.95,
+          "samples": [
+            43.66,
+            32.51,
+            26.69,
+            93.95,
+            73.77
+          ]
+        },
+        "cpuUserMs": {
+          "median": 30,
+          "min": 20,
+          "max": 30,
+          "samples": [
+            20,
+            30,
+            20,
+            30,
+            30
+          ]
+        },
+        "cpuSysMs": {
+          "median": 0,
+          "min": 0,
+          "max": 10,
+          "samples": [
+            0,
+            0,
+            0,
+            10,
+            10
+          ]
+        },
+        "cpuTotalMs": {
+          "median": 30,
+          "min": 20,
+          "max": 40,
+          "samples": [
+            20,
+            30,
+            20,
+            40,
+            40
+          ]
+        },
+        "peakRssKiB": {
+          "median": 49076,
+          "min": 49076,
+          "max": 49076,
+          "samples": [
+            49076,
+            49076,
+            49076,
+            49076,
+            49076
+          ]
+        },
+        "cachedAll": true,
+        "cachedAny": true,
+        "premasterReusedAll": false,
+        "lastSampleCache": {
+          "built": 0,
+          "decodedHits": 4,
+          "residentBytes": 8906944,
+          "reused": 3
+        }
+      },
+      "warmPremaster": {
+        "runs": 5,
+        "frames": 768000,
+        "durationSec": 16,
+        "channels": 2,
+        "sampleRate": 48000,
+        "wavBytes": 3072044,
+        "events": 64,
+        "pcmSha256": [
+          "58513c24b49f5467da757c5cb362057219c61abe09620dfc2e08b8fa2c4f4c65",
+          "82e7343be0b6878aa6592e2db9c27bd69c0b73f88df385546e8bb45c8ed0a7c0"
+        ],
+        "deterministic": true,
+        "wallMs": {
+          "median": 312.553,
+          "min": 154.868,
+          "max": 447.441,
+          "samples": [
+            154.868,
+            191.53,
+            447.441,
+            335.317,
+            312.553
+          ]
+        },
+        "compileMs": {
+          "median": 98.501,
+          "min": 43.455,
+          "max": 123.592,
+          "samples": [
+            43.455,
+            47.54,
+            123.592,
+            110.981,
+            98.501
+          ]
+        },
+        "engineRenderMs": {
+          "median": 184.42,
+          "min": 94.64,
+          "max": 243.46,
+          "samples": [
+            94.64,
+            109.86,
+            243.46,
+            210.3,
+            184.42
+          ]
+        },
+        "cpuUserMs": {
+          "median": 140,
+          "min": 120,
+          "max": 160,
+          "samples": [
+            140,
+            160,
+            130,
+            120,
+            140
+          ]
+        },
+        "cpuSysMs": {
+          "median": 0,
+          "min": 0,
+          "max": 10,
+          "samples": [
+            10,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "cpuTotalMs": {
+          "median": 140,
+          "min": 120,
+          "max": 160,
+          "samples": [
+            150,
+            160,
+            130,
+            120,
+            140
+          ]
+        },
+        "peakRssKiB": {
+          "median": 75628,
+          "min": 71588,
+          "max": 75628,
+          "samples": [
+            71588,
+            75628,
+            75628,
+            75628,
+            75628
+          ]
+        },
+        "cachedAll": false,
+        "cachedAny": false,
+        "premasterReusedAll": true,
+        "lastSampleCache": {
+          "built": 0,
+          "decodedHits": 4,
+          "residentBytes": 8906944,
+          "reused": 3
+        },
+        "pcmSha256ByGain": {
+          "-0.2": [
+            "58513c24b49f5467da757c5cb362057219c61abe09620dfc2e08b8fa2c4f4c65"
+          ],
+          "-0.1": [
+            "82e7343be0b6878aa6592e2db9c27bd69c0b73f88df385546e8bb45c8ed0a7c0"
+          ]
+        }
+      }
+    },
+    {
+      "name": "bus",
+      "description": "6 synth channels -> 3 child buses -> mix_sub (cutoff/drive/comp inserts), reverb/delay/chorus sends, sidechain, automation",
+      "capabilities": {
+        "format": "HMP2",
+        "ignored": [],
+        "limits": {
+          "automation": 65536,
+          "buses": 128,
+          "channels": [
+            1,
+            256
+          ],
+          "events": 65536,
+          "frames": 43200000,
+          "sampleBlockFrames": 4096,
+          "voices": 1024
+        },
+        "sampleRate": 48000,
+        "supported": [
+          "16 base instruments, 96 variants, 7 acoustic instruments, HSP1 additive resynthesis, SF2, SFZ regions, convolution, expression (articulation, phrasing, sampler vibrato), PCM16 WAV sample zones, slices, loops, reverse and synthMix",
+          "channel ADSR and echo, nested stereo buses with lowpass, drive and compressor",
+          "channel mute/solo/gain/pan/macros/cutoff/resonance/tune/sends",
+          "playlist repeat/transpose/gain/mute and deterministic bridge-compatible groove (swing/humanize/humanizeGain/accent)",
+          "deterministic event seeds",
+          "reverb/delay/chorus FxConfig send parameters (including delay timeBeats) and returns",
+          "master gainDb/ceilingDb/comp threshDb/ratio/bypass/fade",
+          "automation gain/gainDb/pan/cutoff/resonance/brightness/space/punch/drive/sends/master/send FX with linear/exp/step ramps"
+        ],
+        "version": 2
+      },
+      "pcmMatchesCold": true,
+      "hostLoad": {
+        "before": {
+          "timestamp": "2026-12-26T08:33:49.791Z",
+          "load1": 6.56,
+          "load5": 5,
+          "load15": 3.58,
+          "loadRatio1": 3.28,
+          "loadRatio5": 2.5,
+          "runningTasks": 5,
+          "totalTasks": 907,
+          "freeMemMiB": 1978,
+          "flagged": true
+        },
+        "after": {
+          "timestamp": "2026-12-26T08:34:23.352Z",
+          "load1": 6,
+          "load5": 5.01,
+          "load15": 3.62,
+          "loadRatio1": 3,
+          "loadRatio5": 2.51,
+          "runningTasks": 4,
+          "totalTasks": 890,
+          "freeMemMiB": 2348,
+          "flagged": true
+        },
+        "concurrentLoadFlagged": true
+      },
+      "cold": {
+        "runs": 5,
+        "frames": 768000,
+        "durationSec": 16,
+        "channels": 2,
+        "sampleRate": 48000,
+        "wavBytes": 3072044,
+        "events": 360,
+        "pcmSha256": "a2fb535f64e270c1745f1b0a4a29e66f589ca331345c0c5af8cb24850b8f3789",
+        "deterministic": true,
+        "wallMs": {
+          "median": 4604.242,
+          "min": 4045.855,
+          "max": 8419.263,
+          "samples": [
+            4271.973,
+            4045.855,
+            4604.242,
+            7072.019,
+            8419.263
+          ]
+        },
+        "compileMs": {
+          "median": 226.992,
+          "min": 146.824,
+          "max": 444.868,
+          "samples": [
+            256.628,
+            226.992,
+            146.824,
+            205.921,
+            444.868
+          ]
+        },
+        "engineRenderMs": {
+          "median": 4590.75,
+          "min": 4031.75,
+          "max": 8383.26,
+          "samples": [
+            4251.32,
+            4031.75,
+            4590.75,
+            7010.97,
+            8383.26
+          ]
+        },
+        "cpuUserMs": {
+          "median": 2570,
+          "min": 2550,
+          "max": 2600,
+          "samples": [
+            2550,
+            2570,
+            2580,
+            2570,
+            2600
+          ]
+        },
+        "cpuSysMs": {
+          "median": 20,
+          "min": 10,
+          "max": 80,
+          "samples": [
+            40,
+            10,
+            10,
+            20,
+            80
+          ]
+        },
+        "cpuTotalMs": {
+          "median": 2590,
+          "min": 2580,
+          "max": 2680,
+          "samples": [
+            2590,
+            2580,
+            2590,
+            2590,
+            2680
+          ]
+        },
+        "peakRssKiB": {
+          "median": 37968,
+          "min": 37120,
+          "max": 39064,
+          "samples": [
+            37968,
+            38248,
+            37560,
+            39064,
+            37120
+          ]
+        },
+        "cachedAll": false,
+        "cachedAny": false,
+        "premasterReusedAll": false,
+        "lastSampleCache": {
+          "built": 0,
+          "decodedHits": 0,
+          "residentBytes": 0,
+          "reused": 0
+        }
+      },
+      "warmPcm": {
+        "runs": 5,
+        "frames": 768000,
+        "durationSec": 16,
+        "channels": 2,
+        "sampleRate": 48000,
+        "wavBytes": 3072044,
+        "events": 360,
+        "pcmSha256": "a2fb535f64e270c1745f1b0a4a29e66f589ca331345c0c5af8cb24850b8f3789",
+        "deterministic": true,
+        "wallMs": {
+          "median": 23.131,
+          "min": 11.526,
+          "max": 27.405,
+          "samples": [
+            16.868,
+            11.526,
+            27.405,
+            26.371,
+            23.131
+          ]
+        },
+        "compileMs": {
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "samples": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "engineRenderMs": {
+          "median": 18.22,
+          "min": 9.71,
+          "max": 19.79,
+          "samples": [
+            15.05,
+            9.71,
+            18.31,
+            18.22,
+            19.79
+          ]
+        },
+        "cpuUserMs": {
+          "median": 10,
+          "min": 0,
+          "max": 10,
+          "samples": [
+            10,
+            10,
+            10,
+            10,
+            0
+          ]
+        },
+        "cpuSysMs": {
+          "median": 0,
+          "min": 0,
+          "max": 10,
+          "samples": [
+            0,
+            10,
+            0,
+            0,
+            0
+          ]
+        },
+        "cpuTotalMs": {
+          "median": 10,
+          "min": 0,
+          "max": 20,
+          "samples": [
+            10,
+            20,
+            10,
+            10,
+            0
+          ]
+        },
+        "peakRssKiB": {
+          "median": 37120,
+          "min": 37120,
+          "max": 37120,
+          "samples": [
+            37120,
+            37120,
+            37120,
+            37120,
+            37120
+          ]
+        },
+        "cachedAll": true,
+        "cachedAny": true,
+        "premasterReusedAll": false,
+        "lastSampleCache": {
+          "built": 0,
+          "decodedHits": 0,
+          "residentBytes": 0,
+          "reused": 0
+        }
+      },
+      "warmPremaster": {
+        "runs": 5,
+        "frames": 768000,
+        "durationSec": 16,
+        "channels": 2,
+        "sampleRate": 48000,
+        "wavBytes": 3072044,
+        "events": 360,
+        "pcmSha256": [
+          "2ca4d6d3ca5f89402a95d7fc2c22d438b374ce21216d999838b279c5ee70b892",
+          "a2fb535f64e270c1745f1b0a4a29e66f589ca331345c0c5af8cb24850b8f3789"
+        ],
+        "deterministic": true,
+        "wallMs": {
+          "median": 164.988,
+          "min": 92.999,
+          "max": 266.231,
+          "samples": [
+            266.231,
+            92.999,
+            164.988,
+            126.155,
+            237.386
+          ]
+        },
+        "compileMs": {
+          "median": 249.019,
+          "min": 108.38,
+          "max": 293.72,
+          "samples": [
+            268.744,
+            293.72,
+            108.38,
+            229.726,
+            249.019
+          ]
+        },
+        "engineRenderMs": {
+          "median": 152.06,
+          "min": 81.16,
+          "max": 218.11,
+          "samples": [
+            218.11,
+            81.16,
+            152.06,
+            108.32,
+            212.77
+          ]
+        },
+        "cpuUserMs": {
+          "median": 80,
+          "min": 80,
+          "max": 90,
+          "samples": [
+            90,
+            80,
+            80,
+            80,
+            80
+          ]
+        },
+        "cpuSysMs": {
+          "median": 0,
+          "min": 0,
+          "max": 20,
+          "samples": [
+            20,
+            0,
+            10,
+            0,
+            0
+          ]
+        },
+        "cpuTotalMs": {
+          "median": 80,
+          "min": 80,
+          "max": 110,
+          "samples": [
+            110,
+            80,
+            90,
+            80,
+            80
+          ]
+        },
+        "peakRssKiB": {
+          "median": 51952,
+          "min": 45604,
+          "max": 58096,
+          "samples": [
+            45604,
+            45808,
+            51952,
+            58096,
+            58096
+          ]
+        },
+        "cachedAll": false,
+        "cachedAny": false,
+        "premasterReusedAll": true,
+        "lastSampleCache": {
+          "built": 0,
+          "decodedHits": 0,
+          "residentBytes": 0,
+          "reused": 0
+        },
+        "pcmSha256ByGain": {
+          "-0.2": [
+            "2ca4d6d3ca5f89402a95d7fc2c22d438b374ce21216d999838b279c5ee70b892"
+          ],
+          "-0.1": [
+            "a2fb535f64e270c1745f1b0a4a29e66f589ca331345c0c5af8cb24850b8f3789"
+          ]
+        }
+      }
+    }
+  ]
+}
