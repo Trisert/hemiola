@@ -13,9 +13,9 @@ Matches `rust/src/render_plan/sampler/phase.rs`:
 - Complementary Wiener masks per time-frequency bin:
   - `H[t, k]` = temporal median of magnitude across `timeWindow` frames (default `17`)
   - `P[t, k]` = spectral median of magnitude across `freqWindow` bins (default `17`)
-  - `m_sustained = H^p / (H^p + P^p)`, `m_transient = 1 - m_sustained` (default `p = 2`; `0.5 / 0.5` where `H^p + P^p <= 1e-30`)
+  - `m_sustained = H^p / (H^p + P^p)`, `m_transient = 1 - m_sustained` (default `p = 2`; normalize both magnitudes by their maximum before exponentiation, split equally when both are zero)
 
-Because analysis, masking, and overlap-add synthesis are linear and `m_sustained + m_transient === 1`, the stems sum back to the input to floating-point precision (and within `<= 2` PCM16 units after independent quantization).
+The complementary masks reconstruct the input to floating-point precision. The test compares the unclamped sum of the quantized stems to the mixture, requires an error of at most two PCM16 units and rejects clipping in either stem or the mixture. The experiment accepts up to 480,000 input samples.
 
 ## CLI Usage
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // CLI for standalone STFT transient/sustained separation spike (Hemiola issue #12).
 // Writes synthetic mixture, isolated references, separated WAV stems, residual, and JSON report.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   DEFAULT_FFT_SIZE,
@@ -17,7 +17,7 @@ import {
   pcm16SumCheck,
   rangeStats,
 } from './metrics.mjs';
-import { encodePcm16Array, writeWavAtomic } from './wav.mjs';
+import { encodePcm16Array, writeAtomic, writeWavAtomic } from './wav.mjs';
 
 function parseArgs(argv) {
   const args = {
@@ -187,7 +187,7 @@ function main() {
     files,
   };
 
-  writeFileSync(files.report, JSON.stringify(report, null, 2) + '\n', 'utf8');
+  writeAtomic(files.report, JSON.stringify(report, null, 2) + '\n');
 
   console.log(`Wrote ${Object.keys(files).length} artifacts to ${outDir} (${report.elapsedMs} ms)`);
   console.log(

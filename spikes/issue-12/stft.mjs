@@ -7,7 +7,7 @@ export const OVERLAP_DIVISOR = 8;
 export const OVERLAP_SUM = 3.0;
 export const MIN_FFT_SIZE = 128;
 export const MAX_FFT_SIZE = 8192;
-export const MAX_SAMPLES = 48000 * 30;
+export const MAX_SAMPLES = 48000 * 10;
 export const MIN_MEDIAN_WINDOW = 3;
 export const MAX_MEDIAN_WINDOW = 65;
 
@@ -147,6 +147,9 @@ export function stftAnalyze(samples, plan) {
   if (length > MAX_SAMPLES) {
     throw new RangeError(`samples.length (${length}) exceeds MAX_SAMPLES (${MAX_SAMPLES})`);
   }
+  for (const sample of samples) {
+    if (!Number.isFinite(sample)) throw new RangeError('Non-finite STFT input');
+  }
   const { fftSize, hopSize, window } = plan;
   const bins = (fftSize >> 1) + 1;
   const ends = hopEnds(length, fftSize, hopSize);
@@ -228,8 +231,14 @@ function insertionMedian(scratch, count) {
 }
 
 export function computeComplementaryMasks(mag, frameCount, bins, options) {
-  const { timeWindow, freqWindow, power } = options;
+  const { timeWindow, freqWindow, power } = normalizeOptions(options);
   const total = frameCount * bins;
+  if (!Number.isSafeInteger(frameCount) || frameCount < 0 ||
+      !Number.isSafeInteger(bins) || bins < 1 || bins > MAX_FFT_SIZE / 2 + 1 ||
+      total > 2_000_000 || total !== mag.length) throw new RangeError('Invalid mask dimensions');
+  for (const value of mag) {
+    if (!Number.isFinite(value) || value < 0) throw new RangeError('Invalid spectral magnitude');
+  }
   const sustainedMask = new Float64Array(total);
   const transientMask = new Float64Array(total);
   if (total === 0) {
@@ -240,8 +249,8 @@ export function computeComplementaryMasks(mag, frameCount, bins, options) {
   const freqHalf = freqWindow >> 1;
   const timeScratch = new Float64Array(timeWindow);
   const freqScratch = new Float64Array(freqWindow);
-  const harm = new Float64Array(total);
-  const perc = new Float64Array(total);
+  const harm = sustainedMask;
+  const perc = transientMask;
 
   // Temporal median enhances sustained (harmonic) components.
   for (let k = 0; k < bins; k++) {
@@ -269,12 +278,11 @@ export function computeComplementaryMasks(mag, frameCount, bins, options) {
   }
 
   // Exact complementary Wiener masks: sustainedMask[i] + transientMask[i] === 1.
-  const eps = 1e-30;
   for (let i = 0; i < total; i++) {
-    const hp = harm[i] > 0 ? Math.pow(harm[i], power) : 0;
-    const pp = perc[i] > 0 ? Math.pow(perc[i], power) : 0;
-    const denom = hp + pp;
-    const ms = denom <= eps ? 0.5 : hp / denom;
+    const scale = Math.max(harm[i], perc[i]);
+    const hp = scale ? Math.pow(harm[i] / scale, power) : 0;
+    const pp = scale ? Math.pow(perc[i] / scale, power) : 0;
+    const ms = scale ? hp / (hp + pp) : 0.5;
     sustainedMask[i] = ms;
     transientMask[i] = 1 - ms;
   }

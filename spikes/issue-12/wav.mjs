@@ -20,6 +20,7 @@ export function encodePcm16Array(samples) {
   const out = new Int16Array(samples.length);
   let clipped = 0;
   for (let i = 0; i < samples.length; i++) {
+    if (!Number.isFinite(samples[i])) throw new RangeError(`Non-finite sample at ${i}`);
     const scaled = Math.round(samples[i] * PCM16_SCALE);
     if (scaled < PCM16_MIN) {
       out[i] = PCM16_MIN;
@@ -69,11 +70,14 @@ export function buildWavBuffer(pcm16, sampleRate) {
 }
 
 export function writeWavAtomic(filePath, pcm16, sampleRate) {
-  const buf = buildWavBuffer(pcm16, sampleRate);
+  writeAtomic(filePath, buildWavBuffer(pcm16, sampleRate));
+}
+
+export function writeAtomic(filePath, buf) {
   const tmpPath = join(dirname(filePath), `.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`);
   let fd;
   try {
-    fd = openSync(tmpPath, 'w');
+    fd = openSync(tmpPath, 'wx');
     writeFileSync(fd, buf);
     fsyncSync(fd);
     closeSync(fd);

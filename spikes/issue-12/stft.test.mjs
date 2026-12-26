@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_FFT_SIZE,
   OVERLAP_SUM,
+  computeComplementaryMasks,
   computeOverlapSum,
   createFFTPlan,
   separateTransientSustained,
@@ -21,6 +22,21 @@ import {
   measureRegionMetrics,
   pcm16SumCheck,
 } from './metrics.mjs';
+
+test('reject invalid samples, masks and dimensions; preserve scale invariance', () => {
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    assert.throws(() => separateTransientSustained([bad]), RangeError);
+    assert.throws(() => pcm16SumCheck([0], [bad], [0]), RangeError);
+    assert.throws(() => maskComplementarityCheck([bad], [0]), RangeError);
+  }
+  assert.throws(() => computeComplementaryMasks([1], 2, 2), RangeError);
+  for (const scale of [1e-80, 1, 1e80]) {
+    const mag = [1,2,1,1,2,1,1,2,1].map(x => x * scale);
+    const m = computeComplementaryMasks(mag,3,3,{timeWindow:3,freqWindow:3,power:8});
+    assert.equal(m.sustainedMask[4], 256/257);
+    assert.equal(maskComplementarityCheck(m.sustainedMask,m.transientMask).maxComplementError,0);
+  }
+});
 import { readWavPcm16 } from './wav.mjs';
 
 const HERE = resolve(fileURLToPath(new URL('.', import.meta.url)));

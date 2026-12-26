@@ -47,6 +47,7 @@ export function diffStats(a, b, start = 0, end = a.length) {
 }
 
 export function pcm16SumCheck(mixture, sustained, transient) {
+  if (sustained.length !== mixture.length || transient.length !== mixture.length) throw new RangeError('Stem length mismatch');
   const mixPcm = encodePcm16Array(mixture);
   const sustPcm = encodePcm16Array(sustained);
   const transPcm = encodePcm16Array(transient);
@@ -96,17 +97,19 @@ export function pcm16SumCheck(mixture, sustained, transient) {
     rmsFloatDiff: n > 0 ? Math.sqrt(sumFloatSqDiff / n) : 0,
     maxPcm16Diff,
     rmsPcm16Diff: n > 0 ? Math.sqrt(sumPcm16SqDiff / n) : 0,
-    withinTwoUnits: maxPcm16Diff <= 2,
+    withinTwoUnits: maxPcm16Diff <= 2 && !mixPcm.clipped && !sustPcm.clipped && !transPcm.clipped,
   };
 }
 
 export function maskComplementarityCheck(sustainedMask, transientMask) {
+  if (sustainedMask.length !== transientMask.length) throw new RangeError('Mask length mismatch');
   let maxErr = 0;
   let minVal = Infinity;
   let maxVal = -Infinity;
   for (let i = 0; i < sustainedMask.length; i++) {
     const s = sustainedMask[i];
     const t = transientMask[i];
+    if (!(s >= 0 && s <= 1 && t >= 0 && t <= 1)) throw new RangeError('Invalid mask value');
     const err = Math.abs(s + t - 1);
     if (err > maxErr) maxErr = err;
     if (s < minVal) minVal = s;
