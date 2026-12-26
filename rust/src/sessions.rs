@@ -334,6 +334,7 @@ impl Store {
             return Err(json!({"kind":"ExecutionFailure","message":"source is required","location":null,"rolledBack":true,"stateUnchanged":true}).to_string());
         }
         // Staged execution: compile BEFORE mutating/creating session state (rollback-on-failure).
+        crate::render_plan::sampler::reuse::ensure();
         let t0 = std::time::Instant::now();
         let (song, ir) = match compile_session(source) {
             Ok(s) => s,
@@ -427,6 +428,7 @@ impl Store {
         let t0 = std::time::Instant::now();
         // Ensure cache exists.
         // A sample file can change without a new source revision.
+        crate::render_plan::sampler::reuse::ensure();
         let packed = self.sessions[name].ir.as_ref().map(crate::render_plan::pack_project).transpose()?;
         let key = packed.as_deref().map(blake3::hash);
         let cache_hit = key == self.sessions[name].pcm_key
