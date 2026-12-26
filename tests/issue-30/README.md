@@ -19,7 +19,7 @@ HEMIOLA_ROOT="$PWD" \
 TMPDIR="$T" \
 SB_DAEMON_SOCK="$T/d.sock" \
 HEMIOLA_SAMPLES="$T/samples" \
-HEM_BIN=/home/hermes/hemiola/rust/target/release/hem \
+HEM_BIN=${HOME}/hemiola/rust/target/release/hem \
 ~/.local/bin/node tests/issue-30/run.mjs
 rm -rf "$T"
 ```
@@ -44,9 +44,9 @@ Flags:
 
 ## Observed Behavior and Limitations
 
-- **Master flags (`shared/daw.js` vs prebuilt binary)**: `fixtures/v2-hmp2-v1.js` passes `master: { bypassComp: true, comp: { threshDb: -10, ratio: 4 } }`. Against the read-only prebuilt binary `/home/hermes/hemiola/rust/target/release/hem`, emitted header `flags = 3` (fade bit 0 = `1`, compressor bypass bit 1 = `1`) because that binary embeds local uncommitted `shared/daw.js` support for `master.bypassComp`. On base SHA `61b7b0d`, committed `shared/daw.js` does not yet forward `master.bypassComp`, `master.comp`, or `master.fade`. In both cases, `master.comp` is omitted and the packed FX header retains defaults (`compThresholdDb = -12`, `compRatio = 3`).
+- **Master flags (`shared/daw.js` vs prebuilt binary)**: `fixtures/v2-hmp2-v1.js` passes `master: { bypassComp: true, comp: { threshDb: -10, ratio: 4 } }`. Against the read-only prebuilt binary `${HOME}/hemiola/rust/target/release/hem`, emitted header `flags = 3` (fade bit 0 = `1`, compressor bypass bit 1 = `1`) because that binary embeds local uncommitted `shared/daw.js` support for `master.bypassComp`. On base SHA `61b7b0d`, committed `shared/daw.js` does not yet forward `master.bypassComp`, `master.comp`, or `master.fade`. In both cases, `master.comp` is omitted and the packed FX header retains defaults (`compThresholdDb = -12`, `compRatio = 3`).
 - **Browser mono preview scope**: The browser preview bridge (`web/engine.js` + `engine/engine.wasm` `render_events`) renders compiled events as mono PCM16. It does not process HMP2 stereo panning, nested buses, shared sends, or automation; native stereo rendering (`hem render`) is the source of truth for v2 audio.
 - **No build/install**: This suite runs against an existing `hem` binary and committed `engine/engine.wasm`; it does not test rebuilding Rust or Blood artifacts.
 - **No sampled/SF2/SFZ/HSP1/paged-plane fixtures**: Scope is limited to synthetic v1 scripts, HMP2 v1/v2 non-sampled layouts, and browser mono preview.
-- **Platform determinism**: `expectations.json` stores exact SHA-256 digests recorded on Linux x86_64 with `HEM_BIN=/home/hermes/hemiola/rust/target/release/hem` (DSP `2.10.0`, Blood `0.0.23`). Minor float rounding across architectures or toolchains would require re-baselining after inspection.
+- **Platform determinism**: `expectations.json` stores exact SHA-256 digests recorded on Linux aarch64 with `HEM_BIN=${HOME}/hemiola/rust/target/release/hem` (DSP `2.10.0`, Blood `0.0.23`). Minor float rounding across architectures or toolchains would require re-baselining after inspection.
 - **Loudness and true peak**: `hem analyze` values are regression diagnostics and not independently certified meters.
