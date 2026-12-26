@@ -74,7 +74,7 @@ async function loadTokenizer(encoding, explicitDir) {
 
   try {
     const req = createRequire(import.meta.url);
-    const pkgPath = req.resolve('js-tiktoken/package.json');
+    const pkgPath = path.resolve(path.dirname(req.resolve('js-tiktoken/lite')), '../package.json');
     const loaded = await tryImport('js-tiktoken/lite', `js-tiktoken/ranks/${safeEnc}`, pkgPath);
     liteMod = loaded.l;
     ranksMod = loaded.r;
@@ -84,7 +84,7 @@ async function loadTokenizer(encoding, explicitDir) {
     for (const dir of searchDirs) {
       const pkgRoot = path.join(dir, 'js-tiktoken');
       const pkgPath = path.join(pkgRoot, 'package.json');
-      const litePath = path.join(pkgRoot, 'lite.js');
+      const litePath = path.join(pkgRoot, 'dist/lite.js');
       const ranksPath = path.join(pkgRoot, `dist/ranks/${safeEnc}.js`);
       if (fs.existsSync(pkgPath) && fs.existsSync(litePath) && fs.existsSync(ranksPath)) {
         const loaded = await tryImport(
