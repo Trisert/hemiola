@@ -135,7 +135,7 @@ function projectScript(variant, masterExpr) {
     return `// @hemiola 2
 const proj = daw.project({ title: 'BypassV1', tempo: 120, bars: 1${masterOpt} });
 proj.channel('bass', { synth: 'pluck', gainDb: 0, pan: -0.2 });
-proj.channel('lead', { synth: 'fm', gainDb: 0, pan: 0.25 });
+proj.channel('lead', { synth: 'fm_lead', gainDb: 0, pan: 0.25 });
 const pat = proj.pattern('hot', { bars: 1 })
   .notes('bass', [
     { beat: 0, dur: 1.5, note: 'c2', vel: 1.0 },
@@ -157,7 +157,7 @@ const proj = daw.project({ title: 'BypassV2', tempo: 120, bars: 1${masterOpt} })
 proj.send('echo', { type: 'delay', timeBeats: 0.5, feedback: 0.25, cutoff: 3200 });
 proj.bus('main', { gainDb: 0, pan: 0 });
 proj.channel('bass', { synth: 'pluck', bus: 'main', gainDb: 0, pan: -0.2, attack: 0.005 });
-proj.channel('lead', { synth: 'fm', bus: 'main', gainDb: 0, pan: 0.25, sends: { echo: 0.2 } });
+proj.channel('lead', { synth: 'fm_lead', bus: 'main', gainDb: 0, pan: 0.25, sends: { echo: 0.2 } });
 const pat = proj.pattern('hot', { bars: 1 })
   .notes('bass', [
     { beat: 0, dur: 1.5, note: 'c2', vel: 1.0 },
