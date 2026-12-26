@@ -464,7 +464,6 @@ fn canon_f64_bits(x: f64) -> [u8; 8] {
 
 struct SpectralSpec {
     is_pcm: bool,
-    path: String,
     canonical: [u8; 25],
     canonical_len: usize,
 }
@@ -495,7 +494,7 @@ fn validate_spectral_keys(v: &Value) -> Result<(String, bool), String> {
     Ok((rel.to_string(), is_pcm))
 }
 
-fn parse_spectral_spec(v: &Value, rel: &str, is_pcm: bool) -> Result<SpectralSpec, String> {
+fn parse_spectral_spec(v: &Value, is_pcm: bool) -> Result<SpectralSpec, String> {
     let m = v.as_object().ok_or("expected spectral sampler")?;
     let mut canonical = [0u8; 25];
     let canonical_len = if is_pcm {
@@ -522,7 +521,6 @@ fn parse_spectral_spec(v: &Value, rel: &str, is_pcm: bool) -> Result<SpectralSpe
     };
     Ok(SpectralSpec {
         is_pcm,
-        path: rel.to_string(),
         canonical,
         canonical_len,
     })
@@ -631,6 +629,9 @@ pub(super) fn prepare(
     let frames = plan.frames as usize;
     let mut cache = HashMap::new();
     let mut spectral_assets: HashMap<String, (Arc<Vec<u8>>, blake3::Hash)> = HashMap::new();
+    // Bound per-prepare raw data separately from the transform and plane LRUs.
+    // A short project can reference many full-length assets.
+    let mut spectral_bytes_left = 64usize << 20;
     let mut total_src = 0usize;
     let budget = Budget(AtomicUsize::new(0));
     let mut jobs = Vec::new();
@@ -678,12 +679,16 @@ pub(super) fn prepare(
                 let loaded = Arc::new(spectral::load(root, sval)?);
                 let hash = blake3::hash(&loaded);
                 reuse::record_spectral_load(t0.elapsed().as_nanos() as u64);
-                spectral_assets.insert(rel.clone(), (loaded.clone(), hash));
+                if loaded.capacity() <= spectral_bytes_left {
+                    spectral_bytes_left -= loaded.capacity();
+                    spectral_assets.insert(rel, (loaded.clone(), hash));
+                }
                 (loaded, hash)
             };
             assets.push(hash);
-            let spec = parse_spectral_spec(sval, &rel, is_pcm).ok();
-            Some((data, hash, rel, is_pcm, spec))
+            validate_spectral_trigger(plan, i)?;
+            let spec = parse_spectral_spec(sval, is_pcm)?;
+            Some(SpectralJob { data, hash, spec })
         } else {
             None
         };
@@ -716,7 +721,7 @@ pub(super) fn prepare(
         }
         let spectral_spec_bytes = spectral
             .as_ref()
-            .and_then(|(_, _, _, _, spec)| spec.as_ref().map(SpectralSpec::as_bytes));
+            .map(|job| job.spec.as_bytes());
         let key = reuse::key(
             plan,
             i,
@@ -765,19 +770,7 @@ pub(super) fn prepare(
                 }
             }
             pages.finish(&budget)?
-        } else if let Some((data, hash, rel, is_pcm, spec)) = spectral {
-            let job = SpectralJob {
-                data,
-                hash,
-                spec: match spec {
-                    Some(spec) => spec,
-                    None => {
-                        // Trigger validation runs before parameter validation in spectral::render.
-                        validate_spectral_trigger(plan, i)?;
-                        parse_spectral_spec(sval, &rel, is_pcm)?
-                    }
-                },
-            };
+        } else if let Some(job) = spectral {
             let (start, seg) = render_spectral_segment(&job, sval, plan, i)?;
             let mut pages = Pages::new(frames);
             if motion.is_none() && impulse.is_none() {
