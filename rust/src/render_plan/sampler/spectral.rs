@@ -458,11 +458,6 @@ mod tests {
             "width": 0.65,
             "tilt": 0.0,
         });
-        let ctrl_cfg = serde_json::json!({
-            "spectral": "ctrl.s16le",
-            "floor": 0.0,
-            "cutoffHz": 24000.0,
-        });
 
         let tone_pcm: Vec<f64> = (0..FRAMES)
             .map(|i| 0.5 * (TAU * 440. * i as f64 / SR).sin())
@@ -514,7 +509,9 @@ mod tests {
 
         for (label, pcm, tracked_rows, reset_rows, tracked_max_err, min_ratio) in cases {
             let pcm_bytes = pcm_to_s16le(&pcm);
-            let ctrl = render_channel(&pcm_bytes, &ctrl_cfg, FRAMES);
+            // A cutoff at Nyquist still attenuates high bins. Use unity STFT.
+            let mut ctrl = vec![0.0; FRAMES];
+            super::super::phase::render(&pcm_bytes, &mut ctrl, 1.0, 0.0, 0.0);
             let mut ctrl_sse = 0.0;
             let mut ctrl_ref_e = 0.0;
             for (i, chunk) in pcm_bytes.chunks_exact(2).enumerate() {
