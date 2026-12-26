@@ -24,6 +24,7 @@ Metrics reported as median (with min/max and per-run samples):
 
 - **Wall time** (`wallMs`, `compileMs`, `engineRenderMs`) via `process.hrtime.bigint()` and daemon-reported `renderMs`.
 - **CPU time** (`cpuUserMs`, `cpuSysMs`, `cpuTotalMs`) from `/proc/<daemonPid>/stat` deltas.
+- **Scheduling** (`mainCpuMs`, `runQueueMs`): main-thread execution and runnable wait from Linux `/proc/<daemonPid>/schedstat` around each render RPC. These counters exclude helper threads and client delays. Zero wait may indicate disabled scheduler accounting. Keep wall times intact; subtracting wait cannot reconstruct an idle host.
 - **Peak RSS** (`peakRssKiB`) from `/proc/<daemonPid>/status` `VmHWM`.
 - **PCM checksum** (`pcmSha256`): SHA-256 of the raw PCM16 payload after the 44-byte RIFF header.
 - **Environment & load**: Git commit/branch/dirty state, binary SHA-256, `hem version`, CPU/OS/memory, `/proc/loadavg` before/after each workload, and `concurrentLoadFlagged` (`load1 / cpus > 0.75`).
@@ -32,12 +33,12 @@ Metrics reported as median (with min/max and per-run samples):
 
 ```sh
 TMPDIR="$(mktemp -d "$HOME/.cache/hem7.XXXXXXXX")" \
-HEM_BIN=${HOME}/hemiola/rust/target/release/hem \
+HEM_BIN="$PWD/rust/target/release/hem" \
 HEMIOLA_ROOT="$PWD" \
 RUNS=5 \
 BARS=8 \
 OUT_JSON="$PWD/tests/issue-7/results.json" \
-~/.local/bin/node tests/issue-7/bench.mjs
+node tests/issue-7/bench.mjs
 ```
 
 Environment overrides:

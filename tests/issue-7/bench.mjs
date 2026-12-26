@@ -184,7 +184,10 @@ function readProcMetrics(pid) {
   const statusRaw = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
   const hwmMatch = statusRaw.match(/^VmHWM:\s+(\d+)\s+kB$/m);
   const rssMatch = statusRaw.match(/^VmRSS:\s+(\d+)\s+kB$/m);
+  const [runtimeNs, waitNs] = fs.readFileSync(`/proc/${pid}/schedstat`, 'utf8')
+    .trim().split(/\s+/).map(BigInt);
   return {
+    runtimeNs, waitNs,
     utimeTicks: utime,
     stimeTicks: stime,
     peakRssKiB: hwmMatch ? Number.parseInt(hwmMatch[1], 10) : null,
@@ -491,6 +494,8 @@ async function timedRpc(sockPath, pid, clkTck, method, params) {
   return {
     result,
     wallMs,
+    mainCpuMs: Number(after.runtimeNs - before.runtimeNs) / 1e6,
+    runQueueMs: Number(after.waitNs - before.waitNs) / 1e6,
     cpuUserMs: Math.max(0, after.utimeTicks - before.utimeTicks) * tickMs,
     cpuSysMs: Math.max(0, after.stimeTicks - before.stimeTicks) * tickMs,
     cpuTotalMs: Math.max(0, (after.utimeTicks - before.utimeTicks) + (after.stimeTicks - before.stimeTicks)) * tickMs,
@@ -511,6 +516,8 @@ function summarizeTrials(trials, wavMeta) {
     pcmSha256: checksums.length === 1 ? checksums[0] : checksums,
     deterministic: checksums.length === 1,
     wallMs: stats(trials.map((t) => t.wallMs)),
+    mainCpuMs: stats(trials.map(t => t.mainCpuMs)),
+    runQueueMs: stats(trials.map(t => t.runQueueMs)),
     compileMs: stats(trials.map((t) => t.compileMs)),
     engineRenderMs: stats(trials.map((t) => t.engineRenderMs)),
     cpuUserMs: stats(trials.map((t) => t.cpuUserMs)),
@@ -556,6 +563,8 @@ async function runWorkload(wl, ctx) {
       if (!(r.peak > 0)) throw new Error(`${wl.name} cold run ${i} produced silent audio`);
       lastWavMeta = inspectWav(wavPath);
       coldTrials.push({
+        mainCpuMs: renderCall.mainCpuMs,
+        runQueueMs: renderCall.runQueueMs,
         wallMs: renderCall.wallMs,
         compileMs: scriptCall.wallMs,
         engineRenderMs: r.renderMs,
@@ -585,6 +594,8 @@ async function runWorkload(wl, ctx) {
       if (r.cached !== true) throw new Error(`${wl.name} warm_pcm run ${i} did not hit PCM cache`);
       const wavMeta = inspectWav(wavPath);
       warmPcmTrials.push({
+        mainCpuMs: renderCall.mainCpuMs,
+        runQueueMs: renderCall.runQueueMs,
         wallMs: renderCall.wallMs,
         compileMs: 0,
         engineRenderMs: r.renderMs,
@@ -614,6 +625,8 @@ async function runWorkload(wl, ctx) {
       if (!premasterChecksums.has(variant)) premasterChecksums.set(variant, new Set());
       premasterChecksums.get(variant).add(wavMeta.pcmSha256);
       warmPremasterTrials.push({
+        mainCpuMs: renderCall.mainCpuMs,
+        runQueueMs: renderCall.runQueueMs,
         wallMs: renderCall.wallMs,
         compileMs: scriptCall.wallMs,
         engineRenderMs: r.renderMs,
@@ -741,7 +754,7 @@ async function main() {
       serial: true,
       config: { runs, bars, sampleRate: SAMPLE_RATE, loadRatioThreshold: LOAD_RATIO_THRESHOLD },
       git,
-      binary: { path: hemBin, sha256: hemBinSha256, engineInfo },
+      binary: { path: path.basename(hemBin), sha256: hemBinSha256, engineInfo: { ...engineInfo, sampleRoot: '<temporary>/samples' } },
       hardware,
       hostLoad: {
         start: loadStart,
