@@ -37,11 +37,11 @@ Optional: `--json <path>` writes the full quantified metrics report.
    negative control ensuring L/R channel swaps are detected.
 3. **HMP2 v2 `master.bypassComp: true`**: Parity with header flag bit `1` set.
 4. **Synthetic stereo sampler (`stereo-impulses.wav`)**: Hard-panned L/R plane
-   parity (dense or paged 4096-frame encoding) on master, stem `0`, and stem `1`,
+   parity (dense fixture) on master, stem `0`, and stem `1`,
    confirming exact impulse channel isolation.
 5. **Convolution (`hem_convolve` + sampler convolution)**: Direct WASM 2-tap
-   impulse check, non-finite input sanitization check, and native-vs-WASM
-   sampler convolution parity.
+   impulse check, non-finite input sanitization check, and comparison of the
+   native wet plane to an independent WASM convolution of the dry plane.
 6. **Browser mono bridge distinction**: Quantifies `web/engine.js` (mono
    `render_events` only; negative PCM16 rounding by `32768`) separately from
    native stereo HMP2 mid downmix `(L+R)/2`.

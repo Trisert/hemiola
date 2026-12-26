@@ -698,6 +698,34 @@ async function main() {
       const packedPath = path.join(workDir, 'sampler-conv.hmp2');
       hemJson(['pack', src, '--strict', '-o', packedPath]);
       const packed = fs.readFileSync(packedPath);
+      // Playback alone compares two consumers of the same pre-convolved plane.
+      // Feed the dry plane to WASM independently and verify the native wet plane.
+      const drySrc = path.join(workDir, 'dry.js');
+      writeSyntheticSamplerFixture(drySrc, {
+        title: 'Issue 14 Convolution', durationSec: 2,
+        master: { gainDb: 0, ceilingDb: -0.5, bypassComp: true },
+        channels: [{ id: 'clicks', file: 'clicks.wav', pan: 0 }],
+      });
+      hemJson(['pack', drySrc, '--strict', '-o', drySrc + '.hmp2']);
+      function plane(buf) {
+        assert.equal(buf.readUInt16LE(4), 1);
+        assert.equal(buf.readUInt32LE(20), 1);
+        assert.equal(buf.readUInt32LE(24) + buf.readUInt32LE(28), 0);
+        assert.equal(buf.readUInt32LE(160), 164);
+        return Float32Array.from({ length: 2 * ENGINE_SR }, (_, i) => buf.readFloatLE(164 + i * 4));
+      }
+      const dry = plane(fs.readFileSync(drySrc + '.hmp2'));
+      const wet = plane(packed);
+      const irBytes = fs.readFileSync(path.join(samplesDir, 'ir-2tap.wav'));
+      const taps = Float32Array.from([44, 46], i => irBytes.readInt16LE(i) / 32768);
+      const independent = callWasmConvolve(wasmExports, dry, taps);
+      let wetError = 0, effect = 0;
+      for (let i = 0; i < dry.length; i++) {
+        wetError = Math.max(wetError, Math.abs(wet[i] - independent[i]));
+        effect = Math.max(effect, Math.abs(wet[i] - dry[i]));
+      }
+      assert.ok(effect > 0.03, `missing convolution: ${effect}`);
+      assert.ok(wetError < 1e-4, `native/WASM convolution mismatch: ${wetError}`);
       const nativePath = path.join(workDir, 'sampler-conv.wav');
       hemJson(['render', src, '--strict', '-o', nativePath]);
       const wasmWav = encodeWavStereo(
@@ -708,6 +736,7 @@ async function main() {
       assert.ok(cmp.maxDeltaLsb <= 1, `convolution maxDeltaLsb=${cmp.maxDeltaLsb} > 1`);
 
       report.fixtures.samplerConvolution = {
+        wetError, effect,
         wasmDirectImpulseMaxErr: round(maxConvErr, 8),
         wasmSanitizesNonFiniteInput: true,
         flags: packed.readUInt16LE(6),
@@ -752,6 +781,7 @@ async function main() {
       let nanPlanRc;
       try {
         new Uint8Array(wasmExports.memory.buffer, planPtr, v2Packed.length).set(v2Packed);
+        new Uint8Array(wasmExports.memory.buffer, evPtr, 64).fill(0);
         badSrEventsRc = wasmExports.render_events(evPtr, 64, outPtr, 4, 44100);
         badSrProjRc = wasmExports.render_project(planPtr, v2Packed.length, fullOutPtr, v2Floats, 44100, -1);
         badLenProjRc = wasmExports.render_project(planPtr, v2Packed.length, outPtr, 4, ENGINE_SR, -1);
