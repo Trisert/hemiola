@@ -17,7 +17,7 @@ Use an isolated temporary directory under `~/.cache` (short path for Unix socket
 ```sh
 export HEMIOLA_ROOT="$PWD"
 export TMPDIR="$(mktemp -d "$HOME/.cache/hem26.XXXXXXXX")"
-export HEM_BIN=/home/hermes/hemiola/rust/target/release/hem
+export HEM_BIN=${HOME}/hemiola/rust/target/release/hem
 ~/.local/bin/node tests/issue-26/concurrent-mcp.mjs
 ```
 
