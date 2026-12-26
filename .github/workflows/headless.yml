@@ -100,6 +100,8 @@ jobs:
           bun tests/rust-host.mjs
           bun tests/daemon-mcp.mjs
           bun tests/cli.mjs
+          bun tests/issue-16/run.mjs
+          bun tests/issue-19/run.mjs
 
       - name: Package smoke archive
         run: |

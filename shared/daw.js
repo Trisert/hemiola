@@ -237,7 +237,7 @@ function createDaw() {
     let channelIds = {};
     const CH_KNOWN = {
       id: true, preset: true, synth: true, params: true, bus: true,
-      gainDb: true, pan: true, sends: true, groove: true
+      gainDb: true, pan: true, sends: true, groove: true, mute: true, solo: true
     };
 
     const proj = {};
@@ -346,6 +346,14 @@ function createDaw() {
         hasParams = true;
       }
       const ch = { id: cid };
+      if (o.mute !== undefined) {
+        if (typeof o.mute !== 'boolean') fail(where + ': mute must be a boolean');
+        ch.mute = o.mute;
+      }
+      if (o.solo !== undefined) {
+        if (typeof o.solo !== 'boolean') fail(where + ': solo must be a boolean');
+        ch.solo = o.solo;
+      }
       if (preset !== undefined) ch.preset = preset;
       if (synth !== undefined) ch.synth = synth;
       if (hasParams) ch.params = params;
@@ -727,6 +735,8 @@ function createDaw() {
       for (let i = 0; i < state.channels.length; i++) {
         const ch = state.channels[i];
         const out = { id: ch.id };
+        if (ch.mute !== undefined) out.mute = ch.mute;
+        if (ch.solo !== undefined) out.solo = ch.solo;
         if (ch.preset !== undefined) out.preset = ch.preset;
         if (ch.synth !== undefined) out.synth = ch.synth;
         if (ch.params !== undefined) out.params = cloneValue(ch.params);

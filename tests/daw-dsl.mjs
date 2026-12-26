@@ -123,6 +123,17 @@ check('utilities: noteToMidi, midiToFreq', () => {
   assert.notEqual(loadDaw(), daw);
 });
 
+check('channel mute and solo are optional boolean routing flags', () => {
+  const p = daw.project({ title: 'Routing', tempo: 120, bars: 1 });
+  p.channel('key', { synth: 'kick', mute: false, solo: true });
+  const key = p.toIR().channels[0];
+  assert.equal(key.mute, false);
+  assert.equal(key.solo, true);
+  assert.equal(key.params, undefined);
+  assert.throws(() => p.channel('a', { mute: 0 }), /mute must be a boolean/);
+  assert.throws(() => p.channel('b', { solo: 'yes' }), /solo must be a boolean/);
+});
+
 check('project meta defaults and validation', () => {
   const p = daw.project({ title: 'Base', tempo: 120, bars: 4 });
   const ir = p.toIR();
