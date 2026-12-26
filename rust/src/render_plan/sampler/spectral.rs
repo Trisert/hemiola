@@ -549,9 +549,209 @@ mod tests {
                 "{label}: tracked aligned nrmse {t_err} >= {tracked_max_err}"
             );
             assert!(
+                (0.85..=1.15).contains(&t_rms),
+                "{label}: tracked rms ratio {t_rms} out of [0.85, 1.15]"
+            );
+            assert!(
                 r_err > 0.5 && r_err > t_err * min_ratio,
                 "{label}: reset aligned nrmse {r_err} not sufficiently worse than tracked {t_err}"
             );
+        }
+    }
+
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "hem_spectral_{label}_{}_{nanos}_{seq}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn rms(samples: &[f32]) -> f64 {
+        let energy: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
+        (energy / samples.len() as f64).sqrt()
+    }
+
+    fn nrmse(reference: &[f32], candidate: &[f32]) -> f64 {
+        assert_eq!(reference.len(), candidate.len());
+        let mut sse = 0.0;
+        let mut ref_e = 0.0;
+        for (&r, &c) in reference.iter().zip(candidate) {
+            let d = c as f64 - r as f64;
+            sse += d * d;
+            ref_e += (r as f64) * (r as f64);
+        }
+        assert!(ref_e > 0.0);
+        (sse / ref_e).sqrt()
+    }
+
+    #[test]
+    fn s16le_load_render_and_validation() {
+        const FRAMES: usize = 4800;
+        let tmp = TempDir::new("s16le");
+        let root = &tmp.0;
+
+        let make_plan = |frames: u32, frame: u32, length: u32, gain: f32| {
+            crate::render_plan::RenderPlan {
+                frames,
+                channels: vec![crate::render_plan::Channel {
+                    preset: 0,
+                    flags: 0,
+                    gain: 1.0,
+                    pan: 0.0,
+                    brightness: 0.0,
+                    space: 0.0,
+                    punch: 0.0,
+                    drive: 0.0,
+                    cutoff: 1.0,
+                    resonance: 0.0,
+                    sends: [0.0; 3],
+                    tune: 0.0,
+                }],
+                events: vec![crate::render_plan::Event {
+                    frame,
+                    length,
+                    freq: 261.62558,
+                    gain,
+                    channel: 0,
+                    preset: 0,
+                    seed: 0,
+                }],
+                autos: Vec::new(),
+                fx: [0.0; 16],
+                flags: 0,
+            }
+        };
+
+        let tone_pcm: Vec<f64> = (0..FRAMES)
+            .map(|i| 0.5 * (TAU * 440. * i as f64 / SR).sin())
+            .collect();
+        let tone_bytes = pcm_to_s16le(&tone_pcm);
+        std::fs::write(root.join("tone.s16le"), &tone_bytes).unwrap();
+
+        let nyq_pcm: Vec<f64> = (0..FRAMES)
+            .map(|i| if i % 2 == 0 { 0.5 } else { -0.5 })
+            .collect();
+        let nyq_bytes = pcm_to_s16le(&nyq_pcm);
+        std::fs::write(root.join("nyq.s16le"), &nyq_bytes).unwrap();
+
+        std::fs::write(root.join("empty.s16le"), []).unwrap();
+        std::fs::write(root.join("odd.s16le"), [0u8, 1, 2]).unwrap();
+        std::fs::write(root.join(".s16le"), [0u8, 0, 0, 0]).unwrap();
+
+        // load() rejects empty, odd-length, bare ".s16le", unknown keys, and traversal.
+        // Note: render() checks ends_with(".s16le") while load() checks Path::extension();
+        // load() blocks bare ".s16le" before render().
+        assert!(load(root, &serde_json::json!({"spectral": "empty.s16le"})).is_err());
+        assert!(load(root, &serde_json::json!({"spectral": "odd.s16le"})).is_err());
+        assert!(load(root, &serde_json::json!({"spectral": ".s16le"})).is_err());
+        assert!(
+            load(
+                root,
+                &serde_json::json!({"spectral": "tone.s16le", "side": "left"})
+            )
+            .is_err()
+        );
+        assert!(load(root, &serde_json::json!({"spectral": "../tone.s16le"})).is_err());
+
+        // Real temp-file load + render on 440 Hz tone matches unity STFT reference.
+        let tone_cfg = serde_json::json!({
+            "spectral": "tone.s16le",
+            "floor": 0.0,
+            "cutoffHz": 24000.0,
+        });
+        let tone_loaded = load(root, &tone_cfg).expect("load tone.s16le");
+        assert_eq!(tone_loaded, tone_bytes);
+        let tone_out = render_channel(&tone_loaded, &tone_cfg, FRAMES);
+        let mut tone_unity = vec![0.0; FRAMES];
+        super::super::phase::render(&tone_loaded, &mut tone_unity, 1.0, 0.0, 0.0);
+        let tone_err = nrmse(&tone_unity, &tone_out);
+        assert!(
+            tone_err < 1e-4,
+            "440 Hz load+render differed from unity STFT: {tone_err}"
+        );
+
+        // Existing production policy: cutoffHz in [100, 24000], floor in [0, 10].
+        let full_plan = make_plan(FRAMES as u32, 0, FRAMES as u32, 1.0);
+        for bad in [
+            serde_json::json!({"spectral": "tone.s16le", "floor": 0.0, "cutoffHz": 0.0}),
+            serde_json::json!({"spectral": "tone.s16le", "floor": 0.0, "cutoffHz": 99.0}),
+            serde_json::json!({"spectral": "tone.s16le", "floor": 0.0, "cutoffHz": 24001.0}),
+            serde_json::json!({"spectral": "tone.s16le", "floor": -0.1, "cutoffHz": 11200.0}),
+            serde_json::json!({"spectral": "tone.s16le", "floor": 10.1, "cutoffHz": 11200.0}),
+        ] {
+            assert!(
+                render(&tone_loaded, &bad, &full_plan, 0).is_err(),
+                "expected err for {bad}"
+            );
+        }
+
+        // Nyquist discrimination via real load + render vs direct unity STFT.
+        let nyq_default_cfg = serde_json::json!({"spectral": "nyq.s16le"});
+        let nyq_explicit_default_cfg = serde_json::json!({
+            "spectral": "nyq.s16le",
+            "floor": 0.2,
+            "cutoffHz": 11200.0,
+        });
+        let nyq_max_cfg = serde_json::json!({
+            "spectral": "nyq.s16le",
+            "floor": 0.0,
+            "cutoffHz": 24000.0,
+        });
+        let nyq_loaded = load(root, &nyq_default_cfg).expect("load nyq.s16le");
+        assert_eq!(nyq_loaded, nyq_bytes);
+
+        let nyq_default = render_channel(&nyq_loaded, &nyq_default_cfg, FRAMES);
+        let nyq_explicit = render_channel(&nyq_loaded, &nyq_explicit_default_cfg, FRAMES);
+        assert_eq!(nyq_default, nyq_explicit);
+
+        let nyq_max = render_channel(&nyq_loaded, &nyq_max_cfg, FRAMES);
+        let mut nyq_unity = vec![0.0; FRAMES];
+        super::super::phase::render(&nyq_loaded, &mut nyq_unity, 1.0, 0.0, 0.0);
+
+        let lo = 512;
+        let hi = FRAMES - 512;
+        let unity_rms = rms(&nyq_unity[lo..hi]);
+        let max_ratio = rms(&nyq_max[lo..hi]) / unity_rms;
+        let default_ratio = rms(&nyq_default[lo..hi]) / unity_rms;
+        assert!(
+            (0.999..=1.001).contains(&(unity_rms / 0.5)),
+            "unity Nyquist rms ratio unexpected: {}",
+            unity_rms / 0.5
+        );
+        assert!(
+            (0.68..=0.74).contains(&max_ratio),
+            "cutoffHz=24000 Nyquist attenuation unexpected: {max_ratio}"
+        );
+        assert!(
+            default_ratio < 0.02,
+            "default cutoffHz=11200 Nyquist attenuation unexpected: {default_ratio}"
+        );
+
+        // Event frame offset, length slicing, and linear gain scaling through render().
+        let full = render(&tone_loaded, &tone_cfg, &make_plan(1024, 100, 512, 1.0), 0).unwrap();
+        let half = render(&tone_loaded, &tone_cfg, &make_plan(1024, 100, 512, 0.5), 0).unwrap();
+        assert!(full[..100].iter().all(|&s| s == 0.0));
+        assert!(full[612..].iter().all(|&s| s == 0.0));
+        assert!(rms(&full[100..612]) > 0.2);
+        for (&a, &b) in full.iter().zip(&half) {
+            assert!((a * 0.5 - b).abs() < 1e-6);
         }
     }
 }
