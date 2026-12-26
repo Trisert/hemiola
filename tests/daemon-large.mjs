@@ -26,8 +26,10 @@ const MAX_CACHE_BYTES = 128 * 1024 * 1024;
 const ENGINE_SR = 48000;
 const CHANNELS = 2;
 
-const LARGE_BARS = Number.parseInt(process.env.LARGE_BARS || '96', 10);
+const LARGE_BARS = Number.parseInt(process.env.LARGE_BARS || '176', 10);
 const LARGE_BPM = Number.parseFloat(process.env.LARGE_BPM || '120');
+const IS_DEFAULT_WORKLOAD = !process.env.LARGE_BARS && !process.env.LARGE_BPM;
+const REQUIRE_OVER_CACHE = process.env.REQUIRE_OVER_CACHE === '1' || IS_DEFAULT_WORKLOAD;
 const STOP_TIMEOUT_MS = Number.parseInt(process.env.STOP_TIMEOUT_MS || '5000', 10);
 const RENDER_TIMEOUT_MS = Number.parseInt(process.env.RENDER_TIMEOUT_MS || '240000', 10);
 const RPC_TIMEOUT_MS = Number.parseInt(process.env.RPC_TIMEOUT_MS || '15000', 10);
@@ -49,28 +51,35 @@ if (!fs.existsSync(hemBin)) {
 }
 
 const uid = typeof process.getuid === 'function' ? process.getuid() : 'u';
+const HAS_PROC_FS = fs.existsSync('/proc/self');
 const defaultSharedSock = path.join(os.tmpdir(), `hemiola-${uid}.sock`);
 const baseTmp = process.env.TMPDIR || path.join(os.homedir(), '.cache');
 fs.mkdirSync(baseTmp, { recursive: true });
 const runDir = fs.mkdtempSync(path.join(baseTmp, 'hem4.'));
 const sampleRoot = path.join(runDir, 'samples');
 const outDir = path.join(runDir, 'out');
-fs.mkdirSync(sampleRoot, { recursive: true });
-fs.mkdirSync(outDir, { recursive: true });
-
 const sentinelSock = path.join(runDir, 'u.sock');
 const staleSock = path.join(runDir, 's.sock');
 const targetSock = path.join(runDir, 't.sock');
 
-for (const sock of [sentinelSock, staleSock, targetSock]) {
-  const bytes = Buffer.byteLength(sock);
-  if (bytes >= 104) {
-    throw new Error(`Unix socket path too long (${bytes} bytes >= 104): ${sock}`);
+try {
+  fs.mkdirSync(sampleRoot, { recursive: true });
+  fs.mkdirSync(outDir, { recursive: true });
+  for (const sock of [sentinelSock, staleSock, targetSock]) {
+    const bytes = Buffer.byteLength(sock);
+    if (bytes >= 104) {
+      throw new Error(`Unix socket path too long (${bytes} bytes >= 104): ${sock}`);
+    }
+    assert.notEqual(sock, defaultSharedSock, 'isolated socket must not match default shared socket');
+    if (process.env.SB_DAEMON_SOCK) {
+      assert.notEqual(sock, path.resolve(process.env.SB_DAEMON_SOCK), 'isolated socket must not match caller SB_DAEMON_SOCK');
+    }
   }
-  assert.notEqual(sock, defaultSharedSock, 'isolated socket must not match default shared socket');
-  if (process.env.SB_DAEMON_SOCK) {
-    assert.notEqual(sock, path.resolve(process.env.SB_DAEMON_SOCK), 'isolated socket must not match caller SB_DAEMON_SOCK');
+} catch (err) {
+  if (!KEEP_TMP) {
+    fs.rmSync(runDir, { recursive: true, force: true });
   }
+  throw err;
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -216,6 +225,29 @@ function readSocketId(sockPath) {
 
 function readProcSnapshot(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (!HAS_PROC_FS) {
+    // Portable fallback (e.g. macOS/BSD) when /proc is unavailable.
+    const r = spawnSync('ps', ['-p', String(pid), '-o', 'state=,lstart=,rss=,args='], {
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C' },
+      timeout: 2000,
+    });
+    if (r.status !== 0 || !r.stdout) return null;
+    const line = r.stdout.trim();
+    const m = /^(\S+)\s+([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(\d+)\s+(.+)$/.exec(line);
+    if (!m) return null;
+    return {
+      pid,
+      state: m[1],
+      startTimeTicks: m[2].replace(/\s+/g, ' '),
+      cpuUserTicks: null,
+      cpuSysTicks: null,
+      cmdline: null,
+      argsString: m[4],
+      vmRssKiB: Number.parseInt(m[3], 10),
+      vmHwmKiB: null,
+    };
+  }
   const base = `/proc/${pid}`;
   if (!fs.existsSync(base)) return null;
   let state = null;
@@ -237,7 +269,10 @@ function readProcSnapshot(pid) {
   }
   let cmdline = null;
   try {
-    cmdline = fs.readFileSync(`${base}/cmdline`, 'utf8').split('\0').filter(Boolean);
+    const raw = fs.readFileSync(`${base}/cmdline`, 'utf8');
+    if (raw.length > 0) {
+      cmdline = (raw.endsWith('\0') ? raw.slice(0, -1) : raw).split('\0');
+    }
   } catch {}
   let vmRssKiB = null;
   let vmHwmKiB = null;
@@ -248,13 +283,13 @@ function readProcSnapshot(pid) {
     if (rss) vmRssKiB = Number.parseInt(rss[1], 10);
     if (hwm) vmHwmKiB = Number.parseInt(hwm[1], 10);
   } catch {}
-  return { pid, state, startTimeTicks, cpuUserTicks, cpuSysTicks, cmdline, vmRssKiB, vmHwmKiB };
+  return { pid, state, startTimeTicks, cpuUserTicks, cpuSysTicks, cmdline, argsString: null, vmRssKiB, vmHwmKiB };
 }
 
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   const snap = readProcSnapshot(pid);
-  if (snap) return snap.state !== 'Z';
+  if (snap) return !/^Z/.test(snap.state || '');
   try {
     process.kill(pid, 0);
     return true;
@@ -275,26 +310,54 @@ async function waitForExit(pid, timeoutMs) {
   return { exited: !isPidAlive(pid), waitMs: +(performance.now() - t0).toFixed(2) };
 }
 
+function matchesDaemonArgv(proc, expectedSock) {
+  // Exact argv spawned by rust/src/daemon.rs ensure_daemon:
+  //   <exe> daemon serve --sock <sock>
+  if (Array.isArray(proc.cmdline)) {
+    if (
+      proc.cmdline.length === 5 &&
+      proc.cmdline[0].length > 0 &&
+      proc.cmdline[1] === 'daemon' &&
+      proc.cmdline[2] === 'serve' &&
+      proc.cmdline[3] === '--sock' &&
+      proc.cmdline[4] === expectedSock
+    ) {
+      return { ok: true, reason: 'exact cmdline match' };
+    }
+    return { ok: false, reason: `cmdline mismatch: ${proc.cmdline.join(' ').slice(0, 160)}` };
+  }
+  if (!HAS_PROC_FS && typeof proc.argsString === 'string' && proc.argsString.length > 0) {
+    const suffix = ` daemon serve --sock ${expectedSock}`;
+    if (proc.argsString.endsWith(suffix)) {
+      return { ok: true, reason: 'ps args exact suffix match' };
+    }
+    return { ok: false, reason: `ps args mismatch: ${proc.argsString.slice(0, 160)}` };
+  }
+  return { ok: false, reason: 'missing or unreadable process cmdline' };
+}
+
 function verifyDaemonIdentity(record) {
   if (!record || !Number.isInteger(record.pid) || record.pid <= 0) {
     return { owned: false, reason: 'missing pid record', proc: null };
   }
+  if (!record.startTimeTicks) {
+    return { owned: false, reason: 'missing recorded startTimeTicks', proc: null };
+  }
   const proc = readProcSnapshot(record.pid);
   if (!proc) {
     if (!isPidAlive(record.pid)) return { owned: false, reason: 'process exited', proc: null };
-    return { owned: false, reason: 'cannot inspect /proc for pid', proc: null };
+    return { owned: false, reason: 'cannot inspect process metadata for pid', proc: null };
   }
-  if (proc.state === 'Z') return { owned: false, reason: 'process is zombie', proc };
-  if (record.startTimeTicks && proc.startTimeTicks !== record.startTimeTicks) {
+  if (/^Z/.test(proc.state || '')) return { owned: false, reason: 'process is zombie', proc };
+  if (!proc.startTimeTicks) {
+    return { owned: false, reason: 'missing current startTimeTicks', proc };
+  }
+  if (proc.startTimeTicks !== record.startTimeTicks) {
     return { owned: false, reason: 'startTimeTicks mismatch (PID reused)', proc };
   }
-  if (Array.isArray(proc.cmdline)) {
-    const joined = proc.cmdline.join(' ');
-    const hasServe = proc.cmdline.includes('daemon') && proc.cmdline.includes('serve');
-    const hasSock = joined.includes(record.sock);
-    if (!hasServe || !hasSock) {
-      return { owned: false, reason: `cmdline mismatch: ${joined.slice(0, 160)}`, proc };
-    }
+  const argvMatch = matchesDaemonArgv(proc, record.sock);
+  if (!argvMatch.ok) {
+    return { owned: false, reason: argvMatch.reason, proc };
   }
   const pidFile = readPidFile(record.sock);
   if (!pidFile || pidFile.pid !== record.pid) {
@@ -335,8 +398,7 @@ async function startFreshDaemon(sockPath, label) {
   assert.equal(statusJson.running, true, `${label} should report running: true`);
   assert.equal(statusJson.pid, startJson.pid, `${label} status pid mismatch`);
   const proc = readProcSnapshot(startJson.pid);
-
-  return {
+  const record = {
     label,
     sock: sockPath,
     pid: startJson.pid,
@@ -346,6 +408,9 @@ async function startFreshDaemon(sockPath, label) {
     initialProc: proc,
     stopped: false,
   };
+  const identity = verifyDaemonIdentity(record);
+  assert.equal(identity.owned, true, `${label} initial ownership verification failed: ${identity.reason}`);
+  return record;
 }
 
 async function stopOwnedDaemon(record, { graceMs = STOP_TIMEOUT_MS, allowForce = true } = {}) {
@@ -449,31 +514,47 @@ async function leaveDeadSocketFile(sockPath) {
     ['-e', "const net=require('net');const s=net.createServer();s.listen(process.argv[1],()=>{process.stdout.write('READY\\n');});setTimeout(()=>{},30000);", sockPath],
     { stdio: ['ignore', 'pipe', 'pipe'] },
   );
-  await new Promise((resolve, reject) => {
-    let out = '';
-    let err = '';
-    const timer = setTimeout(() => reject(new Error(`dead socket helper timeout: ${err}`)), 15000);
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (d) => {
-      out += d;
-      if (out.includes('READY')) {
-        clearTimeout(timer);
-        resolve();
-      }
-    });
-    child.stderr.on('data', (d) => { err += d; });
-    child.once('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`dead socket helper exited early (${code}): ${err}`));
+  let exited = false;
+  const exitPromise = new Promise((resolve) => {
+    child.once('exit', () => {
+      exited = true;
+      resolve();
     });
   });
-  const sockId = readSocketId(sockPath);
-  assert.ok(sockId && sockId.isSocket, 'dead socket helper must bind Unix socket');
-  child.kill('SIGKILL');
-  await new Promise((resolve) => child.once('exit', resolve));
-  assert.ok(fs.existsSync(sockPath), 'SIGKILLed socket helper should leave stale socket file');
-  return { deadPid: child.pid, sockId };
+  try {
+    await new Promise((resolve, reject) => {
+      let out = '';
+      let err = '';
+      let settled = false;
+      const finish = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(val);
+      };
+      const timer = setTimeout(() => finish(reject, new Error(`dead socket helper timeout: ${err}`)), 15000);
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (d) => {
+        out += d;
+        if (out.includes('READY')) finish(resolve);
+      });
+      child.stderr.on('data', (d) => { err += d; });
+      child.once('error', (e) => finish(reject, e));
+      child.once('exit', (code) => finish(reject, new Error(`dead socket helper exited early (${code}): ${err}`)));
+    });
+    const sockId = readSocketId(sockPath);
+    assert.ok(sockId && sockId.isSocket, 'dead socket helper must bind Unix socket');
+    child.kill('SIGKILL');
+    await exitPromise;
+    assert.ok(fs.existsSync(sockPath), 'SIGKILLed socket helper should leave stale socket file');
+    return { deadPid: child.pid, sockId };
+  } finally {
+    if (!exited && child.pid) {
+      try { child.kill('SIGKILL'); } catch {}
+      await Promise.race([exitPromise, sleep(2000)]);
+    }
+  }
 }
 
 function buildLargeSyntheticSource(bars, bpm) {
@@ -573,7 +654,9 @@ try {
   assert.equal(s2bStop.wasRunning, false, 'dead socket stop must report wasRunning: false');
   const staleLiveB = await startFreshDaemon(staleSock, 'stale-replaced-b');
   ownedRecords.push(staleLiveB);
-  assert.notEqual(staleLiveB.socketId.ino, deadSock.sockId.ino, 'fresh daemon must replace leftover dead socket');
+  // Filesystems can immediately reuse the unlinked inode. startFreshDaemon
+  // checks that the new socket answers with the newly launched daemon's PID.
+  assert.equal(verifyDaemonIdentity(staleLiveB).owned, true, 'replacement must be the owned daemon');
   const staleStopB = await stopOwnedDaemon(staleLiveB, { allowForce: false });
   assert.equal(staleStopB.exited, true, 'stale-replaced-b daemon must exit cleanly');
   assert.equal(staleStopB.socketRemoved, true, 'stale-replaced-b socket must be removed');
@@ -597,8 +680,16 @@ try {
   const s2cStop = parseJson(runHemSync(['daemon', 'stop'], staleSock), 'reused-pid stop');
   assert.equal(s2cStop.wasRunning, false, 'reused PID stop must report wasRunning: false');
   assert.equal(isPidAlive(sleeperPid), true, 'daemon stop must NOT kill unrelated process from stale PID file');
-  const fakeOwnership = verifyDaemonIdentity({ sock: staleSock, pid: sleeperPid });
+  const sleeperProc = readProcSnapshot(sleeperPid);
+  const fakeOwnership = verifyDaemonIdentity({
+    sock: staleSock,
+    pid: sleeperPid,
+    startTimeTicks: sleeperProc?.startTimeTicks ?? null,
+  });
   assert.equal(fakeOwnership.owned, false, 'ownership check must reject unrelated process');
+  if (sleeperProc?.startTimeTicks) {
+    assert.match(fakeOwnership.reason, /cmdline|ps args/, `expected argv rejection, got: ${fakeOwnership.reason}`);
+  }
   const staleLiveC = await startFreshDaemon(staleSock, 'stale-replaced-c');
   ownedRecords.push(staleLiveC);
   assert.notEqual(staleLiveC.pid, sleeperPid, 'new daemon pid must not equal sleeper pid');
@@ -634,6 +725,14 @@ try {
   const expectedDurationSec = (LARGE_BARS * 4 * 60) / LARGE_BPM;
   const expectedFrames = Math.round(expectedDurationSec * ENGINE_SR);
   const expectedPcmBytesF32 = expectedFrames * CHANNELS * 4;
+  const exceedsCacheLimit = expectedPcmBytesF32 > MAX_CACHE_BYTES;
+  if (REQUIRE_OVER_CACHE) {
+    assert.equal(
+      exceedsCacheLimit,
+      true,
+      `large workload PCM (${expectedPcmBytesF32} B) must exceed MAX_CACHE_BYTES (${MAX_CACHE_BYTES} B)`,
+    );
+  }
   const expectedWavBytes = 44 + expectedFrames * CHANNELS * 2;
   const outWav = path.join(outDir, 'large.wav');
 
@@ -696,7 +795,7 @@ try {
     expectedDurationSec,
     expectedFrames,
     expectedPcmBytesF32,
-    exceedsCacheLimit: expectedPcmBytesF32 > MAX_CACHE_BYTES,
+    exceedsCacheLimit,
     expectedWavBytes,
     compileWallMs: scriptRes.elapsedMs,
     compileMs: scriptJson.compileMs,
@@ -721,7 +820,7 @@ try {
     frames: expectedFrames,
     wavBytes: wavStat.size,
     pcmMiB: +(expectedPcmBytesF32 / (1024 * 1024)).toFixed(2),
-    exceedsCacheLimit: expectedPcmBytesF32 > MAX_CACHE_BYTES,
+    exceedsCacheLimit,
     renderWallMs: renderRes.elapsedMs,
     hwmAfterKiB: procAfterRender?.vmHwmKiB ?? null,
     stopRpcMs: stopOutcome.stopRpcMs,
