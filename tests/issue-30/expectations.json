@@ -1,0 +1,425 @@
+{
+  "schemaVersion": 1,
+  "engine": {
+    "backend": "Blood",
+    "bloodVersion": "0.0.23",
+    "catalogVersion": 2,
+    "dspVersion": "2.10.0",
+    "hmp2": [
+      1,
+      2
+    ],
+    "hostVersion": "0.1.0",
+    "legacyChannels": 1,
+    "projectChannels": 2,
+    "protocol": 1,
+    "sampleRate": 48000
+  },
+  "v1Legacy": {
+    "metadata": {
+      "title": "Issue 30 V1 Legacy",
+      "tempo": 120,
+      "durationSec": 2,
+      "format": "v1",
+      "events": 12,
+      "tracks": {
+        "bass": 2,
+        "hat": 4,
+        "kick": 2,
+        "lead": 4
+      },
+      "eventsSha256": "644093c74a51a5db4d1c6f77b25987effc71fd97b5f006f8097db66263ef0284"
+    },
+    "nativeMono": {
+      "reportChannels": 1,
+      "reportFrames": 96000,
+      "reportSampleRate": 48000,
+      "wav": {
+        "channels": 1,
+        "sampleRate": 48000,
+        "frames": 96000,
+        "peak": 0.8036,
+        "rms": 0.1439,
+        "endSampleAbs": 0,
+        "dataSha256": "0df27472ae6ab6e6b40a2e8c0bc5fa7ee43b868925a0598db6559e6c94806afe"
+      },
+      "analyze": {
+        "channels": 1,
+        "sampleRate": 48000,
+        "frames": 96000,
+        "durationSec": 2,
+        "peak": 0.8036,
+        "rms": 0.1439,
+        "clippedSamples": 0,
+        "dcOffset": 0.000038,
+        "crestFactorDb": 14.94,
+        "integratedLoudnessLufs": -19.45,
+        "truePeakDb": -1.73,
+        "stereoCorrelation": null
+      }
+    },
+    "browserMonoPreview": {
+      "mode": "wasm",
+      "wav": {
+        "channels": 1,
+        "sampleRate": 48000,
+        "frames": 96000,
+        "peak": 0.8036,
+        "rms": 0.1439,
+        "endSampleAbs": 0,
+        "dataSha256": "61b8d011c8f49bf7f380f168e5d8ce0c7e824542fde72abc1ba1da0adf093222"
+      },
+      "maxDeltaVsNativeLsb": 1
+    }
+  },
+  "hmp2V1": {
+    "metadata": {
+      "title": "Issue 30 HMP2 V1",
+      "tempo": 120,
+      "bars": 1,
+      "durationSec": 2,
+      "format": "v2",
+      "irVersion": 1,
+      "channels": [
+        "kick",
+        "bass",
+        "lead"
+      ],
+      "buses": [],
+      "sends": [
+        "verb",
+        "echo",
+        "cho"
+      ],
+      "patterns": {
+        "beat": {
+          "bars": 1,
+          "notes": 10
+        }
+      },
+      "playlist": [
+        {
+          "bar": 0,
+          "mute": false,
+          "pattern": "beat",
+          "repeat": 1,
+          "transpose": 0
+        }
+      ],
+      "automation": [
+        {
+          "points": 3,
+          "target": "lead.cutoff"
+        },
+        {
+          "points": 2,
+          "target": "bass.gainDb"
+        }
+      ],
+      "totals": {
+        "channels": 3,
+        "clips": 1,
+        "notes": 10
+      },
+      "events": 10,
+      "eventsSha256": "6d324cdaa11537d7e7ee55fc030f78fbfe6c1d242a6a61868be982b7bc40ed42",
+      "ignored": []
+    },
+    "hmp2Layout": {
+      "magic": "HMP2",
+      "version": 1,
+      "flags": 1,
+      "fadeEnabled": true,
+      "bypassComp": false,
+      "denseSamplePlanes": false,
+      "pagedSamplePlanes": false,
+      "totalBytes": 688,
+      "expectedBytes": 688,
+      "frames": 96000,
+      "sampleRate": 48000,
+      "channels": 3,
+      "busCount": 0,
+      "reserved": 0,
+      "events": 10,
+      "automations": 5,
+      "delayCutoffHz": 0,
+      "masterGain": 0.8414,
+      "compThresholdDb": -12,
+      "compRatio": 3,
+      "ceiling": 0.9441,
+      "planSha256": "e10b58722492282f23961b47b7300740ba811ac988a8d24c8f4661b696bcd78a"
+    },
+    "nativeStereoMaster": {
+      "backend": "blood-hmp2",
+      "wav": {
+        "channels": 2,
+        "sampleRate": 48000,
+        "frames": 96000,
+        "peak": 0.4826,
+        "rms": 0.1073,
+        "endSampleAbs": 0,
+        "dataSha256": "5ae9f0dd2129fa7b2040f2918f8861e2cc2ab36c416ff8ee1935ce5c4be6982c",
+        "maxLrDiff": 0.3087,
+        "correlation": 0.7719
+      },
+      "analyze": {
+        "channels": 2,
+        "sampleRate": 48000,
+        "frames": 96000,
+        "durationSec": 2,
+        "peak": 0.4826,
+        "rms": 0.1073,
+        "clippedSamples": 0,
+        "dcOffset": 0.000134,
+        "crestFactorDb": 13.06,
+        "integratedLoudnessLufs": -17.66,
+        "truePeakDb": -6.33,
+        "stereoCorrelation": 0.7719
+      },
+      "maxDeltaVsWasmLsb": 1
+    },
+    "nativeStereoStem0": {
+      "backend": "blood-hmp2",
+      "wav": {
+        "channels": 2,
+        "sampleRate": 48000,
+        "frames": 96000,
+        "peak": 0.2534,
+        "rms": 0.0677,
+        "endSampleAbs": 0,
+        "dataSha256": "2e045a5bbe8ad59e14290a1d73e6e11a5d83cc7b858bbcea8995c2b3145e7841",
+        "maxLrDiff": 0,
+        "correlation": 1
+      },
+      "maxDeltaVsWasmLsb": 1
+    },
+    "browserMonoPreview": {
+      "mode": "wasm",
+      "wav": {
+        "channels": 1,
+        "sampleRate": 48000,
+        "frames": 96000,
+        "peak": 0.648,
+        "rms": 0.143,
+        "endSampleAbs": 0,
+        "dataSha256": "c28581773b21128b8ad6896bac6e1dc8b36cc91d5a296ad57e611615ea180466"
+      }
+    }
+  },
+  "hmp2V2": {
+    "metadata": {
+      "title": "Issue 30 HMP2 V2",
+      "tempo": 120,
+      "bars": 2,
+      "durationSec": 4,
+      "format": "v2",
+      "irVersion": 1,
+      "channels": [
+        "kick",
+        "hat",
+        "pad",
+        "lead"
+      ],
+      "buses": [
+        "group",
+        "drums"
+      ],
+      "sends": [
+        "verb",
+        "echo"
+      ],
+      "patterns": {
+        "groove": {
+          "bars": 1,
+          "notes": 15
+        }
+      },
+      "playlist": [
+        {
+          "bar": 0,
+          "mute": false,
+          "pattern": "groove",
+          "repeat": 2,
+          "transpose": 0
+        }
+      ],
+      "automation": [
+        {
+          "points": 3,
+          "target": "pad.cutoff"
+        },
+        {
+          "points": 2,
+          "target": "lead.pan"
+        }
+      ],
+      "totals": {
+        "channels": 4,
+        "clips": 1,
+        "notes": 15
+      },
+      "events": 30,
+      "eventsSha256": "dd6533dda702bdf55d877e88b0f80d23bdb6ebfed2bda2c2787c6cbc5a3aaa05",
+      "ignored": []
+    },
+    "hmp2Layout": {
+      "magic": "HMP2",
+      "version": 2,
+      "flags": 1,
+      "fadeEnabled": true,
+      "bypassComp": false,
+      "denseSamplePlanes": false,
+      "pagedSamplePlanes": false,
+      "totalBytes": 1584,
+      "expectedBytes": 1584,
+      "frames": 192000,
+      "sampleRate": 48000,
+      "channels": 4,
+      "busCount": 2,
+      "reserved": 0,
+      "events": 30,
+      "automations": 5,
+      "delayCutoffHz": 3200,
+      "masterGain": 0.8913,
+      "compThresholdDb": -12,
+      "compRatio": 3,
+      "ceiling": 0.8913,
+      "planSha256": "17bb3ebb589f660ffb8ad73b0b88e1d8f8f2760cc46296ca03feb0356eb7f27a",
+      "channelExts": [
+        {
+          "bus": 0,
+          "attack": -1,
+          "decay": -1,
+          "sustain": -1,
+          "release": -1,
+          "delay": 0,
+          "delayFeedback": 0.35,
+          "delayMix": 0.3
+        },
+        {
+          "bus": 0,
+          "attack": -1,
+          "decay": -1,
+          "sustain": -1,
+          "release": -1,
+          "delay": 0,
+          "delayFeedback": 0.35,
+          "delayMix": 0.3
+        },
+        {
+          "bus": 1,
+          "attack": 0.08,
+          "decay": 0.3,
+          "sustain": 0.55,
+          "release": 0.4,
+          "delay": 0.25,
+          "delayFeedback": 0.28,
+          "delayMix": 0.22
+        },
+        {
+          "bus": null,
+          "attack": 0.01,
+          "decay": 0.25,
+          "sustain": 0.4,
+          "release": 0.3,
+          "delay": 0.18,
+          "delayFeedback": 0.3,
+          "delayMix": 0.2
+        }
+      ],
+      "buses": [
+        {
+          "parent": 1,
+          "compEnabled": true,
+          "gain": 0.8414,
+          "pan": -0.25,
+          "compThreshDb": -14,
+          "compRatio": 3.5,
+          "cutoffHz": 4500,
+          "drive": 0.15
+        },
+        {
+          "parent": null,
+          "compEnabled": false,
+          "gain": 0.8913,
+          "pan": 0.15,
+          "compThreshDb": 0,
+          "compRatio": 1,
+          "cutoffHz": 0,
+          "drive": 0
+        }
+      ]
+    },
+    "nativeStereoMaster": {
+      "backend": "blood-hmp2",
+      "wav": {
+        "channels": 2,
+        "sampleRate": 48000,
+        "frames": 192000,
+        "peak": 0.4796,
+        "rms": 0.0875,
+        "endSampleAbs": 0,
+        "dataSha256": "a7fe17ec9a0a79133502fe90263bd4bdc5a0485aa2ae4aaf76feb974377fb58b",
+        "maxLrDiff": 0.2608,
+        "correlation": 0.8375
+      },
+      "analyze": {
+        "channels": 2,
+        "sampleRate": 48000,
+        "frames": 192000,
+        "durationSec": 4,
+        "peak": 0.4796,
+        "rms": 0.0875,
+        "clippedSamples": 0,
+        "dcOffset": 0.000298,
+        "crestFactorDb": 14.78,
+        "integratedLoudnessLufs": -19.11,
+        "truePeakDb": -6.38,
+        "stereoCorrelation": 0.8375
+      },
+      "maxDeltaVsWasmLsb": 1
+    },
+    "nativeStereoStem0": {
+      "backend": "blood-hmp2",
+      "wav": {
+        "channels": 2,
+        "sampleRate": 48000,
+        "frames": 192000,
+        "peak": 0.2037,
+        "rms": 0.0421,
+        "endSampleAbs": 0,
+        "dataSha256": "7285772d5d532c2c6f69a9e6382428aaaf14e22987e33c951da358e17af2b060",
+        "maxLrDiff": 0.0684,
+        "correlation": 1
+      },
+      "maxDeltaVsWasmLsb": 1
+    },
+    "browserMonoPreview": {
+      "mode": "wasm",
+      "wav": {
+        "channels": 1,
+        "sampleRate": 48000,
+        "frames": 192000,
+        "peak": 0.6397,
+        "rms": 0.1455,
+        "endSampleAbs": 0,
+        "dataSha256": "58aa331edb87f0fc4e597829931ed1271ad8626b58a4047f6eb44442e57616ab"
+      }
+    }
+  },
+  "browserLivePreview": {
+    "browser": "chromium",
+    "title": "Issue 30 HMP2 V2",
+    "tempo": 120,
+    "durationSec": 4,
+    "events": 30,
+    "irBars": 2,
+    "irChannels": 4,
+    "irBuses": 2,
+    "pcmFrames": 192000,
+    "peak": 0.6397,
+    "rms": 0.1455,
+    "endSampleAbs": 0,
+    "pcm16Sha256": "58aa331edb87f0fc4e597829931ed1271ad8626b58a4047f6eb44442e57616ab"
+  }
+}
