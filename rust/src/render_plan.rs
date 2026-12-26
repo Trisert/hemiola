@@ -1068,6 +1068,83 @@ pub fn pack_project(ir: &Value) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+pub fn phase_preserving_info() -> Value {
+    json!({
+        "samplerKey": "spectral",
+        "extension": ".s16le",
+        "format": "headerless mono 48 kHz signed PCM16 little-endian (.s16le)",
+        "sampleRate": 48_000,
+        "channels": 1,
+        "encoding": "s16le",
+        "requiresSourceAudio": true,
+        "independentSynthesis": false,
+        "description": "Phase-preserving STFT processing of supplied mono 48 kHz PCM16LE audio; requires source audio and is not independent instrumental synthesis.",
+        "pathPolicy": "relative regular file under sampleRoot; normal path components only; no traversal, absolute paths, or symlinks; bare \".s16le\" rejected",
+        "allowedKeys": ["spectral", "floor", "cutoffHz"],
+        "rejectedKeys": ["side", "noise", "width", "tilt", "gain"],
+        "params": {
+            "floor": {
+                "default": 0.2,
+                "range": [0.0, 10.0],
+                "bypass": 0.0,
+                "description": "Wiener-like spectral power gate p / (p + floor); 0 bypasses gating"
+            },
+            "cutoffHz": {
+                "default": 11_200.0,
+                "range": [100.0, 24_000.0],
+                "note": "0 is rejected by validation; 24000 Hz still attenuates Nyquist by 1/sqrt(2) (~-3 dB)"
+            }
+        },
+        "gain": {
+            "source": "single trigger event gain (vel * clipGain * accent, optionally modified by groove.humanizeGain)",
+            "range": [0.0, 1.25],
+            "scale": "linear",
+            "samplerGainKey": false
+        },
+        "trigger": {
+            "count": 1,
+            "note": "C4",
+            "freqHz": 261.62558,
+            "freqToleranceHz": 0.05,
+            "tuneSemitones": 0.0,
+            "lengthSemantics": "event frame sets start offset; output length = min(assetFrames, eventFrames, projectFrames - start)"
+        },
+        "synthMix": 0.0,
+        "stft": {
+            "fftSize": 2048,
+            "hopSize": 256,
+            "window": "periodic Hann",
+            "overlapSum": 3.0,
+            "prePostRoll": true
+        },
+        "limits": {
+            "minBytes": 2,
+            "byteAlignment": 2,
+            "maxBytes": 64_000_000,
+            "maxAssetFrames": 32_000_000,
+            "maxProjectSpectralFrames": 64_000_000
+        },
+        "distinctionFromHsp1": {
+            "hsp1": {
+                "extension": ".hsp",
+                "containsWaveform": false,
+                "synthesis": "additive sinusoidal partial resynthesis (up to 48 partials/row) plus 8 stochastic residual envelopes",
+                "allowedKeys": ["spectral", "side", "noise", "width", "tilt"],
+                "maxBytes": 25_165_824,
+                "maxRows": 90_000,
+                "params": {
+                    "side": ["left", "right"],
+                    "noise": {"default": 0.6, "range": [0.0, 2.0]},
+                    "width": {"default": 0.65, "range": [0.0, 1.0]},
+                    "tilt": {"default": 0.0, "range": [-3.0, 3.0]}
+                }
+            },
+            "summary": "HSP1 (.hsp) stores tracked sinusoidal partials and 8 residual envelopes with no waveform data (additive resynthesis). Phase-preserving .s16le processes supplied PCM16LE audio with STFT filtering and requires source audio."
+        },
+        "validationStage": "song_validate checks syntax, IR schema, and capabilities metadata. Asset existence, path containment, symlinks, byte length, allowed keys, floor/cutoffHz ranges, and trigger constraints are enforced during render-plan packing/loading (hem pack, hem render, song_render)."
+    })
+}
+
 pub fn capabilities(ir: &Value) -> Value {
     let resolved = crate::instruments::resolve(ir).ok();
     let ir = resolved.as_ref().unwrap_or(ir);
@@ -1247,6 +1324,7 @@ pub fn capabilities(ir: &Value) -> Value {
         },
         "supported": [
             "16 base instruments, 96 variants, 7 acoustic instruments, HSP1 additive resynthesis, SF2, SFZ regions, convolution, expression (articulation, phrasing, sampler vibrato), PCM16 WAV sample zones, slices, loops, reverse and synthMix",
+            "phase-preserving .s16le STFT processing of supplied mono 48 kHz PCM16LE audio (floor, cutoffHz; distinct from HSP1 additive resynthesis)",
             "channel ADSR and echo, nested stereo buses with lowpass, drive and compressor",
             "channel mute/solo/gain/pan/macros/cutoff/resonance/tune/sends",
             "playlist repeat/transpose/gain/mute and deterministic bridge-compatible groove (swing/humanize/humanizeGain/accent)",
@@ -1255,6 +1333,7 @@ pub fn capabilities(ir: &Value) -> Value {
             "master gainDb/ceilingDb/comp threshDb/ratio/bypass/fade",
             "automation gain/gainDb/pan/cutoff/resonance/brightness/space/punch/drive/sends/master/send FX with linear/exp/step ramps"
         ],
+        "phasePreserving": phase_preserving_info(),
         "ignored": ignored
     })
 }
@@ -1556,5 +1635,40 @@ mod tests {
         assert_eq!(rd_u32(&buf, echo_off + 16), 384_000);
         assert_eq!(rd_u32(&buf, echo_off + 16 + 4), 0);
         assert_eq!(buf[echo_off + 16 + 15], 2);
+    }
+
+    #[test]
+    fn capabilities_exposes_phase_preserving_contract() {
+        let ir = json!({
+            "irVersion": 1,
+            "meta": {"title": "pp", "tempo": 120, "bars": 1, "durationSec": 1.0},
+            "channels": [{"id": "c", "preset": "bell"}],
+            "patterns": {},
+            "playlist": [],
+            "automation": []
+        });
+        let caps = capabilities(&ir);
+        let pp = &caps["phasePreserving"];
+        assert_eq!(pp["extension"], ".s16le");
+        assert_eq!(pp["sampleRate"], 48_000);
+        assert_eq!(pp["channels"], 1);
+        assert_eq!(pp["requiresSourceAudio"], true);
+        assert_eq!(pp["independentSynthesis"], false);
+        assert_eq!(pp["allowedKeys"], json!(["spectral", "floor", "cutoffHz"]));
+        assert_eq!(pp["params"]["floor"]["default"], 0.2);
+        assert_eq!(pp["params"]["floor"]["range"], json!([0.0, 10.0]));
+        assert_eq!(pp["params"]["cutoffHz"]["default"], 11_200.0);
+        assert_eq!(pp["params"]["cutoffHz"]["range"], json!([100.0, 24_000.0]));
+        assert_eq!(pp["gain"]["range"], json!([0.0, 1.25]));
+        assert_eq!(pp["gain"]["samplerGainKey"], false);
+        assert_eq!(pp["limits"]["maxBytes"], 64_000_000);
+        assert_eq!(pp["limits"]["maxAssetFrames"], 32_000_000);
+        assert_eq!(pp["limits"]["maxProjectSpectralFrames"], 64_000_000);
+        assert_eq!(pp["stft"]["fftSize"], 2048);
+        assert_eq!(pp["stft"]["hopSize"], 256);
+        assert_eq!(pp["stft"]["overlapSum"], 3.0);
+        assert_eq!(pp["distinctionFromHsp1"]["hsp1"]["extension"], ".hsp");
+        assert_eq!(pp["distinctionFromHsp1"]["hsp1"]["containsWaveform"], false);
+        assert_eq!(pp["distinctionFromHsp1"]["hsp1"]["maxBytes"], 25_165_824);
     }
 }
