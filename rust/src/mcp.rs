@@ -350,7 +350,7 @@ fn tools() -> Value {
         },
         {
             "name": "engine_info",
-            "description": "Inspect local engine capabilities and metadata (including additive phasePreserving .s16le STFT format, gain/floor/cutoff limits, source requirement, and HSP1 distinction), plus daemon ping status and compatibility.",
+            "description": "Inspect local engine capabilities and metadata (including phasePreserving .s16le STFT format, gain/floor/cutoff limits, source requirement, and HSP1 distinction), plus daemon ping status and compatibility.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {

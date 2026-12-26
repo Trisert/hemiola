@@ -1141,7 +1141,7 @@ pub fn phase_preserving_info() -> Value {
             },
             "summary": "HSP1 (.hsp) stores tracked sinusoidal partials and 8 residual envelopes with no waveform data (additive resynthesis). Phase-preserving .s16le processes supplied PCM16LE audio with STFT filtering and requires source audio."
         },
-        "validationStage": "song_validate checks syntax, IR schema, and capabilities metadata. Asset existence, path containment, symlinks, byte length, allowed keys, floor/cutoffHz ranges, and trigger constraints are enforced during render-plan packing/loading (hem pack, hem render, song_render)."
+        "validationStage": "song_validate and song_script pack v2 plans and validate assets, paths, byte length, keys, parameter ranges and triggers. song_render reloads the assets and checks them again."
     })
 }
 

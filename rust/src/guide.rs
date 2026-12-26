@@ -119,8 +119,8 @@ It requires source audio and is NOT independent instrumental synthesis.
   max 24 MiB / 25,165,824 bytes, max 90,000 rows) and 8 stochastic residual envelopes with NO
   waveform data. Keys: spectral, side (left|right), noise (0..2, default 0.6), width (0..1, default
   0.65), tilt (-3..3, default 0).
-- Validation stage: song_validate checks syntax/IR/capabilities (see engine_info.phasePreserving);
-  asset files, keys, ranges, symlinks, and triggers are enforced during hem pack / hem render / song_render.
+- song_validate and song_script pack v2 plans and check the files, keys, ranges, paths and
+  triggers. song_render reloads assets, so changing a file can invalidate a previously valid session.
 
 ## Arrangement & QA
 - Vary sections (slowcat/arrange/rep/silence) and use different gains/patterns across the arc; avoid repeating one loop unchanged for the whole track.
@@ -221,8 +221,11 @@ Command: hem mcp (stdio, newline-delimited JSON-RPC 2.0). The daemon auto-starts
 
 Tools:
 - session_list {} -> warm sessions
-- engine_info {} -> local capabilities (including additive phasePreserving .s16le format, gain/floor/cutoff limits, source requirement, and HSP1 distinction) + daemon ping compatibility
-- song_validate {source, strict?} -> compile/IR/capabilities validation without mutating sessions (asset files, keys, ranges, symlinks, and triggers are checked during pack/render)
+- engine_info {} -> local capabilities (including phasePreserving .s16le format, gain/floor/cutoff limits, source requirement, and HSP1 distinction) + daemon ping compatibility
+- song_validate {source, strict?} -> compile and validate the plan and its assets without mutating sessions
+- sampleCache.spectral reports loads, assetHits, built/reused planes, transforms, transformHits,
+  loadMs, renderMs and residentBytes. Counters reset per daemon request; the 64 MiB transform
+  cache skips larger segments and stores at most 64 entries.
 - song_status {name?} -> current song/session status + snapshots
 - song_source {name?} -> current PsychoScript source
 - song_inspect {name?, view?: summary|channels|events|source, channel?, bar?, bars?, find?, limit?, offset?} -> compact revision and selection (bars from 0)

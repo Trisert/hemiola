@@ -223,13 +223,16 @@ try {
 }
 
 const results = {
-  hemBin,
   discovery: {},
   valid: {},
   malformedPackCases: [],
-  mcpMalformedRender: {},
+  mcpMalformedScript: {},
 };
 
+const launch = runHem(['daemon','start']);
+assert.equal(launch.status, 0, launch.stderr);
+const owner = JSON.parse(launch.stdout);
+assert.ok(owner.started && owner.sock === sockPath && owner.pid > 0);
 const mcp = startMcp();
 try {
   const init = await mcp.request('initialize', {
@@ -314,13 +317,29 @@ try {
   assert.ok(fs.existsSync(validWav), 'valid WAV created');
   assert.ok(renderedValid.payload.peak > 0.05, `valid render peak too low: ${renderedValid.payload.peak}`);
   results.valid.renderPeak = renderedValid.payload.peak;
+  const cold = appliedValid.payload.sampleCache.spectral;
+  const warm = renderedValid.payload.sampleCache.spectral;
+  assert.equal(cold.transforms, 1);
+  assert.equal(warm.transforms, 0);
+  assert.equal(warm.reused, 1);
+  fs.writeFileSync(tonePath, makeToneS16le(4800, 660, 0.5));
+  const changed = await mcp.callTool('song_render', { out: path.join(outDir,'changed.wav') });
+  assert.equal(changed.isError, false, JSON.stringify(changed.payload));
+  assert.equal(changed.payload.sampleCache.spectral.transforms, 1);
+  assert.ok(!fs.readFileSync(validWav).equals(fs.readFileSync(path.join(outDir,'changed.wav'))));
+  results.cache = {cold, warm, changed: changed.payload.sampleCache.spectral};
+  fs.writeFileSync(tonePath, Buffer.alloc(3));
+  const invalid = await mcp.callTool('song_render', {out:path.join(outDir,'invalid.wav')});
+  assert.equal(invalid.isError, true);
+  assert.match(JSON.stringify(invalid.payload), /invalid mono PCM16 length/i);
+  fs.writeFileSync(tonePath, makeToneS16le());
 
-  // Verify song_validate boundary: compile/IR validation succeeds for missing asset (enforcement is at pack/render).
+  // v2 compilation includes plan packing even without a render.
   const missingSrc = makeProjectSource({ sampler: { spectral: 'missing.s16le' } });
   const valMissing = await mcp.callTool('song_validate', { source: missingSrc, strict: true });
-  assert.equal(valMissing.isError, false, 'song_validate only validates syntax/IR/capabilities');
-  assert.equal(valMissing.payload.ok, true);
-  results.discovery.songValidateIsCompileStageOnly = true;
+  assert.equal(valMissing.isError, true);
+  assert.match(JSON.stringify(valMissing.payload), /not a spectral file/i);
+  results.discovery.songValidateChecksAssets = true;
 
   // Malformed assets & parameters through real hem pack --strict (spectral::load & spectral::render).
   const cases = [
@@ -377,7 +396,7 @@ try {
     results.malformedPackCases.push({ name: c.name, rejected: true });
   }
 
-  // Malformed assets through actual MCP song_script + song_render must return isError: true.
+  // Reject malformed sources before mutating the session.
   for (const [label, sampler, expect] of [
     ['odd_s16le', { spectral: 'odd.s16le' }, /invalid mono PCM16 length/i],
     ['traversal', { spectral: '../escape.s16le' }, /invalid spectral path/i],
@@ -386,11 +405,9 @@ try {
   ]) {
     const src = makeProjectSource({ sampler });
     const scriptRes = await mcp.callTool('song_script', { source: src });
-    assert.equal(scriptRes.isError, false, `MCP song_script (${label}) failed unexpectedly: ${JSON.stringify(scriptRes.payload)}`);
-    const renderRes = await mcp.callTool('song_render', { out: path.join(outDir, `bad-${label}.wav`) });
-    assert.equal(renderRes.isError, true, `MCP song_render (${label}) should fail`);
-    assert.match(JSON.stringify(renderRes.payload), expect, `MCP song_render (${label}) error mismatch`);
-    results.mcpMalformedRender[label] = true;
+    assert.equal(scriptRes.isError, true, `MCP song_script (${label}) should fail`);
+    assert.match(JSON.stringify(scriptRes.payload), expect, `MCP song_script (${label}) error mismatch`);
+    results.mcpMalformedScript[label] = true;
   }
 
   if (process.env.OUT_JSON) {
@@ -401,21 +418,18 @@ try {
       ok: true,
       symlinkTested: symlinkCreated,
       malformedPackCases: results.malformedPackCases.length,
-      mcpMalformedRenderCases: Object.keys(results.mcpMalformedRender).length,
+      mcpMalformedScriptCases: Object.keys(results.mcpMalformedScript).length,
+      cache: results.cache,
       validRenderPeak: results.valid.renderPeak,
     }),
   );
 } finally {
   mcp.close();
-  try {
-    runHem(['daemon', 'stop']);
-  } catch {}
-  for (const f of [sockPath, `${sockPath}.pid`, `${sockPath}.log`]) {
-    try {
-      fs.unlinkSync(f);
-    } catch {}
-  }
-  try {
-    fs.rmSync(workDir, { recursive: true, force: true });
-  } catch {}
+  const status = JSON.parse(runHem(['daemon','status']).stdout);
+  assert.equal(status.pid, owner.pid, `Daemon identity changed; retaining ${workDir}`);
+  const stop = runHem(['daemon','stop']);
+  assert.equal(stop.status, 0, stop.stderr);
+  assert.equal(JSON.parse(stop.stdout).stopped, true);
+  assert.equal(JSON.parse(runHem(['daemon','status']).stdout).running, false);
+  fs.rmSync(workDir, { recursive: true, force: true });
 }
