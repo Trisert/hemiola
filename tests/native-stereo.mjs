@@ -182,8 +182,9 @@ function referenceStereoPcm16({ frames, channels, master }) {
   // 1-pole 110 Hz high-pass sidechain coefficients (tau = 1 / (2*pi*110)) and
   // ballistics (10 ms attack / 120 ms release at 48 kHz).
   const hpCoeff = 0.985704;
-  const atkCoeff = 0.9979188;
-  const relCoeff = 0.9998264;
+  // The recursive envelope retains the coefficient rounding across many frames.
+  const atkCoeff = Math.fround(0.9979188);
+  const relCoeff = Math.fround(0.9998264);
   const dbPerOctave = 20 * Math.LOG10E * Math.LN2;
 
   let hpL = 0;
@@ -231,7 +232,7 @@ function referenceStereoPcm16({ frames, channels, master }) {
         targetGr = (-slope * (u * u)) / 12;
       }
       const coeff = targetGr < grDb ? atkCoeff : relCoeff;
-      grDb = denormZero(targetGr + coeff * (grDb - targetGr));
+      grDb = denormZero(Math.fround(targetGr + Math.fround(coeff * Math.fround(grDb - targetGr))));
       const compGain = Math.pow(2, grDb / dbPerOctave);
       outL *= compGain;
       outR *= compGain;
