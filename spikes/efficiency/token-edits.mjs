@@ -50,13 +50,7 @@ async function loadTokenizer(encoding, explicitDir) {
   if (!/^[a-z0-9_]+$/i.test(safeEnc)) {
     throw new Error(`Invalid encoding name: ${encoding}`);
   }
-  const searchDirs = [];
-  if (explicitDir) searchDirs.push(explicitDir);
-  if (process.env.NODE_PATH) {
-    for (const d of process.env.NODE_PATH.split(path.delimiter)) {
-      if (d) searchDirs.push(d);
-    }
-  }
+  const nodePathDirs = (process.env.NODE_PATH || '').split(path.delimiter).filter(Boolean);
 
   let liteMod;
   let ranksMod;
@@ -72,39 +66,51 @@ async function loadTokenizer(encoding, explicitDir) {
     return { l, r, v };
   };
 
-  try {
-    const req = createRequire(import.meta.url);
-    const pkgPath = path.resolve(path.dirname(req.resolve('js-tiktoken/lite')), '../package.json');
-    const loaded = await tryImport('js-tiktoken/lite', `js-tiktoken/ranks/${safeEnc}`, pkgPath);
-    liteMod = loaded.l;
-    ranksMod = loaded.r;
-    version = loaded.v;
-  } catch {
-    let found = false;
-    for (const dir of searchDirs) {
-      const pkgRoot = path.join(dir, 'js-tiktoken');
-      const pkgPath = path.join(pkgRoot, 'package.json');
-      const litePath = path.join(pkgRoot, 'dist/lite.js');
-      const ranksPath = path.join(pkgRoot, `dist/ranks/${safeEnc}.js`);
-      if (fs.existsSync(pkgPath) && fs.existsSync(litePath) && fs.existsSync(ranksPath)) {
-        const loaded = await tryImport(
-          pathToFileURL(litePath).href,
-          pathToFileURL(ranksPath).href,
-          pkgPath,
-        );
-        liteMod = loaded.l;
-        ranksMod = loaded.r;
-        version = loaded.v;
-        found = true;
-        break;
+  const tryImportFromDir = async (dir) => {
+    const pkgRoot = path.join(dir, 'js-tiktoken');
+    const pkgPath = path.join(pkgRoot, 'package.json');
+    const litePath = path.join(pkgRoot, 'dist/lite.js');
+    const ranksPath = path.join(pkgRoot, `dist/ranks/${safeEnc}.js`);
+    if (fs.existsSync(pkgPath) && fs.existsSync(litePath) && fs.existsSync(ranksPath)) {
+      return tryImport(pathToFileURL(litePath).href, pathToFileURL(ranksPath).href, pkgPath);
+    }
+    return null;
+  };
+
+  let loaded = null;
+  if (explicitDir) {
+    loaded = await tryImportFromDir(explicitDir);
+    if (!loaded) {
+      throw new Error(`js-tiktoken (encoding ${safeEnc}) not found in explicit directory: ${explicitDir}`);
+    }
+  } else {
+    let primaryErr = null;
+    try {
+      const req = createRequire(import.meta.url);
+      const pkgPath = path.resolve(path.dirname(req.resolve('js-tiktoken/lite')), '../package.json');
+      loaded = await tryImport('js-tiktoken/lite', `js-tiktoken/ranks/${safeEnc}`, pkgPath);
+    } catch (err) {
+      if (err?.code !== 'MODULE_NOT_FOUND' && err?.code !== 'ERR_MODULE_NOT_FOUND') {
+        throw err;
+      }
+      primaryErr = err;
+    }
+    if (!loaded) {
+      for (const dir of nodePathDirs) {
+        loaded = await tryImportFromDir(dir);
+        if (loaded) break;
       }
     }
-    if (!found) {
+    if (!loaded) {
+      const detail = primaryErr?.message ? ` (${primaryErr.message})` : '';
       throw new Error(
-        `js-tiktoken (encoding ${safeEnc}) not found. Provide it via node_modules, NODE_PATH, JS_TIKTOKEN_DIR, or --tiktoken-dir.`,
+        `js-tiktoken (encoding ${safeEnc}) not found. Provide it via node_modules, NODE_PATH, JS_TIKTOKEN_DIR, or --tiktoken-dir.${detail}`,
       );
     }
   }
+  liteMod = loaded.l;
+  ranksMod = loaded.r;
+  version = loaded.v;
 
   const encoder = new liteMod.Tiktoken(ranksMod.default ?? ranksMod);
   return {
@@ -309,7 +315,18 @@ class McpClient {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.stderr = '';
+    this.exitError = null;
+    this.closed = false;
     this.proc.stderr.on('data', (d) => { this.stderr += d.toString(); });
+    this.proc.stdin.on('error', () => {});
+    this.proc.on('error', (err) => {
+      this._failPending(new Error(`hem mcp error: ${err.message}`));
+    });
+    this.proc.on('exit', (code, signal) => {
+      if (!this.closed) {
+        this._failPending(new Error(`hem mcp exited unexpectedly (code=${code}, signal=${signal}): ${this.stderr.slice(0, 400)}`));
+      }
+    });
     this.rl = readline.createInterface({ input: this.proc.stdout });
     this.pending = new Map();
     this.nextId = 1;
@@ -326,7 +343,20 @@ class McpClient {
     });
   }
 
+  _failPending(err) {
+    this.exitError ??= err;
+    for (const [id, { reject, timer }] of this.pending) {
+      clearTimeout(timer);
+      this.pending.delete(id);
+      reject(err);
+    }
+  }
+
   async rpc(method, params = {}, timeoutMs = 30000) {
+    if (this.exitError) throw this.exitError;
+    if (this.proc.exitCode !== null || this.proc.signalCode !== null) {
+      throw new Error(`hem mcp is not running (code=${this.proc.exitCode}, signal=${this.proc.signalCode})`);
+    }
     const id = this.nextId++;
     const line = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
     return new Promise((resolve, reject) => {
@@ -334,7 +364,7 @@ class McpClient {
         this.pending.delete(id);
         reject(new Error(`MCP timeout (${timeoutMs}ms): ${method}`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, timer });
+      this.pending.set(id, { resolve, reject, timer });
       this.proc.stdin.write(line);
     });
   }
@@ -375,15 +405,30 @@ class McpClient {
   }
 
   async close() {
+    this.closed = true;
     this.rl.close();
-    this.proc.stdin.end();
-    await new Promise((resolve) => {
+    if (this.proc.exitCode !== null || this.proc.signalCode !== null) return;
+    const waitExit = (ms) => new Promise((resolve) => {
+      if (this.proc.exitCode !== null || this.proc.signalCode !== null) {
+        resolve(true);
+        return;
+      }
       const timer = setTimeout(() => {
-        try { this.proc.kill('SIGTERM'); } catch {}
-        resolve();
-      }, 3000);
-      this.proc.once('exit', () => { clearTimeout(timer); resolve(); });
+        this.proc.removeListener('exit', onExit);
+        resolve(false);
+      }, ms);
+      const onExit = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      this.proc.once('exit', onExit);
     });
+    this.proc.stdin.end();
+    if (await waitExit(3000)) return;
+    try { this.proc.kill('SIGTERM'); } catch {}
+    if (await waitExit(2000)) return;
+    try { this.proc.kill('SIGKILL'); } catch {}
+    await waitExit(1000);
   }
 }
 
@@ -486,14 +531,37 @@ async function snapshotSessionState(mcp, hemBin, env, workDir, sessionName, tag)
   };
 }
 
-function makeShortTmpDir() {
-  const candidates = [process.env.TMPDIR, '/tmp/opencode', os.tmpdir()].filter(Boolean);
-  for (const base of candidates) {
-    if (base.length > 50) continue;
-    fs.mkdirSync(base, { recursive: true });
-    return fs.mkdtempSync(path.join(base, 'hem-tok-'));
+function assertEditsObserved(specName, wfName, sourceCalls, edits) {
+  const snippets = sourceCalls.map((c) => {
+    assert(Array.isArray(c.parsed?.items), `${specName}/${wfName}: view='source' missing items`);
+    return c.parsed.items.map((item) => item.text).join('\n');
+  });
+  for (const e of edits) {
+    assert(
+      snippets.some((s) => s.includes(e.find)),
+      `${specName}/${wfName}: edit target was not retrieved by view='source': ${e.find}`,
+    );
   }
-  return fs.mkdtempSync(path.join('/tmp', 'hem-tok-'));
+}
+
+function makeShortTmpDir() {
+  const maxBaseBytes = 60; // leaves room for /hem-tok-XXXXXX/d.sock.launch.lock (< 108 sun_path)
+  const seen = new Set();
+  const candidates = [process.env.TMPDIR, os.tmpdir(), '/tmp'].filter((d) => {
+    if (!d || seen.has(d)) return false;
+    seen.add(d);
+    return Buffer.byteLength(d, 'utf8') <= maxBaseBytes;
+  });
+  let lastErr;
+  for (const base of candidates) {
+    try {
+      if (base !== '/tmp') fs.mkdirSync(base, { recursive: true });
+      return fs.mkdtempSync(path.join(base, 'hem-tok-'));
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw new Error(`Unable to create short temp directory: ${lastErr?.message ?? 'no usable candidate'}`);
 }
 
 async function main() {
@@ -509,9 +577,11 @@ async function main() {
   fs.mkdirSync(workDir, { recursive: true });
   const env = { ...process.env, SB_DAEMON_SOCK: sock, HEMIOLA_SAMPLES: samplesDir };
 
+  let daemonMayBeRunning = false;
   let daemonStarted = false;
   let mcp;
   try {
+    daemonMayBeRunning = true;
     const startOut = JSON.parse(runHem(opts.hemBin, ['daemon', 'start'], env));
     assert(startOut.started === true && startOut.sock === sock, `expected fresh daemon on ${sock}`);
     daemonStarted = true;
@@ -563,9 +633,11 @@ async function main() {
         const { rev, sourceHash } = cSum.parsed;
         wfInspectPatch.push(measureCall(await mcp.callTool('song_inspect', { name, view: 'channels', channel: proj.target.channel, limit: 4 }), tok));
         wfInspectPatch.push(measureCall(await mcp.callTool('song_inspect', { name, view: 'events', channel: proj.target.channel, bar: proj.target.bar, bars: 1, limit: 12 }), tok));
-        wfInspectPatch.push(measureCall(await mcp.callTool('song_inspect', { name, view: 'source', find: proj.target.findTempo, limit: 2 }), tok));
-        wfInspectPatch.push(measureCall(await mcp.callTool('song_inspect', { name, view: 'source', find: proj.target.findChannel, limit: 2 }), tok));
-        wfInspectPatch.push(measureCall(await mcp.callTool('song_inspect', { name, view: 'source', find: proj.target.findNote, limit: 2 }), tok));
+        const sTempo = await mcp.callTool('song_inspect', { name, view: 'source', find: proj.target.findTempo, limit: 2 });
+        const sChan = await mcp.callTool('song_inspect', { name, view: 'source', find: proj.target.findChannel, limit: 2 });
+        const sNote = await mcp.callTool('song_inspect', { name, view: 'source', find: proj.target.findNote, limit: 5 });
+        assertEditsObserved(spec.name, 'inspect_patch', [sTempo, sChan, sNote], proj.edits);
+        wfInspectPatch.push(measureCall(sTempo, tok), measureCall(sChan, tok), measureCall(sNote, tok));
         const cPatch = await mcp.callTool('song_patch', { name, rev, sourceHash, edits: proj.edits });
         assert(cPatch.parsed.applied === true, `${spec.name}: inspect_patch failed`);
         wfInspectPatch.push(measureCall(cPatch, tok));
@@ -578,9 +650,11 @@ async function main() {
         const cSum = await mcp.callTool('song_inspect', { name, view: 'summary' });
         wfInspectSourcePatch.push(measureCall(cSum, tok));
         const { rev, sourceHash } = cSum.parsed;
-        wfInspectSourcePatch.push(measureCall(await mcp.callTool('song_inspect', { name, view: 'source', find: proj.target.findTempo, limit: 2 }), tok));
-        wfInspectSourcePatch.push(measureCall(await mcp.callTool('song_inspect', { name, view: 'source', find: proj.target.findChannel, limit: 2 }), tok));
-        wfInspectSourcePatch.push(measureCall(await mcp.callTool('song_inspect', { name, view: 'source', find: proj.target.findNote, limit: 2 }), tok));
+        const sTempo = await mcp.callTool('song_inspect', { name, view: 'source', find: proj.target.findTempo, limit: 2 });
+        const sChan = await mcp.callTool('song_inspect', { name, view: 'source', find: proj.target.findChannel, limit: 2 });
+        const sNote = await mcp.callTool('song_inspect', { name, view: 'source', find: proj.target.findNote, limit: 5 });
+        assertEditsObserved(spec.name, 'inspect_source_patch', [sTempo, sChan, sNote], proj.edits);
+        wfInspectSourcePatch.push(measureCall(sTempo, tok), measureCall(sChan, tok), measureCall(sNote, tok));
         const cPatch = await mcp.callTool('song_patch', { name, rev, sourceHash, edits: proj.edits });
         assert(cPatch.parsed.applied === true, `${spec.name}: inspect_source_patch failed`);
         wfInspectSourcePatch.push(measureCall(cPatch, tok));
@@ -636,12 +710,19 @@ async function main() {
           { allowError: true },
         );
         const after = (await mcp.callTool('song_inspect', { name, view: 'summary' })).parsed;
-        assert(staleRev.isError && badHash.isError, 'expected guard rejections');
+        assert(
+          staleRev.isError && staleRev.resText.includes('Session changed'),
+          `expected stale rev guard rejection, got: ${staleRev.resText.slice(0, 200)}`,
+        );
+        assert(
+          badHash.isError && badHash.resText.includes('Session changed'),
+          `expected bad sourceHash guard rejection, got: ${badHash.resText.slice(0, 200)}`,
+        );
         assert.equal(after.rev, before.rev, 'rev must not change after rejected patches');
         assert.equal(after.sourceHash, before.sourceHash, 'sourceHash must not change after rejected patches');
         guardChecks = {
-          staleRevRejected: staleRev.isError,
-          badHashRejected: badHash.isError,
+          staleRevRejected: staleRev.isError && staleRev.resText.includes('Session changed'),
+          badHashRejected: badHash.isError && badHash.resText.includes('Session changed'),
           unchangedAfterRejected: after.rev === before.rev && after.sourceHash === before.sourceHash,
         };
       }
@@ -757,25 +838,44 @@ async function main() {
     if (opts.out) writeAtomic(opts.out, encoded);
     process.stdout.write(encoded);
   } finally {
+    let cleanupOk = true;
     if (mcp) await mcp.close();
     if (daemonStarted) {
       const stopRes = spawnSync(opts.hemBin, ['daemon', 'stop'], { cwd: REPO_ROOT, env, encoding: 'utf8', timeout: 10000 });
       if (stopRes.status !== 0) {
-        console.error(`warning: daemon stop failed: ${stopRes.stderr || stopRes.stdout}`);
+        console.error(`warning: daemon stop failed: ${stopRes.error?.message || stopRes.stderr || stopRes.stdout}`);
         process.exitCode = 1;
+        cleanupOk = false;
       }
       const statRes = spawnSync(opts.hemBin, ['daemon', 'status'], { cwd: REPO_ROOT, env, encoding: 'utf8', timeout: 5000 });
-      if (statRes.status === 0) {
+      if (statRes.status !== 0) {
+        console.error(`warning: daemon status failed: ${statRes.error?.message || statRes.stderr || statRes.stdout}`);
+        process.exitCode = 1;
+        cleanupOk = false;
+      } else {
         try {
           if (JSON.parse(statRes.stdout).running !== false) {
             console.error(`warning: daemon still running on ${sock}`);
             process.exitCode = 1;
+            cleanupOk = false;
           }
-        } catch {}
+        } catch (err) {
+          console.error(`warning: daemon status returned invalid JSON: ${err.message}`);
+          process.exitCode = 1;
+          cleanupOk = false;
+        }
       }
+    } else if (daemonMayBeRunning && (fs.existsSync(sock) || fs.existsSync(`${sock}.pid`))) {
+      console.error(`warning: daemon start did not complete cleanly; socket/pid present on ${sock}`);
+      process.exitCode = 1;
+      cleanupOk = false;
     }
     if (!opts.keepTmp) {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      if (cleanupOk) {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } else {
+        console.error(`warning: preserving ${tmpDir} for daemon inspection/cleanup`);
+      }
     }
   }
 }
