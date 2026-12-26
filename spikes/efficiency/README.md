@@ -12,6 +12,12 @@ The order alternates AB/BA. `wall` is monotonic elapsed time (seconds), `cpu` us
 
 `token-edits.mjs` benchmarks selective `song_inspect` + guarded `song_patch` against full-source replacement (`song_source` + `song_validate` + guarded `song_script`, plus a non-strict `full_replace_no_validate` baseline) across three synthetic v2 PsychoScript sizes on a fresh isolated daemon, measuring actual UTF-8 bytes and `js-tiktoken` token counts (wire pretty-printed and compact JSON) and verifying source, compiled events, channel IR, `hem plan --strict`, and packed HMP2 binary equivalence. Run `JS_TIKTOKEN_DIR=/path/to/node_modules HEM_BIN=/path/to/hem node spikes/efficiency/token-edits.mjs [--encoding o200k_base] [--out report.json]`.
 
+## Stereo path diagnostic
+
+Run `node spikes/efficiency/check-stereo-path.mjs plan.hmp2 bounce.wav [startSeconds [durationSeconds]]` on a hard-panned left/right sampler pair. Supply a paged HMP2 v1 plan with no synth events or automation and its matching 48 kHz stereo PCM16 WAV. Each channel must contain signal in the selected window.
+
+The script fits a constant gain per channel and reports the residual relative to the bounce, the peak error in PCM16 units and its absolute time. An exact match has `relativeErrorDb: null` (negative infinity). Filtering and mastering can contribute to the residual. Use `tests/native-stereo.mjs` for the independent mixer regression test.
+
 ## Offline stress profiles
 
 `HEM_BIN=$PWD/rust/target/release/hem cargo run --locked --manifest-path rust/Cargo.toml --example stress -- out/stress` uses a dedicated disposable output directory. It generates 16-second synthetic probes, source files, PCM intermediates and `results.json`. The 257-channel input exercises native rejection. The 16×8 test requests 128 concurrent notes; 2.7 could steal voices above 64.
