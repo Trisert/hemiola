@@ -1,0 +1,1146 @@
+{
+  "issue": 17,
+  "sampleRate": 48000,
+  "compressorModel": {
+    "hpCoeff": 0.985704,
+    "threshDb": -12,
+    "ratio": 3,
+    "attackCoeff": 0.9979188,
+    "releaseCoeff": 0.9998264,
+    "ceilingLinear": 0.9794899854086989
+  },
+  "cases": [
+    {
+      "name": "ctrl_quiet_1k",
+      "category": "control",
+      "flags": {
+        "bypass": 7,
+        "active": 5
+      },
+      "frames": 48000,
+      "windowMs": 10,
+      "bypassPeak": 0.05869,
+      "activePeak": 0.05869,
+      "bypassRmsDb": -27.611,
+      "activeRmsDb": -27.611,
+      "rawRmsDiffDb": 0,
+      "matchedLevelMakeupDb": 0,
+      "bypassCrestDb": 2.982,
+      "activeCrestDb": 2.982,
+      "crestDeltaDb": 0,
+      "pcm16Diff": {
+        "maxDeltaLsb": 0,
+        "diffSamples": 0,
+        "totalSamples": 95040
+      },
+      "gr": {
+        "preRollDb": 0,
+        "steadyStateDb": null,
+        "maxWindowGrDb": 0,
+        "maxWindowTimeMs": 5,
+        "modelMinSampleGrDb": 0
+      },
+      "timing": null,
+      "modelParity": {
+        "maxDeltaLsb": 0,
+        "rmsError": 3.742e-18
+      },
+      "grTrace": [
+        {
+          "tMs": 5,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 85,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 165,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 245,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 325,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 405,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 485,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 565,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 645,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 725,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 805,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 885,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 965,
+          "grDb": 0,
+          "modelGrDb": 0
+        }
+      ]
+    },
+    {
+      "name": "tone_1k_step",
+      "category": "sustained_tone_wav",
+      "flags": {
+        "bypass": 7,
+        "active": 5
+      },
+      "frames": 96000,
+      "windowMs": 5,
+      "bypassPeak": 0.68375,
+      "activePeak": 0.67715,
+      "bypassRmsDb": -5.966,
+      "activeRmsDb": -11.196,
+      "rawRmsDiffDb": -5.23,
+      "matchedLevelMakeupDb": 5.23,
+      "bypassCrestDb": 2.664,
+      "activeCrestDb": 7.81,
+      "crestDeltaDb": 5.146,
+      "pcm16Diff": {
+        "maxDeltaLsb": 10228,
+        "diffSamples": 140994,
+        "totalSamples": 191040
+      },
+      "gr": {
+        "preRollDb": 0,
+        "steadyStateDb": -6.461,
+        "maxWindowGrDb": -6.461,
+        "maxWindowTimeMs": 567.5,
+        "modelMinSampleGrDb": -6.465
+      },
+      "timing": {
+        "attack50Ms": 12.5,
+        "attack63Ms": 17.5,
+        "attack90Ms": 47.5,
+        "recovery50Ms": 87.5,
+        "recovery63Ms": 122.5,
+        "recovery90Ms": 277.5
+      },
+      "modelParity": {
+        "maxDeltaLsb": 1,
+        "rmsError": 0.0000107
+      },
+      "grTrace": [
+        {
+          "tMs": 2.5,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 167.5,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 332.5,
+          "grDb": -6.33,
+          "modelGrDb": -6.33
+        },
+        {
+          "tMs": 497.5,
+          "grDb": -6.46,
+          "modelGrDb": -6.46
+        },
+        {
+          "tMs": 662.5,
+          "grDb": -6.46,
+          "modelGrDb": -6.46
+        },
+        {
+          "tMs": 827.5,
+          "grDb": -6.46,
+          "modelGrDb": -6.46
+        },
+        {
+          "tMs": 992.5,
+          "grDb": -1.97,
+          "modelGrDb": -1.97
+        },
+        {
+          "tMs": 1157.5,
+          "grDb": -0.5,
+          "modelGrDb": -0.5
+        },
+        {
+          "tMs": 1322.5,
+          "grDb": -0.13,
+          "modelGrDb": -0.13
+        },
+        {
+          "tMs": 1487.5,
+          "grDb": -0.03,
+          "modelGrDb": -0.03
+        },
+        {
+          "tMs": 1652.5,
+          "grDb": -0.01,
+          "modelGrDb": -0.01
+        },
+        {
+          "tMs": 1817.5,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 1982.5,
+          "grDb": null,
+          "modelGrDb": 0
+        }
+      ]
+    },
+    {
+      "name": "bass_80hz_step",
+      "category": "bass_wav",
+      "flags": {
+        "bypass": 7,
+        "active": 5
+      },
+      "frames": 96000,
+      "windowMs": 25,
+      "bypassPeak": 0.68375,
+      "activePeak": 0.65939,
+      "bypassRmsDb": -5.966,
+      "activeRmsDb": -8.808,
+      "rawRmsDiffDb": -2.842,
+      "matchedLevelMakeupDb": 2.842,
+      "bypassCrestDb": 2.664,
+      "activeCrestDb": 5.191,
+      "crestDeltaDb": 2.527,
+      "pcm16Diff": {
+        "maxDeltaLsb": 6333,
+        "diffSamples": 136980,
+        "totalSamples": 191040
+      },
+      "gr": {
+        "preRollDb": 0,
+        "steadyStateDb": -3.611,
+        "maxWindowGrDb": -3.611,
+        "maxWindowTimeMs": 612.5,
+        "modelMinSampleGrDb": -3.633
+      },
+      "timing": {
+        "attack50Ms": 37.5,
+        "attack63Ms": 37.5,
+        "attack90Ms": 62.5,
+        "recovery50Ms": 87.5,
+        "recovery63Ms": 137.5,
+        "recovery90Ms": 287.5
+      },
+      "modelParity": {
+        "maxDeltaLsb": 1,
+        "rmsError": 0.00001095
+      },
+      "grTrace": [
+        {
+          "tMs": 12.5,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 162.5,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 312.5,
+          "grDb": -3.36,
+          "modelGrDb": -3.33
+        },
+        {
+          "tMs": 462.5,
+          "grDb": -3.61,
+          "modelGrDb": -3.59
+        },
+        {
+          "tMs": 612.5,
+          "grDb": -3.61,
+          "modelGrDb": -3.59
+        },
+        {
+          "tMs": 762.5,
+          "grDb": -3.61,
+          "modelGrDb": -3.59
+        },
+        {
+          "tMs": 912.5,
+          "grDb": -2.12,
+          "modelGrDb": -2.12
+        },
+        {
+          "tMs": 1062.5,
+          "grDb": -0.61,
+          "modelGrDb": -0.61
+        },
+        {
+          "tMs": 1212.5,
+          "grDb": -0.17,
+          "modelGrDb": -0.17
+        },
+        {
+          "tMs": 1362.5,
+          "grDb": -0.05,
+          "modelGrDb": -0.05
+        },
+        {
+          "tMs": 1512.5,
+          "grDb": -0.01,
+          "modelGrDb": -0.01
+        },
+        {
+          "tMs": 1662.5,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 1812.5,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 1962.5,
+          "grDb": 0,
+          "modelGrDb": 0
+        }
+      ]
+    },
+    {
+      "name": "bass_220hz_step",
+      "category": "bass_wav",
+      "flags": {
+        "bypass": 7,
+        "active": 5
+      },
+      "frames": 96000,
+      "windowMs": 25,
+      "bypassPeak": 0.68375,
+      "activePeak": 0.66211,
+      "bypassRmsDb": -5.966,
+      "activeRmsDb": -10.706,
+      "rawRmsDiffDb": -4.739,
+      "matchedLevelMakeupDb": 4.739,
+      "bypassCrestDb": 2.664,
+      "activeCrestDb": 7.124,
+      "crestDeltaDb": 4.46,
+      "pcm16Diff": {
+        "maxDeltaLsb": 9522,
+        "diffSamples": 142632,
+        "totalSamples": 191040
+      },
+      "gr": {
+        "preRollDb": 0,
+        "steadyStateDb": -5.885,
+        "maxWindowGrDb": -5.885,
+        "maxWindowTimeMs": 612.5,
+        "modelMinSampleGrDb": -5.897
+      },
+      "timing": {
+        "attack50Ms": 37.5,
+        "attack63Ms": 37.5,
+        "attack90Ms": 62.5,
+        "recovery50Ms": 87.5,
+        "recovery63Ms": 137.5,
+        "recovery90Ms": 287.5
+      },
+      "modelParity": {
+        "maxDeltaLsb": 1,
+        "rmsError": 0.00001071
+      },
+      "grTrace": [
+        {
+          "tMs": 12.5,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 162.5,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 312.5,
+          "grDb": -5.59,
+          "modelGrDb": -5.58
+        },
+        {
+          "tMs": 462.5,
+          "grDb": -5.88,
+          "modelGrDb": -5.88
+        },
+        {
+          "tMs": 612.5,
+          "grDb": -5.88,
+          "modelGrDb": -5.88
+        },
+        {
+          "tMs": 762.5,
+          "grDb": -5.88,
+          "modelGrDb": -5.88
+        },
+        {
+          "tMs": 912.5,
+          "grDb": -3.49,
+          "modelGrDb": -3.49
+        },
+        {
+          "tMs": 1062.5,
+          "grDb": -1,
+          "modelGrDb": -1
+        },
+        {
+          "tMs": 1212.5,
+          "grDb": -0.29,
+          "modelGrDb": -0.29
+        },
+        {
+          "tMs": 1362.5,
+          "grDb": -0.08,
+          "modelGrDb": -0.08
+        },
+        {
+          "tMs": 1512.5,
+          "grDb": -0.02,
+          "modelGrDb": -0.02
+        },
+        {
+          "tMs": 1662.5,
+          "grDb": -0.01,
+          "modelGrDb": -0.01
+        },
+        {
+          "tMs": 1812.5,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 1962.5,
+          "grDb": 0,
+          "modelGrDb": 0
+        }
+      ]
+    },
+    {
+      "name": "kick_clean",
+      "category": "kick_wav",
+      "flags": {
+        "bypass": 7,
+        "active": 5
+      },
+      "frames": 57600,
+      "windowMs": 10,
+      "bypassPeak": 0.6514,
+      "activePeak": 0.64032,
+      "bypassRmsDb": -15.239,
+      "activeRmsDb": -16.416,
+      "rawRmsDiffDb": -1.177,
+      "matchedLevelMakeupDb": 1.177,
+      "bypassCrestDb": 11.516,
+      "activeCrestDb": 12.544,
+      "crestDeltaDb": 1.028,
+      "pcm16Diff": {
+        "maxDeltaLsb": 2610,
+        "diffSamples": 33414,
+        "totalSamples": 114240
+      },
+      "gr": {
+        "preRollDb": null,
+        "steadyStateDb": null,
+        "maxWindowGrDb": -1.855,
+        "maxWindowTimeMs": 175,
+        "modelMinSampleGrDb": -1.883
+      },
+      "timing": {
+        "timeToPeakGrMs": 25,
+        "recovery50Ms": 90,
+        "recovery63Ms": 130,
+        "recovery90Ms": 290
+      },
+      "modelParity": {
+        "maxDeltaLsb": 1,
+        "rmsError": 0.000006563
+      },
+      "grTrace": [
+        {
+          "tMs": 5,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 95,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 185,
+          "grDb": -1.76,
+          "modelGrDb": -1.75
+        },
+        {
+          "tMs": 275,
+          "grDb": -0.84,
+          "modelGrDb": -0.84
+        },
+        {
+          "tMs": 365,
+          "grDb": -0.4,
+          "modelGrDb": -0.4
+        },
+        {
+          "tMs": 455,
+          "grDb": -0.19,
+          "modelGrDb": -0.19
+        },
+        {
+          "tMs": 545,
+          "grDb": null,
+          "modelGrDb": -0.09
+        },
+        {
+          "tMs": 635,
+          "grDb": null,
+          "modelGrDb": -0.04
+        },
+        {
+          "tMs": 725,
+          "grDb": null,
+          "modelGrDb": -0.02
+        },
+        {
+          "tMs": 815,
+          "grDb": null,
+          "modelGrDb": -0.01
+        },
+        {
+          "tMs": 905,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 995,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 1085,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 1175,
+          "grDb": null,
+          "modelGrDb": 0
+        }
+      ]
+    },
+    {
+      "name": "kick_probe",
+      "category": "kick_wav_probe",
+      "flags": {
+        "bypass": 7,
+        "active": 5
+      },
+      "frames": 57600,
+      "windowMs": 10,
+      "bypassPeak": 0.66568,
+      "activePeak": 0.65451,
+      "bypassRmsDb": -15.204,
+      "activeRmsDb": -16.381,
+      "rawRmsDiffDb": -1.177,
+      "matchedLevelMakeupDb": 1.177,
+      "bypassCrestDb": 11.669,
+      "activeCrestDb": 12.699,
+      "crestDeltaDb": 1.03,
+      "pcm16Diff": {
+        "maxDeltaLsb": 2683,
+        "diffSamples": 66982,
+        "totalSamples": 114240
+      },
+      "gr": {
+        "preRollDb": 0,
+        "steadyStateDb": null,
+        "maxWindowGrDb": -1.861,
+        "maxWindowTimeMs": 175,
+        "modelMinSampleGrDb": -1.887
+      },
+      "timing": {
+        "timeToPeakGrMs": 25,
+        "recovery50Ms": 90,
+        "recovery63Ms": 130,
+        "recovery90Ms": 290
+      },
+      "modelParity": {
+        "maxDeltaLsb": 1,
+        "rmsError": 0.00001025
+      },
+      "grTrace": [
+        {
+          "tMs": 5,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 95,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 185,
+          "grDb": -1.77,
+          "modelGrDb": -1.76
+        },
+        {
+          "tMs": 275,
+          "grDb": -0.85,
+          "modelGrDb": -0.84
+        },
+        {
+          "tMs": 365,
+          "grDb": -0.4,
+          "modelGrDb": -0.4
+        },
+        {
+          "tMs": 455,
+          "grDb": -0.19,
+          "modelGrDb": -0.19
+        },
+        {
+          "tMs": 545,
+          "grDb": -0.09,
+          "modelGrDb": -0.09
+        },
+        {
+          "tMs": 635,
+          "grDb": -0.04,
+          "modelGrDb": -0.04
+        },
+        {
+          "tMs": 725,
+          "grDb": -0.02,
+          "modelGrDb": -0.02
+        },
+        {
+          "tMs": 815,
+          "grDb": -0.01,
+          "modelGrDb": -0.01
+        },
+        {
+          "tMs": 905,
+          "grDb": -0.01,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 995,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 1085,
+          "grDb": 0,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 1175,
+          "grDb": null,
+          "modelGrDb": 0
+        }
+      ]
+    },
+    {
+      "name": "synth_kick",
+      "category": "kick_synth",
+      "flags": {
+        "bypass": 3,
+        "active": 1
+      },
+      "frames": 57600,
+      "windowMs": 10,
+      "bypassPeak": 0.64572,
+      "activePeak": 0.58105,
+      "bypassRmsDb": -12.736,
+      "activeRmsDb": -14.315,
+      "rawRmsDiffDb": -1.579,
+      "matchedLevelMakeupDb": 1.579,
+      "bypassCrestDb": 8.937,
+      "activeCrestDb": 9.6,
+      "crestDeltaDb": 0.662,
+      "pcm16Diff": {
+        "maxDeltaLsb": 3803,
+        "diffSamples": 44784,
+        "totalSamples": 114240
+      },
+      "gr": {
+        "preRollDb": null,
+        "steadyStateDb": null,
+        "maxWindowGrDb": -2.45,
+        "maxWindowTimeMs": 185,
+        "modelMinSampleGrDb": -2.489
+      },
+      "timing": {
+        "timeToPeakGrMs": 35,
+        "recovery50Ms": 100,
+        "recovery63Ms": 140,
+        "recovery90Ms": 300
+      },
+      "modelParity": {
+        "maxDeltaLsb": 1,
+        "rmsError": 0.000008106
+      },
+      "grTrace": [
+        {
+          "tMs": 5,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 95,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 185,
+          "grDb": -2.45,
+          "modelGrDb": -2.44
+        },
+        {
+          "tMs": 275,
+          "grDb": -1.3,
+          "modelGrDb": -1.3
+        },
+        {
+          "tMs": 365,
+          "grDb": -0.62,
+          "modelGrDb": -0.62
+        },
+        {
+          "tMs": 455,
+          "grDb": -0.29,
+          "modelGrDb": -0.29
+        },
+        {
+          "tMs": 545,
+          "grDb": -0.14,
+          "modelGrDb": -0.14
+        },
+        {
+          "tMs": 635,
+          "grDb": -0.07,
+          "modelGrDb": -0.06
+        },
+        {
+          "tMs": 725,
+          "grDb": null,
+          "modelGrDb": -0.03
+        },
+        {
+          "tMs": 815,
+          "grDb": null,
+          "modelGrDb": -0.01
+        },
+        {
+          "tMs": 905,
+          "grDb": null,
+          "modelGrDb": -0.01
+        },
+        {
+          "tMs": 995,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 1085,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 1175,
+          "grDb": null,
+          "modelGrDb": 0
+        }
+      ]
+    },
+    {
+      "name": "synth_sub_bass",
+      "category": "bass_synth",
+      "flags": {
+        "bypass": 3,
+        "active": 1
+      },
+      "frames": 72000,
+      "windowMs": 25,
+      "bypassPeak": 0.74008,
+      "activePeak": 0.71973,
+      "bypassRmsDb": -8.347,
+      "activeRmsDb": -9.158,
+      "rawRmsDiffDb": -0.811,
+      "matchedLevelMakeupDb": 0.811,
+      "bypassCrestDb": 5.732,
+      "activeCrestDb": 6.301,
+      "crestDeltaDb": 0.569,
+      "pcm16Diff": {
+        "maxDeltaLsb": 2100,
+        "diffSamples": 75790,
+        "totalSamples": 143040
+      },
+      "gr": {
+        "preRollDb": null,
+        "steadyStateDb": -1.049,
+        "maxWindowGrDb": -1.062,
+        "maxWindowTimeMs": 562.5,
+        "modelMinSampleGrDb": -1.122
+      },
+      "timing": {
+        "attack50Ms": 37.5,
+        "attack63Ms": 37.5,
+        "attack90Ms": 87.5,
+        "recovery50Ms": null,
+        "recovery63Ms": null,
+        "recovery90Ms": null
+      },
+      "modelParity": {
+        "maxDeltaLsb": 2,
+        "rmsError": 0.000009266
+      },
+      "grTrace": [
+        {
+          "tMs": 12.5,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 112.5,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 212.5,
+          "grDb": -0.88,
+          "modelGrDb": -0.86
+        },
+        {
+          "tMs": 312.5,
+          "grDb": -1.04,
+          "modelGrDb": -1.04
+        },
+        {
+          "tMs": 412.5,
+          "grDb": -1.06,
+          "modelGrDb": -1.05
+        },
+        {
+          "tMs": 512.5,
+          "grDb": -1.05,
+          "modelGrDb": -1.05
+        },
+        {
+          "tMs": 612.5,
+          "grDb": -1.04,
+          "modelGrDb": -1.03
+        },
+        {
+          "tMs": 712.5,
+          "grDb": -1.05,
+          "modelGrDb": -1.05
+        },
+        {
+          "tMs": 812.5,
+          "grDb": -1.02,
+          "modelGrDb": -0.97
+        },
+        {
+          "tMs": 912.5,
+          "grDb": -0.43,
+          "modelGrDb": -0.42
+        },
+        {
+          "tMs": 1012.5,
+          "grDb": null,
+          "modelGrDb": -0.18
+        },
+        {
+          "tMs": 1112.5,
+          "grDb": null,
+          "modelGrDb": -0.08
+        },
+        {
+          "tMs": 1212.5,
+          "grDb": null,
+          "modelGrDb": -0.03
+        },
+        {
+          "tMs": 1312.5,
+          "grDb": null,
+          "modelGrDb": -0.02
+        },
+        {
+          "tMs": 1412.5,
+          "grDb": null,
+          "modelGrDb": -0.01
+        }
+      ]
+    },
+    {
+      "name": "synth_acid_bass",
+      "category": "bass_synth",
+      "flags": {
+        "bypass": 3,
+        "active": 1
+      },
+      "frames": 72000,
+      "windowMs": 25,
+      "bypassPeak": 0.74008,
+      "activePeak": 0.73599,
+      "bypassRmsDb": -8.321,
+      "activeRmsDb": -10.874,
+      "rawRmsDiffDb": -2.553,
+      "matchedLevelMakeupDb": 2.553,
+      "bypassCrestDb": 5.707,
+      "activeCrestDb": 8.212,
+      "crestDeltaDb": 2.505,
+      "pcm16Diff": {
+        "maxDeltaLsb": 6581,
+        "diffSamples": 77340,
+        "totalSamples": 143040
+      },
+      "gr": {
+        "preRollDb": null,
+        "steadyStateDb": -3.41,
+        "maxWindowGrDb": -3.479,
+        "maxWindowTimeMs": 637.5,
+        "modelMinSampleGrDb": -3.648
+      },
+      "timing": {
+        "attack50Ms": 62.5,
+        "attack63Ms": 87.5,
+        "attack90Ms": 162.5,
+        "recovery50Ms": null,
+        "recovery63Ms": null,
+        "recovery90Ms": null
+      },
+      "modelParity": {
+        "maxDeltaLsb": 2,
+        "rmsError": 0.000008815
+      },
+      "grTrace": [
+        {
+          "tMs": 12.5,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 112.5,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 212.5,
+          "grDb": -1.99,
+          "modelGrDb": -2
+        },
+        {
+          "tMs": 312.5,
+          "grDb": -3.1,
+          "modelGrDb": -3.12
+        },
+        {
+          "tMs": 412.5,
+          "grDb": -3.33,
+          "modelGrDb": -3.34
+        },
+        {
+          "tMs": 512.5,
+          "grDb": -3.43,
+          "modelGrDb": -3.44
+        },
+        {
+          "tMs": 612.5,
+          "grDb": -3.35,
+          "modelGrDb": -3.39
+        },
+        {
+          "tMs": 712.5,
+          "grDb": -3.42,
+          "modelGrDb": -3.45
+        },
+        {
+          "tMs": 812.5,
+          "grDb": -3.31,
+          "modelGrDb": -3.27
+        },
+        {
+          "tMs": 912.5,
+          "grDb": -1.57,
+          "modelGrDb": -1.48
+        },
+        {
+          "tMs": 1012.5,
+          "grDb": null,
+          "modelGrDb": -0.64
+        },
+        {
+          "tMs": 1112.5,
+          "grDb": null,
+          "modelGrDb": -0.28
+        },
+        {
+          "tMs": 1212.5,
+          "grDb": null,
+          "modelGrDb": -0.12
+        },
+        {
+          "tMs": 1312.5,
+          "grDb": null,
+          "modelGrDb": -0.05
+        },
+        {
+          "tMs": 1412.5,
+          "grDb": null,
+          "modelGrDb": -0.02
+        }
+      ]
+    },
+    {
+      "name": "synth_fm_lead",
+      "category": "sustained_tone_synth",
+      "flags": {
+        "bypass": 3,
+        "active": 1
+      },
+      "frames": 72000,
+      "windowMs": 10,
+      "bypassPeak": 0.74008,
+      "activePeak": 0.70026,
+      "bypassRmsDb": -5.098,
+      "activeRmsDb": -10.781,
+      "rawRmsDiffDb": -5.683,
+      "matchedLevelMakeupDb": 5.683,
+      "bypassCrestDb": 2.483,
+      "activeCrestDb": 7.686,
+      "crestDeltaDb": 5.203,
+      "pcm16Diff": {
+        "maxDeltaLsb": 11693,
+        "diffSamples": 80524,
+        "totalSamples": 143040
+      },
+      "gr": {
+        "preRollDb": null,
+        "steadyStateDb": -7.079,
+        "maxWindowGrDb": -7.081,
+        "maxWindowTimeMs": 765,
+        "modelMinSampleGrDb": -7.118
+      },
+      "timing": {
+        "attack50Ms": 15,
+        "attack63Ms": 25,
+        "attack90Ms": 55,
+        "recovery50Ms": 95,
+        "recovery63Ms": null,
+        "recovery90Ms": null
+      },
+      "modelParity": {
+        "maxDeltaLsb": 1,
+        "rmsError": 0.000008179
+      },
+      "grTrace": [
+        {
+          "tMs": 5,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 125,
+          "grDb": null,
+          "modelGrDb": 0
+        },
+        {
+          "tMs": 245,
+          "grDb": -6.91,
+          "modelGrDb": -6.91
+        },
+        {
+          "tMs": 365,
+          "grDb": -7.08,
+          "modelGrDb": -7.08
+        },
+        {
+          "tMs": 485,
+          "grDb": -7.08,
+          "modelGrDb": -7.08
+        },
+        {
+          "tMs": 605,
+          "grDb": -7.08,
+          "modelGrDb": -7.08
+        },
+        {
+          "tMs": 725,
+          "grDb": -7.08,
+          "modelGrDb": -7.08
+        },
+        {
+          "tMs": 845,
+          "grDb": -5.28,
+          "modelGrDb": -5.24
+        },
+        {
+          "tMs": 965,
+          "grDb": -1.94,
+          "modelGrDb": -1.93
+        },
+        {
+          "tMs": 1085,
+          "grDb": null,
+          "modelGrDb": -0.71
+        },
+        {
+          "tMs": 1205,
+          "grDb": null,
+          "modelGrDb": -0.26
+        },
+        {
+          "tMs": 1325,
+          "grDb": null,
+          "modelGrDb": -0.1
+        },
+        {
+          "tMs": 1445,
+          "grDb": null,
+          "modelGrDb": -0.04
+        }
+      ]
+    }
+  ]
+}
