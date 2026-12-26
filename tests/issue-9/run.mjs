@@ -46,7 +46,7 @@ function power(x) {
 
 try {
   const residual = [];
-  for (const hz of [50,180]) {
+  for (const hz of [50,180,85]) {
     // Four stronger peaks occupy the four available slots; the probe is residual.
     const expr = [700,1200,2000,3100,hz].map(f =>
       `${f===hz?0.04:0.14}*sin(2*PI*${f}*t)`).join('+');
@@ -57,13 +57,19 @@ try {
     const delta = power(on.map((v,i) => v-off[i]));
     residual.push(delta);
     console.log({hz, bandsHz:['0–90','90–450'],off:power(off),on:power(on),delta});
-    if (hz===50) {
+    if (hz<90) {
       run(process.execPath,[env.ANALYZER || 'scripts/analyze-partials.mjs',wav,join(dir,'tracked.hsp'),'8']);
-      assert(power(plane('tracked.hsp',0))[0]>1e-5,'tracked bass must survive');
+      const tracked = plane('tracked.hsp',0);
+      assert(power(tracked)[0]>1e-5,'tracked bass must survive');
+      const leak = power(plane('tracked.hsp',0.6).map((v,i)=>v-tracked[i]))[1];
+      assert(leak<1e-7,`tracked ${hz} Hz leaked ${leak} into noise`);
+      rmSync(join(dir,'tracked.hsp'));
     }
   }
-  assert(residual[1][1]>1e-7,'in-band residual must remain audible in PCM');
+  assert(residual[1][1]>1e-7,'missing in-band residual');
   assert(residual[0][1]<0.01*residual[1][1],'sub-90 Hz energy leaked into band 0');
+  // An untracked 85 Hz tone overlaps the cutoff in a 100 ms Hann window.
+  assert(residual[2][1]<0.25*residual[1][1],'excessive near-edge leakage');
 } finally {
   rmSync(dir,{recursive:true,force:true});
 }

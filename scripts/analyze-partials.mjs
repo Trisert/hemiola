@@ -41,6 +41,19 @@ const low=spectrum(4096,2400),mid=spectrum(2048,1200),high=spectrum(1024,600);
 // Match rust/src/render_plan/sampler/spectral.rs BANDS so sub-90 Hz energy is excluded from band 0.
 const edges=[90,450,850,1500,2400,3700,5500,8000,11200];
 const bandOf=hz=>{if(hz<edges[0]||hz>=edges[8])return -1;let j=0;while(j<7&&hz>=edges[j+1])j++;return j};
+// Near 90 Hz only part of a tracked sinusoid's Hann lobe was counted.
+// Integrate that fraction on the same zero-padded grid before subtraction.
+function lowFraction(freq){
+ const n=4096,width=2400;
+ const sinc=x=>Math.abs(x)<1e-9?1:Math.sin(Math.PI*x)/(Math.PI*x);
+ let fraction=0;
+ for(let k=Math.ceil(edges[0]*n/sr);k<Math.round(225*n/sr);k++){
+  const u=(k-freq*n/sr)*width/n;
+  const response=sinc(u)+.5*(sinc(u-1)+sinc(u+1));
+  fraction+=response*response*width/(1.5*n);
+ }
+ return Math.min(1,fraction);
+}
 const db=v=>Math.max(0,Math.min(255,Math.round(240+50*Math.log10(v+1e-10))));
 const out=Buffer.alloc(12+frames*(9+5*K));out.write('HSP1');out.writeUInt32LE(frames,4);out.writeUInt32LE(x.length/2,8);
 let pos=12,previous=[],num=0;
@@ -58,7 +71,9 @@ for(let f=0;f<frames;f++){
   let hz=a.freq;
   if(id!==255&&Math.abs(a.inst-a.freq)<Math.max(4,a.freq*.012))hz=.25*a.freq+.75*a.inst;
   a.id=id;a.pitch=Math.max(1,Math.min(65535,Math.round(6000*Math.log2(hz/16))));
-  chosen.push(a);const j=bandOf(a.freq);if(j>=0)noise[j]-=a.power;
+  chosen.push(a);
+  if(Math.abs(a.freq-edges[0])<30)noise[0]-=a.power*lowFraction(a.freq);
+  else {const j=bandOf(a.freq);if(j>=0)noise[j]-=a.power}
  }
  out[pos++]=chosen.length;num+=chosen.length;
  for(let j=0;j<8;j++)out[pos++]=db(Math.sqrt(Math.max(0,noise[j])*.5));
