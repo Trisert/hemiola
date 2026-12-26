@@ -62,7 +62,7 @@ struct SpectralStats {
 struct Cache {
     planes: Lru<Plane>,
     samples: Lru<Sample>,
-    spectral: Lru<Arc<[f32]>>,
+    spectral: Lru<Arc<Vec<f32>>>,
     hits: usize,
     misses: usize,
     decoded_hits: usize,
@@ -155,7 +155,7 @@ pub(super) fn record_spectral_plane(hit: bool) {
         }
     })
 }
-pub(super) fn get_spectral_transform(key: Option<Hash>) -> Option<Arc<[f32]>> {
+pub(super) fn get_spectral_transform(key: Option<Hash>) -> Option<Arc<Vec<f32>>> {
     let k = key?;
     CACHE.with_borrow_mut(|c| {
         let c = c.as_mut()?;
@@ -166,13 +166,13 @@ pub(super) fn get_spectral_transform(key: Option<Hash>) -> Option<Arc<[f32]>> {
         hit
     })
 }
-pub(super) fn put_spectral_transform(key: Option<Hash>, pcm: Arc<[f32]>, elapsed_ns: u64) {
+pub(super) fn put_spectral_transform(key: Option<Hash>, pcm: Arc<Vec<f32>>, elapsed_ns: u64) {
     CACHE.with_borrow_mut(|c| {
         if let Some(c) = c {
             c.spectral_stats.transforms += 1;
             c.spectral_stats.render_ns = c.spectral_stats.render_ns.saturating_add(elapsed_ns);
             if let Some(k) = key {
-                let bytes = pcm.len() * std::mem::size_of::<f32>();
+                let bytes = pcm.capacity() * std::mem::size_of::<f32>();
                 c.spectral.insert(k, pcm, bytes);
             }
         }
@@ -323,7 +323,7 @@ mod tests {
         let k1 = spectral_transform_key(asset, &[1], 4, 1.0f32.to_bits()).unwrap();
         let k2 = spectral_transform_key(asset, &[1], 4, 0.5f32.to_bits()).unwrap();
         assert_ne!(k1, k2);
-        let pcm: Arc<[f32]> = vec![0.25, -0.25, 0.5, -0.5].into();
+        let pcm = Arc::new(vec![0.25, -0.25, 0.5, -0.5]);
         put_spectral_transform(Some(k1), pcm.clone(), 1_500);
         assert_eq!(get_spectral_transform(Some(k1)).unwrap().as_ref(), pcm.as_ref());
         assert!(get_spectral_transform(Some(k2)).is_none());

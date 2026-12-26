@@ -124,6 +124,8 @@ mod tests {
             ("doctor", "cli"),
             ("serve", "cli"),
             ("song_script", "mcp"),
+            ("song_inspect", "mcp"),
+            ("song_patch", "mcp"),
             ("song_render", "mcp"),
             ("song_status", "mcp"),
             ("song_events", "mcp"),
@@ -145,6 +147,35 @@ mod tests {
         assert_eq!(out, format!("Unknown topic: bogus\\n\\n{}", guide_for(None)));
         let blank = guide_for(Some("   "));
         assert!(blank.starts_with("Unknown topic:    \\n\\n"));
+    }
+
+    #[test]
+    fn guide_documents_phase_preserving_s16le_and_hsp1() {
+        let scripting = guide_for(Some("scripting"));
+        for needle in [
+            ".s16le",
+            "mono 48 kHz",
+            "requires source audio",
+            "NOT independent instrumental synthesis",
+            "floor: default 0.2, range 0..10",
+            "cutoffHz: default 11200, range 100..24000",
+            "0..1.25",
+            "64,000,000",
+            "HSP1 (.hsp)",
+            "NO",
+            "25,165,824",
+            "song_validate",
+        ] {
+            assert!(
+                scripting.contains(needle),
+                "scripting guide missing {needle}"
+            );
+        }
+        let mcp = guide_for(Some("mcp"));
+        assert!(mcp.contains("engine_info"));
+        assert!(mcp.contains("phasePreserving"));
+        assert!(mcp.contains(".s16le"));
+        assert!(mcp.contains("HSP1"));
     }
 }
 `;

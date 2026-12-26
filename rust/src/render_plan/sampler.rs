@@ -551,7 +551,7 @@ fn render_spectral_segment(
     sval: &Value,
     plan: &RenderPlan,
     i: usize,
-) -> Result<(usize, Arc<[f32]>), String> {
+) -> Result<(usize, Arc<Vec<f32>>), String> {
     let e = validate_spectral_trigger(plan, i)?;
     let frames = plan.frames as usize;
     let (start, n) = if job.spec.is_pcm {
@@ -564,17 +564,13 @@ fn render_spectral_segment(
         let len = u32::from_le_bytes(job.data[8..12].try_into().unwrap()) as usize * 2;
         let start = e.frame as usize;
         if start > frames {
-            // Preserve spectral::render behavior for out-of-range start offsets.
-            let t0 = std::time::Instant::now();
-            let buf = spectral::render(&job.data, sval, plan, i)?;
-            reuse::put_spectral_transform(None, Vec::new().into(), t0.elapsed().as_nanos() as u64);
-            return Ok((0, buf.into()));
+            return Err("spectral trigger beyond project duration".into());
         }
         let end = start.saturating_add(len.min(e.length as usize)).min(frames);
         (start, end - start)
     };
     if n == 0 {
-        return Ok((start, Vec::new().into()));
+        return Ok((start, Arc::new(Vec::new())));
     }
     let tkey = reuse::spectral_transform_key(job.hash, job.spec.as_bytes(), n, e.gain.to_bits());
     if let Some(seg) = reuse::get_spectral_transform(tkey) {
@@ -610,7 +606,8 @@ fn render_spectral_segment(
         flags: 0,
     };
     let t0 = std::time::Instant::now();
-    let seg: Arc<[f32]> = spectral::render(&job.data, sval, &unit_plan, 0)?.into();
+    // Keep ownership of the original allocation even when too large for the LRU.
+    let seg = Arc::new(spectral::render(&job.data, sval, &unit_plan, 0)?);
     let elapsed_ns = t0.elapsed().as_nanos() as u64;
     reuse::put_spectral_transform(tkey, seg.clone(), elapsed_ns);
     Ok((start, seg))

@@ -366,7 +366,7 @@ try {
       sampler: { spectral: 'tone.s16le' },
       notes: [
         { beat: 0, dur: 0.25, note: 'c4', vel: 0.8 },
-        { beat: 0.5, dur: 0.25, note: 'c4', vel: 0.8 },
+        { beat: 0.25, dur: 0.25, note: 'c4', vel: 0.8 },
       ],
       expect: /one untuned C4 trigger/i,
     },
