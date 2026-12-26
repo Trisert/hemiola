@@ -458,6 +458,166 @@ fn play(
 
     Ok(())
 }
+fn canon_f64_bits(x: f64) -> [u8; 8] {
+    (if x == 0.0 { 0.0 } else { x }).to_le_bytes()
+}
+
+struct SpectralSpec {
+    is_pcm: bool,
+    path: String,
+    canonical: [u8; 25],
+    canonical_len: usize,
+}
+
+impl SpectralSpec {
+    fn as_bytes(&self) -> &[u8] {
+        &self.canonical[..self.canonical_len]
+    }
+}
+
+fn validate_spectral_keys(v: &Value) -> Result<(String, bool), String> {
+    let m = v.as_object().ok_or("expected spectral sampler")?;
+    let rel = v["spectral"].as_str().ok_or("missing spectral file")?;
+    let path = Path::new(rel);
+    let is_pcm = path.extension().and_then(|x| x.to_str()) == Some("s16le");
+    if is_pcm {
+        check_keys(m, &["spectral", "floor", "cutoffHz"], "phase")?;
+    } else {
+        check_keys(
+            m,
+            &["spectral", "side", "noise", "width", "tilt"],
+            "spectral",
+        )?;
+        if path.extension().and_then(|x| x.to_str()) != Some("hsp") {
+            return Err("expected relative .hsp or .s16le path".into());
+        }
+    }
+    Ok((rel.to_string(), is_pcm))
+}
+
+fn parse_spectral_spec(v: &Value, rel: &str, is_pcm: bool) -> Result<SpectralSpec, String> {
+    let m = v.as_object().ok_or("expected spectral sampler")?;
+    let mut canonical = [0u8; 25];
+    let canonical_len = if is_pcm {
+        let floor = opt_f64(m, "floor", 0.2, 0., 10., "phase")?;
+        let cutoff = opt_f64(m, "cutoffHz", 11200., 100., 24000., "phase")?;
+        canonical[0] = 1;
+        canonical[1..9].copy_from_slice(&canon_f64_bits(floor));
+        canonical[9..17].copy_from_slice(&canon_f64_bits(cutoff));
+        17
+    } else {
+        let side = match v["side"].as_str() {
+            Some("left") => 0u8,
+            Some("right") => 1u8,
+            _ => return Err("side must be left or right".into()),
+        };
+        let width = opt_f64(m, "width", 0.65, 0., 1., "spectral")?;
+        let noise = opt_f64(m, "noise", 0.6, 0., 2., "spectral")?;
+        let tilt = opt_f64(m, "tilt", 0., -3., 3., "spectral")?;
+        canonical[0] = side;
+        canonical[1..9].copy_from_slice(&canon_f64_bits(width));
+        canonical[9..17].copy_from_slice(&canon_f64_bits(noise));
+        canonical[17..25].copy_from_slice(&canon_f64_bits(tilt));
+        25
+    };
+    Ok(SpectralSpec {
+        is_pcm,
+        path: rel.to_string(),
+        canonical,
+        canonical_len,
+    })
+}
+
+struct SpectralJob {
+    data: Arc<Vec<u8>>,
+    hash: blake3::Hash,
+    spec: SpectralSpec,
+}
+
+fn validate_spectral_trigger(
+    plan: &RenderPlan,
+    i: usize,
+) -> Result<&super::Event, String> {
+    let mut events = plan.events.iter().filter(|e| e.channel as usize == i);
+    let e = events
+        .next()
+        .ok_or("spectral sampler needs one C4 trigger")?;
+    if events.next().is_some() || (e.freq - 261.62558).abs() > 0.05 || plan.channels[i].tune != 0. {
+        return Err("spectral sampler accepts one untuned C4 trigger".into());
+    }
+    Ok(e)
+}
+
+fn render_spectral_segment(
+    job: &SpectralJob,
+    sval: &Value,
+    plan: &RenderPlan,
+    i: usize,
+) -> Result<(usize, Arc<[f32]>), String> {
+    let e = validate_spectral_trigger(plan, i)?;
+    let frames = plan.frames as usize;
+    let (start, n) = if job.spec.is_pcm {
+        let start = (e.frame as usize).min(frames);
+        let n = (job.data.len() / 2)
+            .min(e.length as usize)
+            .min(frames - start);
+        (start, n)
+    } else {
+        let len = u32::from_le_bytes(job.data[8..12].try_into().unwrap()) as usize * 2;
+        let start = e.frame as usize;
+        if start > frames {
+            // Preserve spectral::render behavior for out-of-range start offsets.
+            let t0 = std::time::Instant::now();
+            let buf = spectral::render(&job.data, sval, plan, i)?;
+            reuse::put_spectral_transform(None, Vec::new().into(), t0.elapsed().as_nanos() as u64);
+            return Ok((0, buf.into()));
+        }
+        let end = start.saturating_add(len.min(e.length as usize)).min(frames);
+        (start, end - start)
+    };
+    if n == 0 {
+        return Ok((start, Vec::new().into()));
+    }
+    let tkey = reuse::spectral_transform_key(job.hash, job.spec.as_bytes(), n, e.gain.to_bits());
+    if let Some(seg) = reuse::get_spectral_transform(tkey) {
+        return Ok((start, seg));
+    }
+    let unit_plan = RenderPlan {
+        frames: n as u32,
+        channels: vec![super::Channel {
+            preset: 0,
+            flags: 0,
+            gain: 1.0,
+            pan: 0.0,
+            brightness: 0.0,
+            space: 0.0,
+            punch: 0.0,
+            drive: 0.0,
+            cutoff: 1.0,
+            resonance: 0.0,
+            sends: [0.0; 3],
+            tune: 0.0,
+        }],
+        events: vec![super::Event {
+            frame: 0,
+            length: n as u32,
+            freq: e.freq,
+            gain: e.gain,
+            channel: 0,
+            preset: 0,
+            seed: 0,
+        }],
+        autos: Vec::new(),
+        fx: [0.0; 16],
+        flags: 0,
+    };
+    let t0 = std::time::Instant::now();
+    let seg: Arc<[f32]> = spectral::render(&job.data, sval, &unit_plan, 0)?.into();
+    let elapsed_ns = t0.elapsed().as_nanos() as u64;
+    reuse::put_spectral_transform(tkey, seg.clone(), elapsed_ns);
+    Ok((start, seg))
+}
+
 pub(super) fn prepare(
     ir: &Value,
     plan: &mut RenderPlan,
@@ -470,6 +630,7 @@ pub(super) fn prepare(
     let chans = chans.as_array().ok_or("ir.channels: expected array")?;
     let frames = plan.frames as usize;
     let mut cache = HashMap::new();
+    let mut spectral_assets: HashMap<String, (Arc<Vec<u8>>, blake3::Hash)> = HashMap::new();
     let mut total_src = 0usize;
     let budget = Budget(AtomicUsize::new(0));
     let mut jobs = Vec::new();
@@ -508,12 +669,25 @@ pub(super) fn prepare(
             if spectral_frames > 64_000_000 {
                 return Err("spectral project exceeds 64M frames".into());
             }
-            let data = spectral::load(root, sval)?;
-            assets.push(blake3::hash(&data));
-            Some(data)
+            let (rel, is_pcm) = validate_spectral_keys(sval)?;
+            let (data, hash) = if let Some(cached) = spectral_assets.get(&rel) {
+                reuse::record_spectral_asset_hit();
+                cached.clone()
+            } else {
+                let t0 = std::time::Instant::now();
+                let loaded = Arc::new(spectral::load(root, sval)?);
+                let hash = blake3::hash(&loaded);
+                reuse::record_spectral_load(t0.elapsed().as_nanos() as u64);
+                spectral_assets.insert(rel.clone(), (loaded.clone(), hash));
+                (loaded, hash)
+            };
+            assets.push(hash);
+            let spec = parse_spectral_spec(sval, &rel, is_pcm).ok();
+            Some((data, hash, rel, is_pcm, spec))
         } else {
             None
         };
+        let is_spectral = spectral.is_some();
         let parsed = if spectral.is_some() {
             mixes[i] = Some(0.);
             None
@@ -540,12 +714,28 @@ pub(super) fn prepare(
         if let Some(((_, _, hash), _)) = &impulse {
             assets.push(*hash);
         }
-        let key = reuse::key(plan, i, &ch["params"], sval, assets.into_iter());
+        let spectral_spec_bytes = spectral
+            .as_ref()
+            .and_then(|(_, _, _, _, spec)| spec.as_ref().map(SpectralSpec::as_bytes));
+        let key = reuse::key(
+            plan,
+            i,
+            &ch["params"],
+            sval,
+            spectral_spec_bytes,
+            assets.into_iter(),
+        );
         if let Some((pcm, cost)) = reuse::get(key) {
+            if is_spectral {
+                reuse::record_spectral_plane(true);
+            }
             budget.reserve(pcm.size())?;
             work += cost;
             out.push((ch_id, pcm));
             continue;
+        }
+        if is_spectral {
+            reuse::record_spectral_plane(false);
         }
         let motion = motions.iter().find(|m| m.channel == ch_id);
         if motion.is_none()
@@ -556,33 +746,86 @@ pub(super) fn prepare(
             continue;
         }
         let before = work;
-        let mut buf = if let Some(s) = parsed {
-            let mut dense = vec![0.; frames];
+        let pcm = if let Some(s) = parsed {
+            let mut buf = vec![0.; frames];
             play(plan, i, &s, sfz, &cache, &mut work, |idx, x| {
-                dense[idx] += x;
+                buf[idx] += x;
                 Ok(())
             })?;
-            dense
-        } else {
-            if let Some(data) = spectral {
-                spectral::render(&data, sval, plan, i)?
+            if let Some(m) = motion {
+                super::vibrato::apply(&mut buf, &m.starts, m.cents, m.hz, m.delay);
+            }
+            if let Some(((_, ir, _), mix)) = impulse {
+                acoustic::wet(&mut buf, &ir, mix)?;
+            }
+            let mut pages = Pages::new(frames);
+            for (j, chunk) in buf.chunks(PAGE).enumerate() {
+                if chunk.iter().any(|&v| v != 0.) {
+                    pages.page(j, &budget)?[..chunk.len()].copy_from_slice(chunk);
+                }
+            }
+            pages.finish(&budget)?
+        } else if let Some((data, hash, rel, is_pcm, spec)) = spectral {
+            let job = SpectralJob {
+                data,
+                hash,
+                spec: match spec {
+                    Some(spec) => spec,
+                    None => {
+                        // Trigger validation runs before parameter validation in spectral::render.
+                        validate_spectral_trigger(plan, i)?;
+                        parse_spectral_spec(sval, &rel, is_pcm)?
+                    }
+                },
+            };
+            let (start, seg) = render_spectral_segment(&job, sval, plan, i)?;
+            let mut pages = Pages::new(frames);
+            if motion.is_none() && impulse.is_none() {
+                let mut pos = 0usize;
+                while pos < seg.len() {
+                    let abs = start + pos;
+                    let page_idx = abs / PAGE;
+                    let page_off = abs % PAGE;
+                    let take = (PAGE - page_off).min(seg.len() - pos);
+                    let chunk = &seg[pos..pos + take];
+                    if chunk.iter().any(|&v| v != 0.) {
+                        pages.page(page_idx, &budget)?[page_off..page_off + take]
+                            .copy_from_slice(chunk);
+                    }
+                    pos += take;
+                }
             } else {
-                fonts.render(root, sval, plan, i)?
+                let mut buf = vec![0.; frames];
+                buf[start..start + seg.len()].copy_from_slice(&seg);
+                if let Some(m) = motion {
+                    super::vibrato::apply(&mut buf, &m.starts, m.cents, m.hz, m.delay);
+                }
+                if let Some(((_, ir, _), mix)) = impulse {
+                    acoustic::wet(&mut buf, &ir, mix)?;
+                }
+                for (j, chunk) in buf.chunks(PAGE).enumerate() {
+                    if chunk.iter().any(|&v| v != 0.) {
+                        pages.page(j, &budget)?[..chunk.len()].copy_from_slice(chunk);
+                    }
+                }
             }
+            pages.finish(&budget)?
+        } else {
+            let mut buf = fonts.render(root, sval, plan, i)?;
+            if let Some(m) = motion {
+                super::vibrato::apply(&mut buf, &m.starts, m.cents, m.hz, m.delay);
+            }
+            if let Some(((_, ir, _), mix)) = impulse {
+                acoustic::wet(&mut buf, &ir, mix)?;
+            }
+            let mut pages = Pages::new(frames);
+            for (j, chunk) in buf.chunks(PAGE).enumerate() {
+                if chunk.iter().any(|&v| v != 0.) {
+                    pages.page(j, &budget)?[..chunk.len()].copy_from_slice(chunk);
+                }
+            }
+            pages.finish(&budget)?
         };
-        if let Some(m) = motion {
-            super::vibrato::apply(&mut buf, &m.starts, m.cents, m.hz, m.delay);
-        }
-        if let Some(((_, ir, _), mix)) = impulse {
-            acoustic::wet(&mut buf, &ir, mix)?;
-        }
-        let mut pages = Pages::new(frames);
-        for (j, chunk) in buf.chunks(PAGE).enumerate() {
-            if chunk.iter().any(|&v| v != 0.) {
-                pages.page(j, &budget)?[..chunk.len()].copy_from_slice(chunk);
-            }
-        }
-        let pcm = pages.finish(&budget)?;
         reuse::put(key, &pcm, work - before);
         out.push((ch_id, pcm));
     }
@@ -798,6 +1041,293 @@ mod tests {
             );
         }
         assert!(rr.is_empty());
+    }
+
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "hem_sampler_{label}_{}_{nanos}_{seq}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_hsp(freq_hz: f64, amp: f64, hops: usize) -> Vec<u8> {
+        let count = hops as u32;
+        let len = count * 240;
+        let fc = (6000. * (freq_hz / 16.).log2()).round().clamp(0., 57000.) as u16;
+        let gc = (240. + 50. * amp.log10()).round().clamp(1., 255.) as u8;
+        let mut b = Vec::with_capacity(12 + hops * 14);
+        b.extend_from_slice(b"HSP1");
+        b.extend_from_slice(&count.to_le_bytes());
+        b.extend_from_slice(&len.to_le_bytes());
+        for h in 0..hops {
+            b.push(1);
+            b.extend_from_slice(&[0u8; 8]);
+            b.push(if h == 0 { 255 } else { 0 });
+            b.extend_from_slice(&fc.to_le_bytes());
+            b.push(gc);
+            b.push(gc);
+        }
+        b
+    }
+
+    fn make_s16le_tone(frames: usize, freq_hz: f64, amp: f64) -> Vec<u8> {
+        let mut out = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let s = amp * (std::f64::consts::TAU * freq_hz * i as f64 / SR).sin();
+            let q = (s * 32767.).round().clamp(-32768., 32767.) as i16;
+            out.extend_from_slice(&q.to_le_bytes());
+        }
+        out
+    }
+
+    fn make_plan_for_spectral(frames: u32, starts: &[u32], len: u32, gain: f32) -> RenderPlan {
+        RenderPlan {
+            frames,
+            channels: starts
+                .iter()
+                .map(|_| super::super::Channel {
+                    preset: 0,
+                    flags: 0,
+                    gain: 1.0,
+                    pan: 0.0,
+                    brightness: 0.0,
+                    space: 0.0,
+                    punch: 0.0,
+                    drive: 0.0,
+                    cutoff: 1.0,
+                    resonance: 0.0,
+                    sends: [0.0; 3],
+                    tune: 0.0,
+                })
+                .collect(),
+            events: starts
+                .iter()
+                .enumerate()
+                .map(|(ch, &frame)| super::super::Event {
+                    frame,
+                    length: len,
+                    freq: 261.62558,
+                    gain,
+                    channel: ch as u16,
+                    preset: 0,
+                    seed: 0,
+                })
+                .collect(),
+            autos: Vec::new(),
+            fx: [0.0; 16],
+            flags: 0,
+        }
+    }
+
+    fn flatten_pages(pages: &Pages, frames: usize) -> Vec<f32> {
+        let mut out = vec![0f32; frames];
+        for (j, block) in pages.0.iter().enumerate() {
+            if let Some(data) = block {
+                let start = j * PAGE;
+                if start >= frames {
+                    break;
+                }
+                let n = PAGE.min(frames - start);
+                out[start..start + n].copy_from_slice(&data[..n]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn spectral_prep_dedups_reuses_and_invalidates_same_path() {
+        reuse::clear();
+        reuse::begin();
+        let tmp = TempDir::new("spectral_reuse");
+        let hsp_path = tmp.0.join("pair.hsp");
+        std::fs::write(&hsp_path, make_hsp(440.0, 0.5, 16)).unwrap();
+
+        let ir_pair = serde_json::json!({
+            "channels": [
+                {"params": {"sampler": {"spectral": "pair.hsp", "side": "left", "noise": 0.0}}},
+                {"params": {"sampler": {"spectral": "pair.hsp", "side": "right", "noise": 0.0}}}
+            ]
+        });
+        let frames = 16 * 480u32;
+        let mut plan = make_plan_for_spectral(frames, &[0, 0], frames, 1.0);
+        let cold = prepare(&ir_pair, &mut plan, &tmp.0, &[]).unwrap();
+        let st_cold = reuse::stats().unwrap();
+        assert_eq!(st_cold["spectral"]["loads"], 1);
+        assert_eq!(st_cold["spectral"]["assetHits"], 1);
+        assert_eq!(st_cold["spectral"]["reused"], 0);
+        assert_eq!(st_cold["spectral"]["built"], 2);
+        assert_eq!(st_cold["spectral"]["transforms"], 2);
+        assert_eq!(st_cold["spectral"]["transformHits"], 0);
+        let cold_l = flatten_pages(&cold[0].1, frames as usize);
+        let cold_r = flatten_pages(&cold[1].1, frames as usize);
+        assert!(cold_l.iter().any(|&x| x != 0.0));
+
+        // Warm prepare reuses both planes with zero spectral transforms.
+        reuse::begin();
+        let mut plan_warm = make_plan_for_spectral(frames, &[0, 0], frames, 1.0);
+        let warm = prepare(&ir_pair, &mut plan_warm, &tmp.0, &[]).unwrap();
+        let st_warm = reuse::stats().unwrap();
+        assert_eq!(st_warm["spectral"]["loads"], 1);
+        assert_eq!(st_warm["spectral"]["assetHits"], 1);
+        assert_eq!(st_warm["spectral"]["reused"], 2);
+        assert_eq!(st_warm["spectral"]["built"], 0);
+        assert_eq!(st_warm["spectral"]["transforms"], 0);
+        assert_eq!(st_warm["spectral"]["transformHits"], 0);
+        assert_eq!(flatten_pages(&warm[0].1, frames as usize), cold_l);
+        assert_eq!(flatten_pages(&warm[1].1, frames as usize), cold_r);
+
+        // Explicit defaults canonicalize to the same plane cache key as implicit defaults.
+        reuse::begin();
+        let ir_defaults = serde_json::json!({
+            "channels": [
+                {"params": {"sampler": {"spectral": "pair.hsp", "side": "left", "noise": 0.0, "width": 0.65, "tilt": 0.0}}},
+                {"params": {"sampler": {"spectral": "pair.hsp", "side": "right", "noise": 0.0, "width": 0.65, "tilt": 0.0}}}
+            ]
+        });
+        let mut plan_def = make_plan_for_spectral(frames, &[0, 0], frames, 1.0);
+        let def_out = prepare(&ir_defaults, &mut plan_def, &tmp.0, &[]).unwrap();
+        let st_def = reuse::stats().unwrap();
+        assert_eq!(st_def["spectral"]["reused"], 2);
+        assert_eq!(st_def["spectral"]["transforms"], 0);
+        assert_eq!(flatten_pages(&def_out[0].1, frames as usize), cold_l);
+
+        // Plane miss from timeline shift + longer project still hits the transform cache bit-exactly.
+        reuse::begin();
+        let shifted = 123u32;
+        let longer = frames + 600;
+        let mut plan_shift = make_plan_for_spectral(longer, &[shifted, shifted], frames, 1.0);
+        let shift_out = prepare(&ir_pair, &mut plan_shift, &tmp.0, &[]).unwrap();
+        let st_shift = reuse::stats().unwrap();
+        assert_eq!(st_shift["spectral"]["reused"], 0);
+        assert_eq!(st_shift["spectral"]["built"], 2);
+        assert_eq!(st_shift["spectral"]["transforms"], 0);
+        assert_eq!(st_shift["spectral"]["transformHits"], 2);
+        let shift_l = flatten_pages(&shift_out[0].1, longer as usize);
+        assert!(shift_l[..shifted as usize].iter().all(|&x| x == 0.0));
+        assert_eq!(
+            &shift_l[shifted as usize..shifted as usize + frames as usize],
+            cold_l.as_slice()
+        );
+        assert!(shift_l[shifted as usize + frames as usize..].iter().all(|&x| x == 0.0));
+
+        // Same-path overwrite of identical byte length invalidates both caches immediately.
+        let replaced_bytes = make_hsp(880.0, 0.5, 16);
+        assert_eq!(replaced_bytes.len(), std::fs::metadata(&hsp_path).unwrap().len() as usize);
+        std::fs::write(&hsp_path, replaced_bytes).unwrap();
+        reuse::begin();
+        let mut plan_inv = make_plan_for_spectral(frames, &[0, 0], frames, 1.0);
+        let inv = prepare(&ir_pair, &mut plan_inv, &tmp.0, &[]).unwrap();
+        let st_inv = reuse::stats().unwrap();
+        assert_eq!(st_inv["spectral"]["reused"], 0);
+        assert_eq!(st_inv["spectral"]["built"], 2);
+        assert_eq!(st_inv["spectral"]["transforms"], 2);
+        assert_eq!(st_inv["spectral"]["transformHits"], 0);
+        let inv_l = flatten_pages(&inv[0].1, frames as usize);
+        assert_ne!(inv_l, cold_l);
+
+        // Strict validation still rejects bad keys on a second channel sharing the same path.
+        let ir_bad_key = serde_json::json!({
+            "channels": [
+                {"params": {"sampler": {"spectral": "pair.hsp", "side": "left", "noise": 0.0}}},
+                {"params": {"sampler": {"spectral": "pair.hsp", "side": "left", "unknown": 1}}}
+            ]
+        });
+        let mut plan_bad = make_plan_for_spectral(frames, &[0, 0], frames, 1.0);
+        assert!(prepare(&ir_bad_key, &mut plan_bad, &tmp.0, &[]).is_err());
+
+        // Deleting the file fails even though its previous content is cached.
+        std::fs::remove_file(&hsp_path).unwrap();
+        let mut plan_gone = make_plan_for_spectral(frames, &[0, 0], frames, 1.0);
+        assert!(prepare(&ir_pair, &mut plan_gone, &tmp.0, &[]).is_err());
+
+        reuse::clear();
+    }
+
+    #[test]
+    fn phase_s16le_reuses_transform_and_invalidates_same_path() {
+        reuse::clear();
+        reuse::begin();
+        let tmp = TempDir::new("phase_reuse");
+        let path = tmp.0.join("tone.s16le");
+        let frames = 2048usize;
+        std::fs::write(&path, make_s16le_tone(frames, 440.0, 0.5)).unwrap();
+
+        let ir_implicit = serde_json::json!({
+            "channels": [
+                {"params": {"sampler": {"spectral": "tone.s16le"}}}
+            ]
+        });
+        let ir_explicit = serde_json::json!({
+            "channels": [
+                {"params": {"sampler": {"spectral": "tone.s16le", "floor": 0.2, "cutoffHz": 11200.0}}}
+            ]
+        });
+        let mut p1 = make_plan_for_spectral(frames as u32, &[0], frames as u32, 0.8);
+        let cold = flatten_pages(&prepare(&ir_implicit, &mut p1, &tmp.0, &[]).unwrap()[0].1, frames);
+        let st1 = reuse::stats().unwrap();
+        assert_eq!(st1["spectral"]["loads"], 1);
+        assert_eq!(st1["spectral"]["transforms"], 1);
+
+        // Explicit default params hit the plane cache directly.
+        reuse::begin();
+        let mut p2 = make_plan_for_spectral(frames as u32, &[0], frames as u32, 0.8);
+        let warm = flatten_pages(&prepare(&ir_explicit, &mut p2, &tmp.0, &[]).unwrap()[0].1, frames);
+        let st2 = reuse::stats().unwrap();
+        assert_eq!(st2["spectral"]["reused"], 1);
+        assert_eq!(st2["spectral"]["transforms"], 0);
+        assert_eq!(warm, cold);
+
+        // Shift trigger offset: plane misses, transform hits bit-exactly.
+        reuse::begin();
+        let total = (frames + 512) as u32;
+        let mut p3 = make_plan_for_spectral(total, &[256], frames as u32, 0.8);
+        let shifted = flatten_pages(&prepare(&ir_implicit, &mut p3, &tmp.0, &[]).unwrap()[0].1, total as usize);
+        let st3 = reuse::stats().unwrap();
+        assert_eq!(st3["spectral"]["built"], 1);
+        assert_eq!(st3["spectral"]["transforms"], 0);
+        assert_eq!(st3["spectral"]["transformHits"], 1);
+        assert_eq!(&shifted[256..256 + frames], cold.as_slice());
+
+        // Same-length overwrite invalidates immediately.
+        let replaced = make_s16le_tone(frames, 660.0, 0.5);
+        assert_eq!(replaced.len(), frames * 2);
+        std::fs::write(&path, replaced).unwrap();
+        reuse::begin();
+        let mut p4 = make_plan_for_spectral(frames as u32, &[0], frames as u32, 0.8);
+        let changed = flatten_pages(&prepare(&ir_implicit, &mut p4, &tmp.0, &[]).unwrap()[0].1, frames);
+        let st4 = reuse::stats().unwrap();
+        assert_eq!(st4["spectral"]["built"], 1);
+        assert_eq!(st4["spectral"]["transforms"], 1);
+        assert_eq!(st4["spectral"]["transformHits"], 0);
+        assert_ne!(changed, cold);
+
+        // Invalid range still rejected even when asset is loaded/cached.
+        let ir_bad = serde_json::json!({
+            "channels": [
+                {"params": {"sampler": {"spectral": "tone.s16le", "cutoffHz": 99.0}}}
+            ]
+        });
+        let mut p5 = make_plan_for_spectral(frames as u32, &[0], frames as u32, 0.8);
+        assert!(prepare(&ir_bad, &mut p5, &tmp.0, &[]).is_err());
+
+        reuse::clear();
     }
 
     #[test]
