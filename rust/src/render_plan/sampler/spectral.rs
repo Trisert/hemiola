@@ -297,4 +297,264 @@ mod tests {
         assert!((a[120] - 0.5).abs() < 1e-5);
         assert!((a[360] + 0.5).abs() < 1e-5);
     }
+
+    fn encode_freq(freq: f64) -> u16 {
+        (6000. * (freq / 16.).log2()).round().clamp(0., 57000.) as u16
+    }
+
+    fn encode_gain(amp: f64) -> u8 {
+        if amp <= 0. {
+            0
+        } else {
+            (240. + 50. * amp.log10()).round().clamp(1., 255.) as u8
+        }
+    }
+
+    fn encode_hsp(rows: &[(u8, u16, u8)]) -> Vec<u8> {
+        let count = rows.len() as u32;
+        let len = count * (HOP as u32 / 2);
+        let mut b = Vec::with_capacity(12 + rows.len() * 14);
+        b.extend_from_slice(b"HSP1");
+        b.extend_from_slice(&count.to_le_bytes());
+        b.extend_from_slice(&len.to_le_bytes());
+        for &(link, freq_code, gain_code) in rows {
+            b.push(1);
+            b.extend_from_slice(&[0u8; 8]);
+            b.push(link);
+            b.extend_from_slice(&freq_code.to_le_bytes());
+            b.push(gain_code);
+            b.push(gain_code);
+        }
+        assert_eq!(validate(&b), Ok(rows.len() * HOP));
+        b
+    }
+
+    fn unmatched_births_per_hop(b: &[u8]) -> (usize, f64, f64) {
+        validate(b).expect("valid HSP1");
+        let count = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+        let mut off = 12;
+        let mut total = 0usize;
+        let mut after_first = 0usize;
+        for hop in 0..count {
+            let n = b[off] as usize;
+            off += 9;
+            for p in b[off..off + n * 5].chunks_exact(5) {
+                if p[0] == 255 {
+                    total += 1;
+                    if hop > 0 {
+                        after_first += 1;
+                    }
+                }
+            }
+            off += n * 5;
+        }
+        let per_hop = total as f64 / count as f64;
+        let subsequent_per_hop = after_first as f64 / count.saturating_sub(1).max(1) as f64;
+        (total, per_hop, subsequent_per_hop)
+    }
+
+    fn pcm_to_s16le(samples: &[f64]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(samples.len() * 2);
+        for &s in samples {
+            let q = (s * 32767.).round().clamp(-32768., 32767.) as i16;
+            out.extend_from_slice(&q.to_le_bytes());
+        }
+        out
+    }
+
+    fn render_channel(data: &[u8], cfg: &Value, frames: usize) -> Vec<f32> {
+        let plan = crate::render_plan::RenderPlan {
+            frames: frames as u32,
+            channels: vec![crate::render_plan::Channel {
+                preset: 0,
+                flags: 0,
+                gain: 1.0,
+                pan: 0.0,
+                brightness: 0.0,
+                space: 0.0,
+                punch: 0.0,
+                drive: 0.0,
+                cutoff: 1.0,
+                resonance: 0.0,
+                sends: [0.0; 3],
+                tune: 0.0,
+            }],
+            events: vec![crate::render_plan::Event {
+                frame: 0,
+                length: frames as u32,
+                freq: 261.62558,
+                gain: 1.0,
+                channel: 0,
+                preset: 0,
+                seed: 0,
+            }],
+            autos: Vec::new(),
+            fx: [0.0; 16],
+            flags: 0,
+        };
+        render(data, cfg, &plan, 0).expect("render failed")
+    }
+
+    fn aligned_metrics(
+        reference: &[f32],
+        candidate: &[f32],
+        lo: usize,
+        hi: usize,
+        max_lag: usize,
+    ) -> (isize, f64, f64) {
+        assert!(lo >= max_lag && hi <= reference.len() && hi + max_lag <= candidate.len());
+        let max_lag = max_lag as isize;
+        let mut ref_energy = 0.0;
+        for &r in &reference[lo..hi] {
+            let r = r as f64;
+            ref_energy += r * r;
+        }
+        assert!(ref_energy > 0.0);
+        let mut zero_cand_energy = 0.0;
+        for &c in &candidate[lo..hi] {
+            let c = c as f64;
+            zero_cand_energy += c * c;
+        }
+        let mut best_lag = 0isize;
+        let mut best_err = f64::INFINITY;
+        for lag in -max_lag..=max_lag {
+            let mut cand_energy = 0.0;
+            for i in lo..hi {
+                let j = (i as isize + lag) as usize;
+                let c = candidate[j] as f64;
+                cand_energy += c * c;
+            }
+            if cand_energy == 0.0 {
+                continue;
+            }
+            let scale = (ref_energy / cand_energy).sqrt();
+            let mut sse = 0.0;
+            for i in lo..hi {
+                let j = (i as isize + lag) as usize;
+                let d = reference[i] as f64 - scale * candidate[j] as f64;
+                sse += d * d;
+            }
+            let nrmse = (sse / ref_energy).sqrt();
+            if nrmse < best_err {
+                best_err = nrmse;
+                best_lag = lag;
+            }
+        }
+        (best_lag, best_err, (zero_cand_energy / ref_energy).sqrt())
+    }
+
+    #[test]
+    fn unmatched_births_and_aligned_error_vs_phase_control() {
+        const COUNT: usize = 24;
+        const FRAMES: usize = COUNT * HOP;
+        const MAX_LAG: usize = 240;
+        let lo = HOP;
+        let hi = FRAMES - HOP;
+
+        let hsp_cfg = serde_json::json!({
+            "spectral": "fixture.hsp",
+            "side": "left",
+            "noise": 0.0,
+            "width": 0.65,
+            "tilt": 0.0,
+        });
+        let ctrl_cfg = serde_json::json!({
+            "spectral": "ctrl.s16le",
+            "floor": 0.0,
+            "cutoffHz": 24000.0,
+        });
+
+        let tone_pcm: Vec<f64> = (0..FRAMES)
+            .map(|i| 0.5 * (TAU * 440. * i as f64 / SR).sin())
+            .collect();
+        let tone_fc = encode_freq(440.);
+        let tone_gc = encode_gain(0.5);
+        let tone_tracked: Vec<_> = (0..COUNT)
+            .map(|h| (if h == 0 { 255 } else { 0 }, tone_fc, tone_gc))
+            .collect();
+        let tone_reset: Vec<_> = (0..COUNT).map(|_| (255, tone_fc, tone_gc)).collect();
+
+        let kick_freq = |t: f64| 45. + (180. - 45.) * (-t / 0.05).exp();
+        let kick_amp = |t: f64| 0.8 * (-t / 0.14).exp();
+        let mut phase = 0.;
+        let kick_pcm: Vec<f64> = (0..FRAMES)
+            .map(|i| {
+                let t = i as f64 / SR;
+                let s = kick_amp(t) * (TAU * phase).sin();
+                phase += kick_freq(t) / SR;
+                s
+            })
+            .collect();
+        // HSP1 row h represents the target partial state at the end of hop h.
+        let kick_tracked: Vec<_> = (0..COUNT)
+            .map(|h| {
+                let t_end = ((h + 1) * HOP) as f64 / SR;
+                (
+                    if h == 0 { 255 } else { 0 },
+                    encode_freq(kick_freq(t_end)),
+                    encode_gain(kick_amp(t_end)),
+                )
+            })
+            .collect();
+        let kick_reset: Vec<_> = (0..COUNT)
+            .map(|h| {
+                let t_end = ((h + 1) * HOP) as f64 / SR;
+                (
+                    255,
+                    encode_freq(kick_freq(t_end)),
+                    encode_gain(kick_amp(t_end)),
+                )
+            })
+            .collect();
+
+        let cases = [
+            ("steady_tone", tone_pcm, tone_tracked, tone_reset, 0.05, 10.0),
+            ("kick_sweep", kick_pcm, kick_tracked, kick_reset, 0.35, 3.0),
+        ];
+
+        for (label, pcm, tracked_rows, reset_rows, tracked_max_err, min_ratio) in cases {
+            let pcm_bytes = pcm_to_s16le(&pcm);
+            let ctrl = render_channel(&pcm_bytes, &ctrl_cfg, FRAMES);
+            let mut ctrl_sse = 0.0;
+            let mut ctrl_ref_e = 0.0;
+            for (i, chunk) in pcm_bytes.chunks_exact(2).enumerate() {
+                let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f64 / 32768.;
+                let d = ctrl[i] as f64 - s;
+                ctrl_sse += d * d;
+                ctrl_ref_e += s * s;
+            }
+            let ctrl_err = (ctrl_sse / ctrl_ref_e).sqrt();
+            assert!(ctrl_err < 1e-4, "{label}: phase control error {ctrl_err}");
+
+            let tracked_hsp = encode_hsp(&tracked_rows);
+            let reset_hsp = encode_hsp(&reset_rows);
+            let (t_births, t_per_hop, t_sub_per_hop) = unmatched_births_per_hop(&tracked_hsp);
+            let (r_births, r_per_hop, r_sub_per_hop) = unmatched_births_per_hop(&reset_hsp);
+            assert_eq!(t_births, 1, "{label}: tracked birth count");
+            assert!((t_per_hop - 1. / COUNT as f64).abs() < 1e-12);
+            assert_eq!(t_sub_per_hop, 0.0, "{label}: tracked post-attack births/hop");
+            assert_eq!(r_births, COUNT, "{label}: reset birth count");
+            assert!((r_per_hop - 1.0).abs() < 1e-12);
+            assert!((r_sub_per_hop - 1.0).abs() < 1e-12);
+
+            let tracked_out = render_channel(&tracked_hsp, &hsp_cfg, FRAMES);
+            let reset_out = render_channel(&reset_hsp, &hsp_cfg, FRAMES);
+            let (t_lag, t_err, t_rms) = aligned_metrics(&ctrl, &tracked_out, lo, hi, MAX_LAG);
+            let (r_lag, r_err, r_rms) = aligned_metrics(&ctrl, &reset_out, lo, hi, MAX_LAG);
+            eprintln!(
+                "{label}: ctrl_err={ctrl_err:.2e} \
+                 tracked(births/hop={t_per_hop:.4}, post={t_sub_per_hop:.2}, lag={t_lag}, nrmse={t_err:.4}, rms={t_rms:.4}) \
+                 reset(births/hop={r_per_hop:.4}, post={r_sub_per_hop:.2}, lag={r_lag}, nrmse={r_err:.4}, rms={r_rms:.4})"
+            );
+
+            assert!(
+                t_err < tracked_max_err,
+                "{label}: tracked aligned nrmse {t_err} >= {tracked_max_err}"
+            );
+            assert!(
+                r_err > 0.5 && r_err > t_err * min_ratio,
+                "{label}: reset aligned nrmse {r_err} not sufficiently worse than tracked {t_err}"
+            );
+        }
+    }
 }
