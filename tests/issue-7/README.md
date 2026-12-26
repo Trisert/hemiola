@@ -22,7 +22,7 @@ Runs execute **strictly serially** (one daemon, one workload, one trial at a tim
 
 Metrics reported as median (with min/max and per-run samples):
 
-- **Wall time** (`wallMs`, `compileMs`, `engineRenderMs`) via `process.hrtime.bigint()` and daemon-reported `renderMs`.
+- **Wall time** (`wallMs`, `compileMs`, `engineRenderMs`) via `std::time::Instant` and daemon-reported `renderMs`.
 - **CPU time** (`cpuUserMs`, `cpuSysMs`, `cpuTotalMs`) from `/proc/<daemonPid>/stat` deltas.
 - **Scheduling** (`mainCpuMs`, `runQueueMs`): main-thread execution and runnable wait from Linux `/proc/<daemonPid>/schedstat` around each render RPC. These counters exclude helper threads and client delays. Zero wait may indicate disabled scheduler accounting. Keep wall times intact; subtracting wait cannot reconstruct an idle host.
 - **Peak RSS** (`peakRssKiB`) from `/proc/<daemonPid>/status` `VmHWM`.
@@ -32,14 +32,18 @@ Metrics reported as median (with min/max and per-run samples):
 ## Usage
 
 ```sh
+PATH="$HOME/.blood/toolchains/v0.0.23:$HOME/.cargo/bin:/usr/bin:/bin" \
+BLOOD_CC="$HOME/.local/bin/clang" \
 TMPDIR="$(mktemp -d "$HOME/.cache/hem7.XXXXXXXX")" \
 HEM_BIN="$PWD/rust/target/release/hem" \
 HEMIOLA_ROOT="$PWD" \
 RUNS=5 \
 BARS=8 \
 OUT_JSON="$PWD/tests/issue-7/results.json" \
-node tests/issue-7/bench.mjs
+cargo run --locked --release --manifest-path rust/Cargo.toml --example bench-render
 ```
+
+The harness lives in `rust/examples/bench-render.rs` with helper modules under `rust/examples/render_bench/` and uses only existing crate dependencies plus standard Linux tools (`sha256sum`, `getconf`, `uname`, `ps`, `git`). It does not require Node or Bun.
 
 Environment overrides:
 
