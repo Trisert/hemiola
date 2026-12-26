@@ -146,6 +146,27 @@ check('project meta defaults and validation', () => {
   assert.ok(Math.abs(ir2.meta.durationSec - 42) < 1e-12);
   assert.equal(ir2.meta.swing, 0.25);
   assert.deepEqual(ir2.mixer.master, { gainDb: -2, ceilingDb: -0.5 });
+  const bypassTrue = daw.project({ tempo: 120, bars: 1, master: { bypassComp: true } });
+  const bypassTrueIr = bypassTrue.toIR();
+  assert.equal(bypassTrueIr.mixer.master.bypassComp, true);
+  assert.deepEqual(bypassTrueIr.mixer.master, { gainDb: 0, ceilingDb: -1, bypassComp: true });
+  const bypassFalse = daw.project({ tempo: 120, bars: 1, master: { bypassComp: false } });
+  assert.deepEqual(bypassFalse.toIR().mixer.master, { gainDb: 0, ceilingDb: -1 });
+  assert.equal(Object.hasOwn(bypassFalse.toIR().mixer.master, 'bypassComp'), false);
+  const bypassUndef = daw.project({ tempo: 120, bars: 1, master: { bypassComp: undefined } });
+  assert.deepEqual(bypassUndef.toIR().mixer.master, { gainDb: 0, ceilingDb: -1 });
+  assert.equal(Object.hasOwn(bypassUndef.toIR().mixer.master, 'bypassComp'), false);
+  assert.equal(Object.hasOwn(ir.mixer.master, 'bypassComp'), false);
+  const mutableMaster = { bypassComp: true };
+  const isolated = daw.project({ tempo: 120, bars: 1, master: mutableMaster });
+  mutableMaster.bypassComp = false;
+  const isoIr = isolated.toIR();
+  assert.equal(isoIr.mixer.master.bypassComp, true);
+  isoIr.mixer.master.bypassComp = false;
+  assert.equal(isolated.toIR().mixer.master.bypassComp, true);
+  for (const bad of [1, 0, 'true', 'false', null, {}, [], NaN]) {
+    failMsg(() => daw.project({ tempo: 120, bars: 1, master: { bypassComp: bad } }), /master\.bypassComp must be boolean/);
+  }
 
   failMsg(() => daw.project({ tempo: 0, bars: 1 }), /tempo/);
   failMsg(() => daw.project({ tempo: 120, bars: 0 }), /bars/);
