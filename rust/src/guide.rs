@@ -96,6 +96,32 @@ proj.automate('pad.cutoff', [{ bar: 0, val: 900 }, { bar: 16, val: 2600, curve: 
 Commands: hem plan <file>, hem check <file> (JSON errors with paths), hem events/render/analyze.
 See examples/v2-headless.js and docs/PROJECT_IR_V1.md. v2 is Rust-host only for now; v1 stays compatible.
 
+## Phase-preserving .s16le processing vs HSP1
+Phase-preserving mode (`params.sampler: { spectral: 'file.s16le', floor?, cutoffHz? }`) processes
+supplied headerless mono 48 kHz signed PCM16 little-endian audio through a 2048-point STFT
+(hop 256 = N/8, periodic Hann windows, squared overlap sum 3.0 with pre/post-roll).
+It requires source audio and is NOT independent instrumental synthesis.
+
+- Path: relative regular file under sampleRoot (normal components only; no traversal, absolute paths,
+  or symlinks; bare ".s16le" rejected by loader).
+- Limits: non-empty even byte length, max 64,000,000 bytes (32,000,000 mono frames), and 64,000,000
+  cumulative output frames across all spectral channels (.s16le and .hsp).
+- Allowed keys (unknown keys like side, noise, width, tilt, gain are rejected):
+  - spectral: required relative .s16le path
+  - floor: default 0.2, range 0..10 (Wiener-like gate p / (p + floor); 0 bypasses gating)
+  - cutoffHz: default 11200, range 100..24000 (1 / sqrt(1 + (f / cutoffHz)^16); 0 is rejected by
+    validation; 24000 Hz still attenuates Nyquist by 1/sqrt(2), ~-3 dB)
+- Trigger & gain: requires exactly one untuned (tune: 0) C4 event (261.62558 Hz +/- 0.05 Hz).
+  Linear gain comes from that event's gain (vel * clipGain * accent in 0..1.25, optionally adjusted
+  by groove.humanizeGain), not from sampler.gain. Event frame sets start offset; output length is
+  min(assetFrames, eventFrames, projectFrames - start). synthMix is forced to 0.
+- HSP1 (.hsp) distinction: HSP1 is additive resynthesis of tracked sinusoidal partials (up to 48/row,
+  max 24 MiB / 25,165,824 bytes, max 90,000 rows) and 8 stochastic residual envelopes with NO
+  waveform data. Keys: spectral, side (left|right), noise (0..2, default 0.6), width (0..1, default
+  0.65), tilt (-3..3, default 0).
+- Validation stage: song_validate checks syntax/IR/capabilities (see engine_info.phasePreserving);
+  asset files, keys, ranges, symlinks, and triggers are enforced during hem pack / hem render / song_render.
+
 ## Arrangement & QA
 - Vary sections (slowcat/arrange/rep/silence) and use different gains/patterns across the arc; avoid repeating one loop unchanged for the whole track.
 - Make chord names match the actual notes (e.g. Am9 needs G and B, not only A C E B).
@@ -195,6 +221,8 @@ Command: hem mcp (stdio, newline-delimited JSON-RPC 2.0). The daemon auto-starts
 
 Tools:
 - session_list {} -> warm sessions
+- engine_info {} -> local capabilities (including additive phasePreserving .s16le format, gain/floor/cutoff limits, source requirement, and HSP1 distinction) + daemon ping compatibility
+- song_validate {source, strict?} -> compile/IR/capabilities validation without mutating sessions (asset files, keys, ranges, symlinks, and triggers are checked during pack/render)
 - song_status {name?} -> current song/session status + snapshots
 - song_source {name?} -> current PsychoScript source
 - song_inspect {name?, view?: summary|channels|events|source, channel?, bar?, bars?, find?, limit?, offset?} -> compact revision and selection (bars from 0)
@@ -414,5 +442,34 @@ mod tests {
         assert_eq!(out, format!("Unknown topic: bogus\n\n{}", guide_for(None)));
         let blank = guide_for(Some("   "));
         assert!(blank.starts_with("Unknown topic:    \n\n"));
+    }
+
+    #[test]
+    fn guide_documents_phase_preserving_s16le_and_hsp1() {
+        let scripting = guide_for(Some("scripting"));
+        for needle in [
+            ".s16le",
+            "mono 48 kHz",
+            "requires source audio",
+            "NOT independent instrumental synthesis",
+            "floor: default 0.2, range 0..10",
+            "cutoffHz: default 11200, range 100..24000",
+            "0..1.25",
+            "64,000,000",
+            "HSP1 (.hsp)",
+            "NO",
+            "25,165,824",
+            "song_validate",
+        ] {
+            assert!(
+                scripting.contains(needle),
+                "scripting guide missing {needle}"
+            );
+        }
+        let mcp = guide_for(Some("mcp"));
+        assert!(mcp.contains("engine_info"));
+        assert!(mcp.contains("phasePreserving"));
+        assert!(mcp.contains(".s16le"));
+        assert!(mcp.contains("HSP1"));
     }
 }

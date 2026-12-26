@@ -350,7 +350,7 @@ fn tools() -> Value {
         },
         {
             "name": "engine_info",
-            "description": "Inspect local engine capabilities and metadata, plus daemon ping status and compatibility.",
+            "description": "Inspect local engine capabilities and metadata (including additive phasePreserving .s16le STFT format, gain/floor/cutoff limits, source requirement, and HSP1 distinction), plus daemon ping status and compatibility.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
@@ -979,5 +979,44 @@ mod tests {
         );
         assert_eq!(resp["result"]["isError"], true);
         assert_eq!(content_text(&resp), json!({"error":"unknown tool: nope"}));
+    }
+
+    #[test]
+    fn engine_info_exposes_phase_preserving_metadata() {
+        let list = call(
+            r#"{"jsonrpc":"2.0","id":60,"method":"tools/list"}"#,
+            deps_failing_ensure(),
+        );
+        let engine_tool = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "engine_info")
+            .expect("engine_info tool");
+        let desc = engine_tool["description"].as_str().unwrap();
+        assert!(desc.contains("phasePreserving"));
+        assert!(desc.contains(".s16le"));
+        assert!(desc.contains("HSP1"));
+
+        let resp = call(
+            r#"{"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"engine_info","arguments":{}}}"#,
+            deps_failing_ping(),
+        );
+        assert!(resp["result"].get("isError").is_none());
+        let info = content_text(&resp);
+        assert_eq!(info["protocol"], 1);
+        assert_eq!(info["backend"], "Blood");
+        assert_eq!(info["sampler"], "PCM16 WAV, HSP1, SF2, SFZ, convolution");
+        assert_eq!(info["catalogVersion"], 2);
+        assert_eq!(info["nativeUpdater"], true);
+        let pp = &info["phasePreserving"];
+        assert_eq!(pp["extension"], ".s16le");
+        assert_eq!(pp["requiresSourceAudio"], true);
+        assert_eq!(pp["independentSynthesis"], false);
+        assert_eq!(pp["params"]["floor"]["default"], 0.2);
+        assert_eq!(pp["params"]["cutoffHz"]["default"], 11_200.0);
+        assert_eq!(pp["gain"]["samplerGainKey"], false);
+        assert_eq!(pp["distinctionFromHsp1"]["hsp1"]["containsWaveform"], false);
+        assert_eq!(info["compatible"], false);
     }
 }
