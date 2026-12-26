@@ -32,7 +32,7 @@ Metrics reported as median (with min/max and per-run samples):
 
 ```sh
 TMPDIR="$(mktemp -d "$HOME/.cache/hem7.XXXXXXXX")" \
-HEM_BIN=/home/hermes/hemiola/rust/target/release/hem \
+HEM_BIN=${HOME}/hemiola/rust/target/release/hem \
 HEMIOLA_ROOT="$PWD" \
 RUNS=5 \
 BARS=8 \

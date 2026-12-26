@@ -15,7 +15,7 @@
     "dirty": true
   },
   "binary": {
-    "path": "/home/hermes/hemiola/rust/target/release/hem",
+    "path": "${HOME}/hemiola/rust/target/release/hem",
     "sha256": "27583f5a59359e39a461735d0db2edbd42e57ca0cdeb064612d93aa7f42adfb1",
     "engineInfo": {
       "backend": "Blood",
@@ -33,7 +33,7 @@
       "nativeUpdater": true,
       "projectChannels": 2,
       "protocol": 1,
-      "sampleRoot": "/home/hermes/.cache/hem7full.5y4aJMzP/hem7-5T8BCv/samples",
+      "sampleRoot": "<temporary>/samples",
       "sampler": "PCM16 WAV, HSP1, SF2, SFZ, convolution"
     }
   },

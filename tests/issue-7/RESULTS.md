@@ -5,7 +5,7 @@ Recorded from [results.json](results.json) via serial execution (`RUNS=5`, `BARS
 ## Environment
 
 - **Commit**: `61b7b0d0b1ab154f61c97c43152eb728f86845f6` (`helium/7`, `dirty: true` for new `tests/issue-7/` files)
-- **Binary**: `/home/hermes/hemiola/rust/target/release/hem` (`sha256: 27583f5a59359e39a461735d0db2edbd42e57ca0cdeb064612d93aa7f42adfb1`)
+- **Binary**: `${HOME}/hemiola/rust/target/release/hem` (`sha256: 27583f5a59359e39a461735d0db2edbd42e57ca0cdeb064612d93aa7f42adfb1`)
 - **Engine**: host `0.1.0`, DSP `2.10.0`, Blood `0.0.23`, HMP2 `[1, 2]`
 - **Hardware**: `Linux 7.0.0-1017-oracle aarch64`, ARM `Neoverse-N1`, 2 CPUs, 11,924 MiB RAM, Node `v26.8.2`, `CLK_TCK=100` (10 ms/tick)
 - **Timestamp**: `2026-12-26T08:34:23.354Z`
