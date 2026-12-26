@@ -269,7 +269,7 @@ impl<'a> DaemonController<'a> {
         let out: Value = serde_json::from_str(&raw)
             .map_err(|e| format!("invalid daemon start JSON: {e}: {raw}"))?;
         let started = out.get("started").and_then(Value::as_bool).unwrap_or(false);
-        if !started && !self.pid_path.exists() {
+        if !started {
             return Err(format!(
                 "Expected fresh daemon on {}, got {out}",
                 self.sock_path.display()
@@ -294,18 +294,29 @@ impl<'a> DaemonController<'a> {
         Ok(pid)
     }
 
-    pub fn stop(&mut self) {
+    pub fn stop(&mut self) -> Result<(), String> {
         let Some(pid) = self.owned_pid.take() else {
-            return;
+            return Ok(());
         };
-        let _ = exec_text(
+        let current = fs::read_to_string(&self.pid_path)
+            .map_err(|e| format!("cannot verify daemon {pid}: {e}"))?;
+        if current.trim().parse::<u32>() != Ok(pid) {
+            return Err(format!(
+                "daemon ownership changed on {}",
+                self.sock_path.display()
+            ));
+        }
+        exec_text(
             self.hem_bin,
             &["daemon", "stop"],
             Some(self.hem_root),
             Some(self.env),
             Duration::from_secs(10),
-        );
-        let _ = wait_for_exit(pid, Duration::from_secs(5));
+        )?;
+        if !wait_for_exit(pid, Duration::from_secs(5)) {
+            return Err(format!("daemon {pid} still present after stop"));
+        }
+        Ok(())
     }
 
     pub fn get_pid(&self) -> Option<u32> {
@@ -315,6 +326,8 @@ impl<'a> DaemonController<'a> {
 
 impl Drop for DaemonController<'_> {
     fn drop(&mut self) {
-        self.stop();
+        if let Err(e) = self.stop() {
+            eprintln!("benchmark cleanup: {e}");
+        }
     }
 }

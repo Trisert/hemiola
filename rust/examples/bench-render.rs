@@ -343,7 +343,7 @@ fn run_workload(wl: &Workload, ctx: &RunCtx<'_>) -> Result<Value, String> {
 
         // Keep the final cold daemon alive to measure warm runs on the populated cache.
         if i + 1 < ctx.runs {
-            daemon.stop();
+            daemon.stop()?;
         }
     }
 
@@ -459,7 +459,7 @@ fn run_workload(wl: &Workload, ctx: &RunCtx<'_>) -> Result<Value, String> {
         });
     }
 
-    daemon.stop();
+    daemon.stop()?;
     drop(daemon);
 
     let last_wav_meta =
