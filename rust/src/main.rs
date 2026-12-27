@@ -475,9 +475,7 @@ fn cmd_daemon(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "stop" => {
-            let was_running = daemon::is_running(&sock);
-            let _ = daemon::stop_daemon(&sock)?;
-            if was_running {
+            if daemon::stop_daemon(&sock)? {
                 print_json(&json!({"stopped": true}));
             } else {
                 print_json(&json!({"wasRunning": false}));
@@ -485,19 +483,31 @@ fn cmd_daemon(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "status" => {
-            if !daemon::is_running(&sock) {
-                print_json(&json!({"running": false, "socket": sock.display().to_string()}));
-            } else {
-                let ping = daemon::rpc(&sock, "ping", json!({}))?;
-                let mut obj = json!({"running": true, "socket": sock.display().to_string()});
-                if let (Some(dst), Some(src)) = (obj.as_object_mut(), ping.as_object()) {
-                    for (k, v) in src {
-                        dst.insert(k.clone(), v.clone());
-                    }
+            match daemon::probe(&sock) {
+                daemon::DaemonProbe::NotRunning => {
+                    print_json(&json!({"running": false, "socket": sock.display().to_string()}));
+                    Ok(())
                 }
-                print_json(&obj);
+                daemon::DaemonProbe::Running(ping) => {
+                    let mut obj = json!({"running": true, "socket": sock.display().to_string()});
+                    if let (Some(dst), Some(src)) = (obj.as_object_mut(), ping.as_object()) {
+                        for (k, v) in src {
+                            dst.insert(k.clone(), v.clone());
+                        }
+                    }
+                    print_json(&obj);
+                    Ok(())
+                }
+                daemon::DaemonProbe::Uncertain(reason) => {
+                    print_json(&json!({
+                        "running": Value::Null,
+                        "status": "uncertain",
+                        "socket": sock.display().to_string(),
+                        "error": {"kind": "DaemonUncertain", "message": reason},
+                    }));
+                    Err(String::new())
+                }
             }
-            Ok(())
         }
         "serve" => {
             // Hidden command used by ensure_daemon: hem daemon serve --sock PATH
@@ -600,7 +610,28 @@ fn cmd_session(args: &[String]) -> Result<(), String> {
             match action {
                 "save" => {
                     let mut rest = rest[1..].to_vec();
-                    let label = take_flag(&mut rest, "--label").unwrap_or_default();
+                    let label = if let Some(pos) = rest.iter().position(|v| v == "--label") {
+                        if rest.get(pos + 1).is_none_or(|v| v.starts_with("--"))
+                            || rest.iter().filter(|v| *v == "--label").count() != 1
+                        {
+                            return Err("expected one value for --label".into());
+                        }
+                        let v = take_flag(&mut rest, "--label").unwrap_or_default();
+                        if !rest.is_empty() {
+                            return Err(format!(
+                                "usage: hem session snapshot save [--label L] [--name N] (unexpected: {})",
+                                rest.join(" ")
+                            ));
+                        }
+                        v
+                    } else if rest.is_empty() {
+                        String::new()
+                    } else {
+                        return Err(format!(
+                            "usage: hem session snapshot save [--label L] [--name N] (use --label; unexpected: {})",
+                            rest.join(" ")
+                        ));
+                    };
                     print_json(&daemon::call(&sock, &demo, "session.snapshot.save", json!({"name": name, "label": label}))?);
                 }
                 "list" => print_json(&daemon::call(&sock, &demo, "session.snapshot.list", json!({"name": name}))?),
