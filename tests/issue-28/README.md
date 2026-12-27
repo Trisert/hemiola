@@ -1,0 +1,39 @@
+# Issue #28 — SFZ playback comparison & Issue #15 `default_path` migration checks
+
+Focused Bun ESM harness comparing SFZ import/playback against the explicit WAV-zones production path using synthetic 48 kHz mono PCM16 WAV fixtures inside isolated temporary directories. No builds, daemons, network access, or external recordings are used.
+
+## Architecture on base `8d1ce19`
+
+There is **no alternate native SFZ playback backend** (such as Blood `SfzPlayer`) on `8d1ce19`. Both SFZ and explicit WAV zones execute the same Rust host playback function (`rust/src/render_plan/sampler.rs::play()`), and Blood supplies only the SFZ parser ABI (`hem_sfz` in `engine/acoustic.blood` -> `audio.parse_sfz` from `engine/package.lock` Blood 0.0.23).
+
+Exact paths tested:
+
+1. **Direct WASM parser ABI (`hem_sfz`)** on `engine/engine.wasm` (and optional `HMP2_WASM_ALT` / `--wasm-alt` for cross-compiler Blood 0.0.23 vs 0.0.25 checks).
+2. **Production SFZ path** via `HEM_BIN`:
+   `shared/daw.js` -> `ProjectIR` -> `hem render --strict` -> `rust/src/render_plan/sampler/acoustic.rs` (`expand`/`parse` via native `hem_sfz`) -> `rust/src/render_plan/sampler.rs::play(sfz=true)` -> Blood HMP2 `render_project` -> 48 kHz stereo PCM16 WAV.
+3. **Production WAV-zones baseline** via the same pipeline with `params.sampler.zones` (`sampler.rs::play(sfz=false)`).
+
+### Documented behavioral differences / boundaries
+
+- **Velocity quantization** (`rust/src/render_plan/sampler.rs:394`): SFZ quantizes event velocity to MIDI steps `(vel * 127).round().max(1) / 127`, while explicit `zones` matches continuous `vel` in `[0, 1]`. The test checks exact equality on MIDI-quantized velocities and exercises the `63.6/127` gap where SFZ triggers `hivel=127` and continuous `zones` drops the note.
+- **Loop opcodes** (`engine/acoustic.blood`, `rust/src/render_plan/sampler/acoustic.rs`): `hem_sfz` exports only `root`, `low`, `high`, `lovel`, `hivel`, `seq_length`, `seq_position`, `volumeDb`, and `samplePath`. Loop playback (`loop`, `loopStart`, `pingPong`) is verified on the `zones` production path, and SFZ with `loop_mode=loop_continuous` is asserted to match one-shot playback (no invented parity).
+- **`default_path` migration (#15)**: `kit/` and `kit\\` normalize consistently to `kit/hit.wav` across Blood 0.0.23 and 0.0.25; `../` is rejected. Separator-less prefixes (`kit`, `kit_`, `a\\b`) auto-insert `/` on 0.0.23 (`kit/hit.wav`) and concatenate literally on 0.0.25 (`kithit.wav`).
+
+## Running
+
+```sh
+export TMPDIR="$(mktemp -d "$HOME/.cache/hem28.XXXXXXXX")"
+export HEM_BIN="$PWD/rust/target/release/hem"
+bun tests/issue-28/sfz-compare.mjs
+# Optional cross-compiler WASM comparison and JSON report:
+# HMP2_WASM_ALT=/path/to/engine-0.0.25.wasm bun tests/issue-28/sfz-compare.mjs --json "$TMPDIR/report.json"
+rm -rf "$TMPDIR"
+```
+
+Set `KEEP_TMP=1` to inspect generated synthetic WAVs, `.sfz` banks, `.js` song scripts, and rendered WAVs. If `HEM_BIN` is unset and `rust/target/release/hem` does not exist, direct WASM `hem_sfz` checks still run and CLI render checks are explicitly reported as skipped.
+
+## Notes
+
+- All timing fields (`wallMs`, `compileMs`, `renderMs`) are single-shot smoke diagnostics, not heavy benchmarks.
+- Scripts emit `p.toIR();` as their final expression; adjust only if the coordinator's `HEM_BIN` expects a different return convention.
+- No tests were executed when authoring this harness (coordinator runs verification).
