@@ -22,7 +22,11 @@ const FLAG_BYPASS_COMP = 2;
 const args = process.argv.slice(2);
 const flagVal = (name, def) => {
   const i = args.indexOf(name);
-  return i >= 0 && args[i + 1] ? args[i + 1] : def;
+  if (i < 0) return def;
+  if (!args[i+1]?.trim() || args[i+1].startsWith('--') || args.lastIndexOf(name) !== i) {
+    throw new Error(`expected a single value for ${name}`);
+  }
+  return args[i+1];
 };
 const RUN_BENCH = args.includes('--bench') || process.env.ISSUE25_BENCH === '1';
 const KEEP_TMP = args.includes('--keep-tmp');
@@ -34,6 +38,9 @@ const BENCH_CHANNELS = Math.max(2, Math.min(32, Number(flagVal('--channels', 4))
 const BENCH_DURATION = Math.max(0.25, Math.min(10, Number(flagVal('--duration', 2))));
 const BENCH_RUNS = Math.max(1, Math.min(10, Number(flagVal('--runs', 3))));
 const MAX_INFLIGHT = Math.max(1, Math.min(32, Number(flagVal('--max-inflight', WORKERS))));
+if (![WORKERS, BENCH_CHANNELS, BENCH_RUNS, MAX_INFLIGHT].every(Number.isInteger) ||
+    !Number.isFinite(BENCH_DURATION)) throw new Error('invalid benchmark dimensions');
+if (HEM_BIN && !fs.existsSync(HEM_BIN)) throw new Error('HEM_BIN does not exist');
 
 const tmpBase = process.env.TMPDIR || path.join(os.homedir(), '.cache');
 fs.mkdirSync(tmpBase, { recursive: true });
@@ -885,7 +892,7 @@ p.clip('main',{bar:0})\n`);
     };
   }
 
-  if (JSON_OUT) fs.writeFileSync(path.resolve(JSON_OUT), JSON.stringify(report, null, 2) + '\n');
+  if (JSON_OUT) fs.writeFileSync(path.resolve(JSON_OUT), JSON.stringify(report, null, 2) + '\n', {flag:'wx', mode:0o600});
   console.log(JSON.stringify(report, null, 2));
 } finally {
   pool?.close();

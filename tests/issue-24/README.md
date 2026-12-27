@@ -37,9 +37,7 @@ This harness requires both:
 ## Run
 
 ```sh
-PATH=$HOME/.cache/hem-bun150:/usr/bin:/bin \
-TMPDIR="$(mktemp -d ~/.cache/iv.XXXXXX)" \
-HEM_BIN="$HOME/hem-next-four/rust/target/release/hem" \
+HEM_BIN="$PWD/rust/target/release/hem" \
 HEMIOLA_ROOT="$PWD" \
 bun tests/issue-24/run.mjs
 ```
