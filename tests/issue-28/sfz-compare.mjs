@@ -138,6 +138,7 @@ function readWavPcm16(filePath) {
     const size = b.readUInt32LE(pos + 4);
     const body = pos + 8;
     if (id === 'fmt ') {
+      assert.ok(size >= 16 && size <= b.length - body, `truncated fmt chunk: need ${size} bytes at ${body}, got ${b.length}`);
       fmt = {
         tag: b.readUInt16LE(body),
         channels: b.readUInt16LE(body + 2),
@@ -145,6 +146,8 @@ function readWavPcm16(filePath) {
         bits: b.readUInt16LE(body + 14),
       };
     } else if (id === 'data') {
+      assert.ok(size <= b.length - body, `truncated data chunk: need ${body + size} bytes, got ${b.length}`);
+      assert.equal(size % 2, 0, `unaligned PCM16 data chunk size: ${size}`);
       data = b.subarray(body, body + size);
       break;
     }
@@ -382,7 +385,7 @@ const report = {
   checks: {},
   findings: [
     'No alternate native SFZ playback backend (SfzPlayer) exists on base 8d1ce19; both SFZ and explicit WAV zones share rust/src/render_plan/sampler.rs::play().',
-    'The only playback divergence between sfz=true and sfz=false in sampler.rs is MIDI velocity quantization: (vel * 127).round().max(1) / 127 vs continuous vel.',
+    'The only playback divergence between sfz=true and sfz=false in sampler.rs is MIDI velocity quantization: (vel * 127).round().max(1) / 127 vs continuous f32-narrowed event gain (render_plan.rs:782 casts gain as f32, so 63/127 rounds up above f64 63/127 and 64/127 rounds down below f64 64/127).',
     'hem_sfz (engine/acoustic.blood) emits only root, lokey, hikey, lovel, hivel, seq_length, seq_position, volumeDb, and samplePath; loop_mode, loop_start, loop_end, and pingPong are not exported by hem_sfz or consumed by acoustic.rs.',
   ],
 };
@@ -484,14 +487,15 @@ try {
   });
 
   // -------------------------------------------------------------------------
-  // 3. Production CLI tests (skip cleanly only when HEM_BIN unset & missing)
+  // 3. Production CLI tests (fail explicitly when hem binary is missing)
   // -------------------------------------------------------------------------
   if (!fs.existsSync(HEM_BIN)) {
-    if (EXPLICIT_HEM) {
-      throw new Error(`HEM_BIN does not exist: ${HEM_BIN}`);
-    }
-    report.cliChecks = 'skipped: HEM_BIN not set and default rust/target/release/hem not found';
-    console.log(`[SKIP] cli_checks: ${report.cliChecks}`);
+    const why = EXPLICIT_HEM
+      ? `HEM_BIN does not exist: ${HEM_BIN}`
+      : `HEM_BIN not set and default ${HEM_BIN} not found`;
+    check('cli_hem_binary_present', () => {
+      throw new Error(why);
+    });
   } else {
     // Generate synthetic 48 kHz mono PCM16 WAV fixtures inside isolated HEMIOLA_SAMPLES.
     const toneFrames = 4800; // 100 ms
@@ -569,7 +573,7 @@ try {
       };
     });
 
-    // 3b. Velocity boundaries + volumeDb + MIDI quantization difference
+    // 3b. Velocity boundaries + volumeDb + MIDI quantization / f32 narrowing difference
     check('cli_velocity_boundaries_and_quantization', () => {
       const sfzText = [
         '<region> key=60 lovel=1 hivel=63 volume=-6 sample=soft.wav',
@@ -578,13 +582,20 @@ try {
       ].join('\n');
       fs.writeFileSync(path.join(samplesDir, 'vel/vel.sfz'), sfzText);
 
-      // Exact quantized MIDI velocities match identically between sfz=true and sfz=false.
+      // shared/daw.js .notes() preserves full f64 precision, but rust/src/render_plan.rs:782 narrows
+      // Event.gain to f32: f32(63/127) > f64(63/127) and f32(64/127) < f64(64/127).
+      // Use f32-matched boundary bounds for exact parity at 63/127 and 64/127, and verify strict
+      // f64 bounds separately for both interior parity and the boundary drop.
       const quantizedNotes = [
         { beat: 0.0, dur: 0.25, note: 'c4', vel: 63 / 127 },
         { beat: 0.5, dur: 0.25, note: 'c4', vel: 64 / 127 },
         { beat: 1.0, dur: 0.25, note: 'c4', vel: 1.0 },
       ];
-      const zonesCfg = [
+      const zonesCfgF32 = [
+        { file: 'vel/soft.wav', low: 60, high: 60, root: 60, minVelocity: Math.fround(1 / 127), maxVelocity: Math.fround(63 / 127), volumeDb: -6 },
+        { file: 'vel/hard.wav', low: 60, high: 60, root: 60, minVelocity: Math.fround(64 / 127), maxVelocity: 1.0, volumeDb: 0 },
+      ];
+      const zonesCfgStrict = [
         { file: 'vel/soft.wav', low: 60, high: 60, root: 60, minVelocity: 1 / 127, maxVelocity: 63 / 127, volumeDb: -6 },
         { file: 'vel/hard.wav', low: 60, high: 60, root: 60, minVelocity: 64 / 127, maxVelocity: 1.0, volumeDb: 0 },
       ];
@@ -598,18 +609,63 @@ try {
         tmpDir: tmpRoot,
         samplesDir,
         name: 'vel_zones_exact',
-        script: makeDawSong({ title: 'vel-zones', sampler: { zones: zonesCfg }, notes: quantizedNotes }),
+        script: makeDawSong({ title: 'vel-zones', sampler: { zones: zonesCfgF32 }, notes: quantizedNotes }),
       });
       assert.equal(sfzExact.ok, true, sfzExact.stderr);
       assert.equal(zoneExact.ok, true, zoneExact.stderr);
       const exactDiff = comparePcm16(sfzExact.pcm, zoneExact.pcm);
       assert.ok(exactDiff.maxLsb <= 1, `expected quantized vel SFZ vs zones <= 1 LSB, got ${exactDiff.maxLsb}`);
 
+      // Both SFZ and f32-matched zones must be audible at both boundary notes (frames 240 and 12240).
+      const zoneRms63 = segmentRms(zoneExact.mono, 240, 2400);
+      const zoneRms64 = segmentRms(zoneExact.mono, 12000 + 240, 2400);
+      assert.ok(zoneRms63 > 0.01, `zones should play vel=63/127 at frame 240 (rms=${zoneRms63})`);
+      assert.ok(zoneRms64 > 0.01, `zones should play vel=64/127 at frame 12240 (rms=${zoneRms64})`);
       assert.equal(dominantFreq(sfzExact.mono, 240, 2400, [250, 750]).freq, 250);
       assert.equal(dominantFreq(sfzExact.mono, 12000 + 240, 2400, [250, 750]).freq, 750);
+      assert.equal(dominantFreq(zoneExact.mono, 240, 2400, [250, 750]).freq, 250);
+      assert.equal(dominantFreq(zoneExact.mono, 12000 + 240, 2400, [250, 750]).freq, 750);
+
+      // Strict f64 bounds (matching acoustic.rs lo/127, hi/127) drop exact 63/127 and 64/127
+      // because Event.gain is narrowed to f32 in render_plan.rs:782; interior MIDI steps match.
+      const strictBoundary = runHemRender({
+        tmpDir: tmpRoot,
+        samplesDir,
+        name: 'vel_zones_strict_boundary',
+        script: makeDawSong({ title: 'vel-zones-strict-boundary', sampler: { zones: zonesCfgStrict }, notes: quantizedNotes }),
+      });
+      assert.equal(strictBoundary.ok, true, strictBoundary.stderr);
+      const strictDrop63 = segmentRms(strictBoundary.mono, 240, 2400);
+      const strictDrop64 = segmentRms(strictBoundary.mono, 12000 + 240, 2400);
+      const strictKeep127 = segmentRms(strictBoundary.mono, 24000 + 240, 2400);
+      assert.equal(strictDrop63, 0, `expected f32 narrowing to drop 63/127 against f64 maxVelocity (rms=${strictDrop63})`);
+      assert.equal(strictDrop64, 0, `expected f32 narrowing to drop 64/127 against f64 minVelocity (rms=${strictDrop64})`);
+      assert.ok(strictKeep127 > 0.01, `vel=1.0 should remain audible on strict f64 zones (rms=${strictKeep127})`);
+
+      const interiorNotes = [
+        { beat: 0.0, dur: 0.25, note: 'c4', vel: 62 / 127 },
+        { beat: 0.5, dur: 0.25, note: 'c4', vel: 65 / 127 },
+        { beat: 1.0, dur: 0.25, note: 'c4', vel: 1.0 },
+      ];
+      const sfzInterior = runHemRender({
+        tmpDir: tmpRoot,
+        samplesDir,
+        name: 'vel_sfz_interior',
+        script: makeDawSong({ title: 'vel-sfz-interior', sampler: { sfz: 'vel/vel.sfz' }, notes: interiorNotes }),
+      });
+      const zoneInterior = runHemRender({
+        tmpDir: tmpRoot,
+        samplesDir,
+        name: 'vel_zones_interior',
+        script: makeDawSong({ title: 'vel-zones-interior', sampler: { zones: zonesCfgStrict }, notes: interiorNotes }),
+      });
+      assert.equal(sfzInterior.ok, true, sfzInterior.stderr);
+      assert.equal(zoneInterior.ok, true, zoneInterior.stderr);
+      const interiorDiff = comparePcm16(sfzInterior.pcm, zoneInterior.pcm);
+      assert.ok(interiorDiff.maxLsb <= 1, `expected interior vel SFZ vs strict zones <= 1 LSB, got ${interiorDiff.maxLsb}`);
 
       // Discriminate continuous vs MIDI-quantized velocity gap: 63.6 / 127 lies strictly between
-      // 63/127 and 64/127 -> zones (continuous) drops it (silent), sfz rounds to 64 -> hard.wav.
+      // f32(63/127) and f32(64/127) -> zones (continuous) drops it (silent), sfz rounds to 64 -> hard.wav.
       const gapNote = [{ beat: 0.0, dur: 0.25, note: 'c4', vel: 63.6 / 127 }];
       const sfzGap = runHemRender({
         tmpDir: tmpRoot,
@@ -622,7 +678,7 @@ try {
         samplesDir,
         name: 'vel_zones_gap',
         allowSilence: true,
-        script: makeDawSong({ title: 'vel-zones-gap', sampler: { zones: zonesCfg }, notes: gapNote }),
+        script: makeDawSong({ title: 'vel-zones-gap', sampler: { zones: zonesCfgF32 }, notes: gapNote }),
       });
       assert.equal(sfzGap.ok, true, sfzGap.stderr);
       assert.equal(zoneGap.ok, true, zoneGap.stderr);
@@ -633,6 +689,9 @@ try {
 
       return {
         exactQuantizedDiff: exactDiff,
+        zonesF32BoundaryRms: { v63: round(zoneRms63, 6), v64: round(zoneRms64, 6) },
+        strictF64BoundaryDropRms: { v63: round(strictDrop63, 6), v64: round(strictDrop64, 6), v127: round(strictKeep127, 6) },
+        interiorStrictDiff: interiorDiff,
         gapVelocity: round(63.6 / 127, 6),
         sfzGapRms: round(sfzGapRms, 6),
         zonesGapRms: round(zoneGapRms, 6),
@@ -833,11 +892,21 @@ try {
         name: 'dp_noslash',
         script: makeDawSong({ title: 'dp-noslash', sampler: { sfz: 'dp_noslash.sfz' }, notes }),
       });
-      const noSlashInfo = noSlash.ok
-        ? { ok: true, behavior: 'blood-0.0.23-auto-slash', maxLsb: comparePcm16(noSlash.pcm, zoneRef.pcm).maxLsb }
-        : { ok: false, behavior: 'blood-0.0.25-literal-concat-or-missing', stderr: noSlash.stderr.slice(0, 200) };
+      let noSlashInfo;
+      if (noSlash.ok) {
+        const d = comparePcm16(noSlash.pcm, zoneRef.pcm);
+        assert.equal(d.maxLsb, 0, `default_path=kit auto-slash PCM mismatch: maxLsb=${d.maxLsb}`);
+        noSlashInfo = { ok: true, behavior: 'blood-0.0.23-auto-slash', maxLsb: d.maxLsb };
+      } else {
+        assert.match(
+          noSlash.stderr,
+          /RenderPlanError:\s*channels\[\d+\]\.params\.sampler\.zones\[0\]\.file:.*(?:No such file or directory|cannot find|not found|kithit\.wav)/i,
+          `unexpected default_path=kit failure stderr: ${noSlash.stderr}`,
+        );
+        noSlashInfo = { ok: false, behavior: 'blood-0.0.25-literal-concat-missing', stderr: noSlash.stderr.slice(0, 200) };
+      }
 
-      // Traversal prefix `../` must always be rejected.
+      // Traversal prefix `../` must always be rejected by SFZ/traversal validation (not an unrelated error).
       fs.writeFileSync(path.join(samplesDir, 'dp_escape.sfz'), '<control> default_path=../\n<region> key=60 sample=hit.wav\n');
       const escape = runHemRender({
         tmpDir: tmpRoot,
@@ -847,8 +916,14 @@ try {
         script: makeDawSong({ title: 'dp-escape', sampler: { sfz: 'dp_escape.sfz' }, notes }),
       });
       assert.equal(escape.ok, false, 'default_path=../ must be rejected by hem render');
+      assert.ok(typeof escape.status === 'number' && escape.status !== 0, `expected nonzero exit status for default_path=../, got ${escape.status}`);
+      assert.match(
+        escape.stderr,
+        /SFZ requires 1\.\.96 regions|SFZ requires relative WAV samples|outside sample library|SFZ parse failed|path traversal/i,
+        `expected SFZ/traversal rejection stderr for default_path=../, got: ${escape.stderr}`,
+      );
 
-      return { portable, noSlash: noSlashInfo, traversalRejected: true };
+      return { portable, noSlash: noSlashInfo, traversalRejected: true, traversalStderr: escape.stderr.slice(0, 200) };
     });
   }
 } finally {
