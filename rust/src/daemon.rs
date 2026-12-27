@@ -127,7 +127,11 @@ fn dispatch(
                 .and_then(Value::as_str)
                 .ok_or_else(|| "out path is required".to_string())?;
             let stem = match params.get("stem") { None | Some(Value::Null) => None, Some(v) => Some(i32::try_from(v.as_i64().ok_or("stem must be an integer")?).map_err(|_| "stem is out of range")?) };
-            store.render_stem(name, out, stem, demo_path)
+            let include_diagnostics = match params.get("diagnostics") {
+                None | Some(Value::Null) => true,
+                Some(v) => v.as_bool().ok_or("diagnostics must be a boolean")?,
+            };
+            store.render_stem_with_diagnostics(name, out, stem, demo_path, include_diagnostics)
         }
         "session.snapshot.save" => {
             let label = params.get("label").and_then(Value::as_str).unwrap_or("");
@@ -529,5 +533,53 @@ mod tests {
         assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
         rpc(&sock, "daemon.stop", json!({})).unwrap();
         handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn session_render_diagnostics_and_legacy_opt_out() {
+        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../runtime/examples/demo-song.js");
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let sock = std::env::temp_dir().join(format!("hemiola-diag-{}-{uniq}.sock", std::process::id()));
+        let wav = std::env::temp_dir().join(format!("hemiola-diag-{}-{uniq}.wav", std::process::id()));
+        let wav_str = wav.to_str().unwrap().to_string();
+        let sock2 = sock.clone();
+        let demo2 = demo.clone();
+        let handle = std::thread::spawn(move || serve_daemon(&sock2, &demo2));
+        for _ in 0..100 {
+            if is_running(&sock) { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(is_running(&sock));
+
+        let cold = rpc(&sock, "session.render", json!({"name": "d", "out": wav_str})).unwrap();
+        assert_eq!(cold["cached"], false);
+        assert!(cold["sampleCache"].is_object());
+        assert_eq!(cold["renderDiagnostics"]["format"], "v1");
+        assert_eq!(cold["renderDiagnostics"]["cache"]["pcm"], "miss");
+        assert_eq!(cold["renderDiagnostics"]["cache"]["premaster"], "skipped");
+        assert!(!cold["renderDiagnostics"].to_string().contains(&wav_str));
+        assert!(!cold["renderDiagnostics"].to_string().contains(demo.to_str().unwrap()));
+
+        let warm = rpc(&sock, "session.render", json!({"name": "d", "out": wav_str, "diagnostics": true})).unwrap();
+        assert_eq!(warm["cached"], true);
+        assert_eq!(warm["renderDiagnostics"]["cache"]["pcm"], "hit");
+        assert_eq!(warm["renderDiagnostics"]["renderMs"], 0.0);
+        assert_eq!(warm["renderDiagnostics"]["dspMs"], 0.0);
+
+        let opt_out = rpc(&sock, "session.render", json!({"name": "d", "out": wav_str, "diagnostics": false})).unwrap();
+        assert!(opt_out.get("renderDiagnostics").is_none());
+        assert_eq!(opt_out["cached"], true);
+        assert_eq!(opt_out["frames"], 384000);
+        assert!(opt_out["sampleCache"].is_object());
+
+        let bad = rpc(&sock, "session.render", json!({"name": "d", "out": wav_str, "diagnostics": "yes"})).unwrap_err();
+        assert!(bad.contains("diagnostics must be a boolean"));
+
+        rpc(&sock, "daemon.stop", json!({})).unwrap();
+        handle.join().unwrap().unwrap();
+        fs::remove_file(&wav).ok();
     }
 }

@@ -135,6 +135,10 @@ fn hash_source(source: &str) -> String {
     sha256_hex(source.as_bytes())[..12].to_string()
 }
 
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
 fn track_counts(song: &Value) -> Map<String, Value> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     if let Some(events) = song.get("events").and_then(Value::as_array) {
@@ -413,6 +417,19 @@ impl Store {
     }
 
     pub fn render_stem(&mut self, name: &str, out: &str, stem: Option<i32>, demo_path: &Path) -> Result<Value, String> {
+        self.render_stem_with_diagnostics(name, out, stem, demo_path, true)
+    }
+
+    /// Render a session (or single v2 stem) to WAV. When `include_diagnostics` is true,
+    /// attaches a compact additive `renderDiagnostics` object without source text or new paths.
+    pub fn render_stem_with_diagnostics(
+        &mut self,
+        name: &str,
+        out: &str,
+        stem: Option<i32>,
+        demo_path: &Path,
+        include_diagnostics: bool,
+    ) -> Result<Value, String> {
         if out.trim().is_empty() {
             return Err("out path is required".into());
         }
@@ -434,16 +451,22 @@ impl Store {
         let cache_hit = key == self.sessions[name].pcm_key
             && self.sessions.get(name).unwrap().pcm_cache.is_some()
             && self.sessions.get(name).unwrap().pcm_stem == Some(render_stem);
+        let prepare_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let packed_bytes = packed.as_deref().map_or(0, |b| b.len());
         let rendered_ms;
+        let render_call_ms;
+        let mut evicted_entries = 0usize;
         let mut channels = if is_v2 { 2u16 } else { 1u16 };
         let mut sample_rate = ENGINE_SR;
         if !cache_hit {
+            let t_render = std::time::Instant::now();
             let current = &self.sessions[name];
             let rendered = if let Some(bytes) = packed.as_deref() {
                 render_cached(bytes, render_stem, Some(&mut self.premaster))?
             } else {
                 render_song(&current.song)?
             };
+            render_call_ms = t_render.elapsed().as_secs_f64() * 1000.0;
             let needed = rendered.pcm.len() * 4;
             self.cache_bytes = self.sessions.iter().filter(|(id,_)|id.as_str()!=name)
                 .filter_map(|(_,s)|s.pcm_cache.as_ref()).map(|pcm|pcm.len()*4).sum();
@@ -454,6 +477,7 @@ impl Store {
                         self.cache_bytes -= pcm.len()*4;
                         cached.pcm_stats = None;
                         cached.pcm_stem = None;
+                        evicted_entries += 1;
                     }
                 }
             }
@@ -476,19 +500,34 @@ impl Store {
             s.pcm_stem = Some(render_stem);
         } else {
             rendered_ms = 0.0;
+            render_call_ms = 0.0;
         }
-        let (pcm, stats) = {
+        let (pcm_bytes, stats, out_path, write_ms) = {
             let s = self.sessions.get(name).unwrap();
-            (s.pcm_cache.as_ref().unwrap(), s.pcm_stats.as_ref().unwrap().clone())
+            let pcm = s.pcm_cache.as_ref().unwrap();
+            let out_path = std::path::PathBuf::from(out);
+            let t_write = std::time::Instant::now();
+            if is_v2 {
+                write_wav_channels(&out_path, pcm, sample_rate, channels)?;
+            } else {
+                write_wav(&out_path, pcm, ENGINE_SR)?;
+            }
+            let write_ms = t_write.elapsed().as_secs_f64() * 1000.0;
+            (pcm.len() * 4, s.pcm_stats.as_ref().unwrap().clone(), out_path, write_ms)
         };
-        let out_path = std::path::PathBuf::from(out);
-        if is_v2 {
-            write_wav_channels(&out_path, pcm, sample_rate, channels)?;
-        } else {
-            write_wav(&out_path, pcm, ENGINE_SR)?;
-        }
         let abs = fs::canonicalize(&out_path).unwrap_or_else(|_| out_path.clone());
         let wav_bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+        let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let premaster_reused = is_v2 && !cache_hit && self.premaster.reused;
+        let pcm_stored = pcm_bytes <= MAX_CACHE_BYTES;
+        if !pcm_stored {
+            self.cache_bytes = self.cache_bytes.saturating_sub(pcm_bytes);
+            let current = self.sessions.get_mut(name).unwrap();
+            current.pcm_cache = None;
+            current.pcm_stats = None;
+            current.pcm_stem = None;
+        }
+        let pcm_store_bytes = self.cache_bytes;
         let s = self.sessions.get(name).unwrap();
         let mut result = json!({
             "name": s.name,
@@ -500,11 +539,11 @@ impl Store {
             "sampleRate": if is_v2 { sample_rate } else { ENGINE_SR },
             "channels": channels,
             "stem": if is_v2 { json!(render_stem) } else { Value::Null },
-            "renderMs": round2(if cache_hit { t0.elapsed().as_secs_f64() * 1000.0 } else { rendered_ms }),
+            "renderMs": round2(if cache_hit { total_ms } else { rendered_ms }),
             "wav": abs.display().to_string(),
             "wavBytes": wav_bytes,
             "cached": cache_hit,
-            "premasterReused": is_v2 && !cache_hit && self.premaster.reused,
+            "premasterReused": premaster_reused,
         });
         if let (Some(obj), Some(st)) = (result.as_object_mut(), stats.as_object()) {
             for (k, v) in st {
@@ -512,12 +551,52 @@ impl Store {
             }
         }
         if let Some(ir) = &s.ir {result["capabilities"] = crate::render_plan::capabilities(ir);}
-        if pcm.len()*4 > MAX_CACHE_BYTES {
-            self.cache_bytes = self.cache_bytes.saturating_sub(pcm.len()*4);
-            let current = self.sessions.get_mut(name).unwrap();
-            current.pcm_cache = None;
-            current.pcm_stats = None;
-            current.pcm_stem = None;
+        if include_diagnostics {
+            let mut cache = json!({
+                "pcm": if cache_hit { "hit" } else { "miss" },
+                "pcmStored": pcm_stored,
+                "pcmBytes": pcm_bytes,
+                "pcmStoreBytes": pcm_store_bytes,
+                "pcmEvicted": evicted_entries,
+                "premaster": if !is_v2 || cache_hit {
+                    "skipped"
+                } else if premaster_reused {
+                    "hit"
+                } else {
+                    "miss"
+                },
+            });
+            if let (Some(cache_obj), Some(sc)) = (cache.as_object_mut(), crate::render_plan::sampler::reuse::stats()) {
+                for (src_key, dst_key) in [
+                    ("reused", "planesReused"),
+                    ("built", "planesBuilt"),
+                    ("decodedHits", "decodedHits"),
+                    ("residentBytes", "sampleResidentBytes"),
+                ] {
+                    if let Some(v) = sc.get(src_key) {
+                        cache_obj.insert(dst_key.into(), v.clone());
+                    }
+                }
+                if let Some(sp) = sc.get("spectral").and_then(Value::as_object) {
+                    let active = ["loads", "assetHits", "reused", "built", "transforms", "transformHits"]
+                        .iter()
+                        .any(|k| sp.get(*k).and_then(Value::as_u64).unwrap_or(0) > 0)
+                        || sp.get("residentBytes").and_then(Value::as_u64).unwrap_or(0) > 0;
+                    if active {
+                        cache_obj.insert("spectral".into(), Value::Object(sp.clone()));
+                    }
+                }
+            }
+            result["renderDiagnostics"] = json!({
+                "format": if is_v2 { "v2" } else { "v1" },
+                "prepareMs": round3(prepare_ms),
+                "renderMs": round3(render_call_ms),
+                "dspMs": round3(rendered_ms),
+                "writeMs": round3(write_ms),
+                "totalMs": round3(total_ms),
+                "packedBytes": packed_bytes,
+                "cache": cache,
+            });
         }
         Ok(result)
     }
@@ -772,5 +851,62 @@ mod tests {
         assert_eq!(reset["rev"], 2);
         assert_eq!(reset["snapshots"].as_array().unwrap().len(), 1);
         assert_eq!(st["rev"], 1);
+    }
+
+    #[test]
+    fn render_diagnostics_cold_warm_and_opt_out() {
+        let demo = demo_path();
+        let mut store = Store::new();
+        let out = std::env::temp_dir().join(format!("hem-diag-test-{}.wav", std::process::id()));
+        let out_str = out.to_str().unwrap();
+        crate::render_plan::sampler::reuse::clear();
+        crate::render_plan::sampler::reuse::begin();
+
+        let cold = store.render("diag", out_str, &demo).unwrap();
+        let d_cold = cold["renderDiagnostics"].as_object().expect("missing renderDiagnostics");
+        assert_eq!(d_cold["format"], "v1");
+        assert_eq!(d_cold["packedBytes"], 0);
+        let prep = d_cold["prepareMs"].as_f64().unwrap();
+        let ren = d_cold["renderMs"].as_f64().unwrap();
+        let dsp = d_cold["dspMs"].as_f64().unwrap();
+        let wr = d_cold["writeMs"].as_f64().unwrap();
+        let tot = d_cold["totalMs"].as_f64().unwrap();
+        for v in [prep, ren, dsp, wr, tot] {
+            assert!(v.is_finite() && v >= 0.0, "non-finite or negative metric: {v}");
+        }
+        assert!(ren + 0.002 >= dsp, "renderMs {ren} should cover dspMs {dsp}");
+        assert!(tot + 0.01 >= prep + ren + wr, "totalMs {tot} should cover phase sum");
+        let c_cold = d_cold["cache"].as_object().unwrap();
+        assert_eq!(c_cold["pcm"], "miss");
+        assert_eq!(c_cold["pcmStored"], true);
+        assert_eq!(c_cold["pcmBytes"], 384000 * 4);
+        assert_eq!(c_cold["pcmStoreBytes"], 384000 * 4);
+        assert_eq!(c_cold["pcmEvicted"], 0);
+        assert_eq!(c_cold["premaster"], "skipped");
+        assert!(c_cold.contains_key("planesReused"));
+        assert!(c_cold.contains_key("planesBuilt"));
+        assert!(!c_cold.contains_key("spectral"));
+        let serialized = cold["renderDiagnostics"].to_string();
+        assert!(!serialized.contains(out_str));
+        assert!(!serialized.contains(demo.to_str().unwrap()));
+        assert!(!serialized.contains("const title"));
+
+        crate::render_plan::sampler::reuse::begin();
+        let warm = store.render("diag", out_str, &demo).unwrap();
+        assert_eq!(warm["cached"], true);
+        let d_warm = warm["renderDiagnostics"].as_object().unwrap();
+        assert_eq!(d_warm["renderMs"], 0.0);
+        assert_eq!(d_warm["dspMs"], 0.0);
+        assert_eq!(d_warm["cache"]["pcm"], "hit");
+        assert_eq!(d_warm["cache"]["premaster"], "skipped");
+
+        let legacy = store.render_stem_with_diagnostics("diag", out_str, None, &demo, false).unwrap();
+        assert!(legacy.get("renderDiagnostics").is_none());
+        assert_eq!(legacy["cached"], true);
+        assert_eq!(legacy["frames"], 384000);
+        assert!(legacy["wavBytes"].as_u64().unwrap() > 0);
+        assert!(legacy["renderMs"].is_number());
+        crate::render_plan::sampler::reuse::clear();
+        fs::remove_file(&out).ok();
     }
 }
