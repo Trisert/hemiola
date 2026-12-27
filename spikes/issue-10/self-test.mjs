@@ -10,6 +10,7 @@ import {
   decimate2to1Filtered,
   decimate2to1Naive,
   measurePitch,
+  masterProbe,
   summarizeKickRows,
   verifyWithHem,
   writeReportExclusive,
@@ -147,11 +148,11 @@ try {
   const shifted = new Float32Array(mirror.length);
   shifted.set(mirror.subarray(0, mirror.length - 480), 480); // 10 ms shift
   const cases = [
-    ['ok', mirror.map((v) => v * 0.85), zeros, true],
+    ['ok', masterProbe(mirror), zeros, true],
     ['scale_05', mirror.map((v) => v * 0.5), zeros, false],
     ['scale_15', mirror.map((v) => Math.max(-1, Math.min(1, v * 1.5))), zeros, false],
-    ['shifted_10ms', shifted.map((v) => v * 0.85), zeros, false],
-    ['right_leak', mirror.map((v) => v * 0.85), mirror.map((v) => v * 0.2), false],
+    ['shifted_10ms', masterProbe(shifted), zeros, false],
+    ['right_leak', masterProbe(mirror), mirror.map((v) => v * 0.2), false],
   ];
   for (const [id, wl, wr, expectOk] of cases) {
     const bin = makeFakeHem(id, wl, wr);

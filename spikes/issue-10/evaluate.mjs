@@ -169,12 +169,12 @@ function analyzeBirthsAndChains(parsed, fixture) {
 }
 
 export const DEFAULT_HEM_THRESHOLDS = {
-  maxRawEnvNrmse: 0.22,
-  maxShapeEnvNrmse: 0.05,
-  minHemOverMirrorRms: 0.78,
-  maxHemOverMirrorRms: 1.05,
+  maxRawEnvNrmse: 0.001,
+  maxShapeEnvNrmse: 0.001,
+  minHemOverMirrorRms: 0.999,
+  maxHemOverMirrorRms: 1.001,
   maxRightOverLeftRms: 0.01,
-  maxFrameDiff: 480,
+  maxFrameDiff: 0,
   minHemRms: 1e-4,
 };
 
@@ -525,6 +525,17 @@ export function readWav48k(path) {
   throw Error('missing data chunk');
 }
 
+// Match the output stage of this hard-left, unity-gain probe. Compressor bypass
+// leaves the HMP2 soft limiter and the final 480-frame fade enabled.
+export function masterProbe(samples) {
+  const fade = Math.min(480, samples.length);
+  const ceiling = 10 ** (-1 / 20);
+  return samples.map((x, i) => {
+    const limited = Math.max(-ceiling, Math.min(ceiling, x / (1 + 0.35 * Math.abs(x))));
+    return limited * Math.min(1, (samples.length - 1 - i) / fade);
+  });
+}
+
 export function verifyWithHem(tmpRoot, hspFiles, opts = {}) {
   const hemBin = opts.hemBin || HEM_BIN;
   const thresholds = { ...DEFAULT_HEM_THRESHOLDS, ...(opts.thresholds || {}) };
@@ -570,7 +581,7 @@ p.clip(p.pattern('test',{bars:2}).notes('probe',[{beat:0,dur:${durSec}*2,note:'c
       continue;
     }
     const wav = readWav48k(wavPath);
-    const mirror = renderHsp48k(item.hsp, { side: 0, width: 0.65, noise: 0.0 });
+    const mirror = masterProbe(renderHsp48k(item.hsp, { side: 0, width: 0.65, noise: 0.0 }));
     const n = Math.min(wav.left.length, mirror.length);
     const refRms = rmsRange(item.fixture.left, 0, item.fixture.frames);
     const wavRms = rmsRange(wav.left, 0, n);
@@ -597,6 +608,7 @@ p.clip(p.pattern('test',{bars:2}).notes('probe',[{beat:0,dur:${durSec}*2,note:'c
     const frameDiff = Math.abs(wav.left.length - mirror.length);
 
     const reasons = [];
+    if (wav.channels !== 2) reasons.push('expected stereo native output');
     if (frameDiff > thresholds.maxFrameDiff) reasons.push(`frameDiff=${frameDiff}>${thresholds.maxFrameDiff}`);
     if (wavRms < thresholds.minHemRms) reasons.push(`hemRms=${wavRms.toExponential(2)}<${thresholds.minHemRms}`);
     if (hemOverMirrorRms === null || hemOverMirrorRms < thresholds.minHemOverMirrorRms || hemOverMirrorRms > thresholds.maxHemOverMirrorRms) {
@@ -726,7 +738,8 @@ function main() {
         rows.push({ variant: v.id, group: v.group, fixture: fx.id, kind: fx.kind, glideTriggers, ...births, ...pitch, ...trans });
         const includeHem = hemPairs
           ? hemPairs.has(`${fx.id}:${v.id}`)
-          : (hemPickVariants.has(v.id) && hemPickFixtures.has(fx.id));
+          : (hemPickVariants.has(v.id) && (hemPickFixtures.has(fx.id) ||
+              (fx.kind === 'kick' && ['base', 'adapt-720+match'].includes(v.id))));
         if (includeHem) {
           hemTargets.push({ variant: v, fixture: fx, hsp });
         }
@@ -843,7 +856,28 @@ function main() {
     printTones();
     printExtras();
 
-    const completenessErrors = checkRowCompleteness(rows);
+    // Keep the deliberately over-short ablation visible as a negative control.
+    // A total miss in any other row, including the candidate, fails the run.
+    const negative = rows.filter(r => r.fixture === 'pair_55_73' && r.variant === 'win-720');
+    const negativeControlErrors = checkRowCompleteness(negative);
+    for (const error of negativeControlErrors) console.warn(`Negative control: ${error}`);
+    const completenessErrors = checkRowCompleteness(rows.filter(r => !negative.includes(r)));
+    const candidateErrors = [];
+    for (const base of rows.filter(r => r.variant === 'base')) {
+      const next = rows.find(r => r.fixture === base.fixture && r.variant === 'adapt-720+match');
+      if (!next || next.missingHops > base.missingHops) {
+        candidateErrors.push(`${base.fixture}: reduced pitch coverage`);
+      } else if (base.kind === 'kick') {
+        if (next.birthsBassPostAttack >= base.birthsBassPostAttack ||
+            next.envNrmseAttack > base.envNrmseAttack) candidateErrors.push(`${base.fixture}: reset or attack regression`);
+      } else if (next.pitchRmsCents > base.pitchRmsCents + 1e-6) {
+        candidateErrors.push(`${base.fixture}: pitch regression`);
+      }
+    }
+    if (candidateErrors.length) {
+      console.error(candidateErrors);
+      process.exitCode = 1;
+    }
     if (completenessErrors.length) {
       console.error('\nFAIL: incomplete/all-miss rows:');
       for (const e of completenessErrors) console.error(`  - ${e}`);
@@ -855,6 +889,7 @@ function main() {
     console.log('\n=== Real HEM_BIN HSP1 render check ===');
     if (hemCheck.skipped) {
       console.log(`SKIPPED: ${hemCheck.skipped}`);
+      if (process.env.HEM_CHECK_FULL) process.exitCode = 1;
     } else {
       for (const res of hemCheck.results) {
         if (!res.ok) {
@@ -877,6 +912,8 @@ function main() {
       baselinePartialsByteIdentical,
       groups: byGroup,
       completenessErrors,
+      negativeControlErrors,
+      candidateErrors,
       rows,
       hemCheck,
     };
