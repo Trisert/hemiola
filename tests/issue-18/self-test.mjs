@@ -524,6 +524,23 @@ try {
   assert.equal(existsSync(rollbackOut), false, 'rollback failed to remove outDir');
   assert.equal(existsSync(rollbackRoot), false, 'rollback failed to remove created parent dir');
   console.log('  PASS [ok] publishNoClobber rollback leaves zero owned files/dirs');
+  assert.throws(() => publishNoClobber(rollbackOut, [
+    { fileName: '../escaped.wav', buf: Buffer.from('unsafe') },
+  ]), /Invalid output name/);
+  const raceDir = join(workDir, 'rollback-race');
+  const replacement = join(raceDir, 'first.wav');
+  assert.throws(() => publishNoClobber(raceDir, [
+    { fileName: 'first.wav', buf: Buffer.from('original') },
+    { fileName: 'second.wav', buf: Buffer.from('second') },
+  ], {
+    onBeforeLink(_, index) {
+      if (index !== 1) return;
+      rmSync(replacement);
+      writeFileSync(replacement, 'replacement');
+      throw new Error('injected failure');
+    },
+  }), /injected failure/);
+  assert.equal(readFileSync(replacement, 'utf8'), 'replacement');
 
   // 14. Out-of-phase stereo (L = -R) with --emit-mono cancels to silence -> reject.
   const oopA = join(workDir, 'oop_a.wav');

@@ -15,6 +15,8 @@ HEM_BIN=/path/to/hem bun tests/issue-18/listening-variants.mjs \
 
 ### Options
 
+The combined input slices (including pre-roll) must fit in 64 MiB of PCM16. Full source files are hashed incrementally.
+
 - `--variant <label>=<path.wav>` (required, repeatable, at least 2): input PCM16 mono or stereo WAV. Labels match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` and must be unique.
 - `--start <sec>` (required): start of the target excerpt in the source timeline.
 - `--duration <sec>` or `--end <sec>` (exactly one required): length or end timestamp of the target excerpt.

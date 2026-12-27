@@ -458,6 +458,9 @@ function validateOutputAnalysis(
 export function publishNoClobber(outDir, files, hooks = {}) {
   const resolvedOut = resolve(outDir);
   validateOutDir(resolvedOut);
+  for (const {fileName} of files) {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(fileName)) throw new Error('Invalid output name');
+  }
   const targetPaths = files.map((f) => join(resolvedOut, f.fileName));
   checkNoOverwrite(targetPaths);
 
@@ -499,12 +502,15 @@ export function publishNoClobber(outDir, files, hooks = {}) {
       // Hard-linking from a same-FS staging dir fails with EEXIST on any
       // pre-existing path, including dangling symlinks.
       linkSync(stagedPath, targetPath);
-      publishedPaths.push(targetPath);
+      publishedPaths.push({ targetPath, stagedPath });
     }
   } catch (err) {
     for (let i = publishedPaths.length - 1; i >= 0; i -= 1) {
       try {
-        unlinkSync(publishedPaths[i]);
+        const { targetPath, stagedPath } = publishedPaths[i];
+        const staged = lstatSync(stagedPath);
+        const current = lstatSync(targetPath);
+        if (staged.dev === current.dev && staged.ino === current.ino) unlinkSync(targetPath);
       } catch {
         // Best-effort rollback of files published by this call.
       }
@@ -565,6 +571,11 @@ export function buildListeningVariants(rawOpts) {
   const sliceEndFrame = targetEndFrame;
   const sliceFrames = sliceEndFrame - sliceStartFrame;
   const targetFrames = targetEndFrame - targetStartFrame;
+  // Slices and encoded outputs stay resident together until the manifest is ready.
+  const totalBytes = sliceFrames * channels * 2 * headers.length;
+  if (!Number.isSafeInteger(totalBytes) || totalBytes > 64 * 1024 * 1024) {
+    throw new Error('Combined input slices exceed 64 MiB; shorten the excerpt or use fewer variants');
+  }
 
   if (targetFrames <= 0) {
     throw new Error('Target window must contain at least 1 frame');
