@@ -6,9 +6,103 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::sessions::Store;
+
+const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
+const MAX_PROBE_LINE_BYTES: u64 = 64 * 1024;
+const MAX_CONN_THREADS: usize = 64;
+const MAX_PENDING_REQUESTS: usize = 64;
+
+/// Result of probing a daemon Unix socket within a bounded deadline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonProbe {
+    /// Socket is absent or refuses connections (dead/stale socket).
+    NotRunning,
+    /// Daemon answered ping (may be idle or busy with an in-flight request).
+    Running(Value),
+    /// Socket exists or accepted a connection, but peer did not answer with a valid pong.
+    Uncertain(String),
+}
+
+struct ActiveOp {
+    method: String,
+    session: String,
+    started: Instant,
+    started_wall_ms: u64,
+}
+
+struct DaemonStatus {
+    started_wall_ms: u64,
+    started: Instant,
+    sessions: Vec<String>,
+    active: Option<ActiveOp>,
+    queued: usize,
+}
+
+struct WorkItem {
+    id: Value,
+    method: String,
+    params: Value,
+    reply: mpsc::SyncSender<Value>,
+}
+
+struct ConnGuard(Arc<AtomicUsize>);
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn now_wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn ping_payload(shared: &Mutex<DaemonStatus>) -> Value {
+    let (started_wall_ms, uptime_ms, sessions, queued, active) = {
+        let guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let active = guard.active.as_ref().map(|op| {
+            (
+                op.method.clone(),
+                op.session.clone(),
+                op.started_wall_ms,
+                op.started.elapsed().as_millis() as u64,
+            )
+        });
+        (
+            guard.started_wall_ms,
+            guard.started.elapsed().as_millis() as u64,
+            guard.sessions.clone(),
+            guard.queued,
+            active,
+        )
+    };
+    let mut out = json!({
+        "pong": true,
+        "engine": crate::agent::info(),
+        "pid": std::process::id(),
+        "startedAt": started_wall_ms,
+        "uptimeMs": uptime_ms,
+        "sessions": sessions,
+        "queuedRequests": queued,
+        "busy": active.is_some(),
+    });
+    if let Some((method, session, started_at, elapsed_ms)) = active {
+        out["activeMethod"] = json!(method);
+        out["activeSession"] = json!(session);
+        out["activeStartedAt"] = json!(started_at);
+        out["activeElapsedMs"] = json!(elapsed_ms);
+    }
+    out
+}
 
 fn current_uid() -> String {
     if let Ok(m) = fs::metadata("/proc/self") {
@@ -73,6 +167,8 @@ fn dispatch(
             "startedAt": started_wall_ms,
             "uptimeMs": started.elapsed().as_millis() as u64,
             "sessions": store.sessions.keys().cloned().collect::<Vec<_>>(),
+            "queuedRequests": 0,
+            "busy": false,
         })),
         "session.studio" => {
             // Dispatch is serialized: compare and commit under the same store access.
@@ -153,15 +249,13 @@ fn dispatch(
 
 fn handle_connection(
     stream: UnixStream,
-    store: &mut Store,
-    demo_path: &Path,
-    started_wall_ms: u64,
-    started: Instant,
-) -> bool {
+    shared: &Arc<Mutex<DaemonStatus>>,
+    work_tx: &mpsc::SyncSender<WorkItem>,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let Ok(reader_stream) = stream.try_clone() else {
-        return false;
+        return;
     };
     let mut reader = BufReader::new(reader_stream);
     let mut writer = stream;
@@ -169,10 +263,10 @@ fn handle_connection(
     loop {
         line.clear();
         match reader.by_ref().take(7 * 1024 * 1024).read_line(&mut line) {
-            Ok(_) if !line.ends_with('\n') => return false,
-            Ok(0) => return false,
+            Ok(_) if !line.ends_with('\n') => return,
+            Ok(0) => return,
             Ok(_) => {}
-            Err(_) => return false,
+            Err(_) => return,
         }
         let text = line.trim();
         if text.is_empty() {
@@ -188,27 +282,67 @@ fn handle_connection(
             }
         };
         let id = req.get("id").cloned().unwrap_or(Value::Null);
-        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+        let method = req.get("method").and_then(Value::as_str).unwrap_or("").to_string();
         let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-        if method == "daemon.stop" {
-            let resp = json!({"id": id, "ok": true, "result": {"stopping": true}});
-            let _ = writeln!(writer, "{}", resp);
+        if method == "ping" {
+            let resp = json!({"id": id, "ok": true, "result": ping_payload(shared)});
+            if writeln!(writer, "{}", resp).is_err() {
+                return;
+            }
             let _ = writer.flush();
-            return true;
+            continue;
         }
-        crate::render_plan::sampler::reuse::begin();
-        let resp = match dispatch(store, method, &params, demo_path, started_wall_ms, started) {
-            Ok(mut result) => { if matches!(method,"session.render"|"session.patch"|"session.script") && let Some(stats)=crate::render_plan::sampler::reuse::stats(){result["sampleCache"]=stats;} json!({"id": id, "ok": true, "result": result}) },
-            Err(e) => json!({"id": id, "ok": false, "error": error_value(&e)}),
+        let (reply_tx, reply_rx) = mpsc::sync_channel::<Value>(1);
+        let item = WorkItem {
+            id: id.clone(),
+            method,
+            params,
+            reply: reply_tx,
+        };
+        {
+            let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
+            st.queued += 1;
+        }
+        let resp = match work_tx.try_send(item) {
+            Ok(()) => match reply_rx.recv() {
+                Ok(v) => v,
+                Err(_) => json!({
+                    "id": id,
+                    "ok": false,
+                    "error": {"kind": "DaemonStopping", "message": "daemon is stopping"}
+                }),
+            },
+            Err(mpsc::TrySendError::Full(_)) => {
+                let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
+                st.queued = st.queued.saturating_sub(1);
+                json!({
+                    "id": id,
+                    "ok": false,
+                    "error": {"kind": "Busy", "message": "daemon work queue is full; retry after current requests complete"}
+                })
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
+                st.queued = st.queued.saturating_sub(1);
+                json!({
+                    "id": id,
+                    "ok": false,
+                    "error": {"kind": "DaemonStopping", "message": "daemon is stopping"}
+                })
+            }
         };
         if writeln!(writer, "{}", resp).is_err() {
-            return false;
+            return;
         }
         let _ = writer.flush();
+        if resp.get("result").and_then(|r| r.get("stopping")).and_then(Value::as_bool) == Some(true) {
+            return;
+        }
     }
 }
 
 /// Run the daemon server on `sock` until terminated. Holds a Store and loads demo path lazily.
+/// Answers `ping` out-of-band so callers can distinguish a busy render daemon from a stalled peer.
 pub fn serve_daemon(sock: &Path, demo_path: &Path) -> Result<(), String> {
     let sock = PathBuf::from(sock);
     if let Some(parent) = sock.parent() {
@@ -235,26 +369,115 @@ pub fn serve_daemon(sock: &Path, demo_path: &Path) -> Result<(), String> {
 
     let mut store = Store::new();
     let started = Instant::now();
-    let started_wall_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+    let started_wall_ms = now_wall_ms();
     // Warm default session like Baku's warm host.
     let _ = store.ensure_session("default", demo_path);
-    let mut stop = false;
-    for incoming in listener.incoming() {
-        match incoming {
-            Ok(stream) => {
-                if handle_connection(stream, &mut store, demo_path, started_wall_ms, started) {
-                    stop = true;
+    let shared = Arc::new(Mutex::new(DaemonStatus {
+        started_wall_ms,
+        started,
+        sessions: store.sessions.keys().cloned().collect(),
+        active: None,
+        queued: 0,
+    }));
+    let (work_tx, work_rx) = mpsc::sync_channel::<WorkItem>(MAX_PENDING_REQUESTS);
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    let accept_handle = {
+        let shared_accept = Arc::clone(&shared);
+        let work_tx_accept = work_tx.clone();
+        let shutdown_accept = Arc::clone(&shutdown);
+        let active_conns_accept = Arc::clone(&active_conns);
+        thread::spawn(move || {
+            for incoming in listener.incoming() {
+                if shutdown_accept.load(Ordering::Acquire) {
+                    break;
                 }
+                let Ok(stream) = incoming else {
+                    continue;
+                };
+                if shutdown_accept.load(Ordering::Acquire) {
+                    break;
+                }
+                if active_conns_accept.fetch_add(1, Ordering::AcqRel) >= MAX_CONN_THREADS {
+                    active_conns_accept.fetch_sub(1, Ordering::AcqRel);
+                    let mut busy_stream = stream;
+                    let _ = busy_stream.set_write_timeout(Some(PROBE_TIMEOUT));
+                    let resp = json!({
+                        "ok": false,
+                        "error": {"kind": "Busy", "message": "daemon connection limit reached"}
+                    });
+                    let _ = writeln!(busy_stream, "{resp}");
+                    let _ = busy_stream.flush();
+                    continue;
+                }
+                let guard = ConnGuard(Arc::clone(&active_conns_accept));
+                let shared_conn = Arc::clone(&shared_accept);
+                let tx_conn = work_tx_accept.clone();
+                let _ = thread::spawn(move || {
+                    let _guard = guard;
+                    handle_connection(stream, &shared_conn, &tx_conn);
+                });
             }
-            Err(_) => continue,
+        })
+    };
+    drop(work_tx);
+
+    while let Ok(item) = work_rx.recv() {
+        {
+            let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
+            st.queued = st.queued.saturating_sub(1);
         }
-        if stop {
+        if item.method == "daemon.stop" {
+            let resp = json!({"id": item.id, "ok": true, "result": {"stopping": true}});
+            let _ = item.reply.send(resp);
             break;
         }
+        let session_name = item
+            .params
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("default")
+            .to_string();
+        {
+            let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
+            st.active = Some(ActiveOp {
+                method: item.method.clone(),
+                session: session_name,
+                started: Instant::now(),
+                started_wall_ms: now_wall_ms(),
+            });
+        }
+        crate::render_plan::sampler::reuse::begin();
+        let resp = match dispatch(
+            &mut store,
+            &item.method,
+            &item.params,
+            demo_path,
+            started_wall_ms,
+            started,
+        ) {
+            Ok(mut result) => {
+                if matches!(item.method.as_str(), "session.render" | "session.patch" | "session.script")
+                    && let Some(stats) = crate::render_plan::sampler::reuse::stats()
+                {
+                    result["sampleCache"] = stats;
+                }
+                json!({"id": item.id, "ok": true, "result": result})
+            }
+            Err(e) => json!({"id": item.id, "ok": false, "error": error_value(&e)}),
+        };
+        {
+            let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
+            st.active = None;
+            st.sessions = store.sessions.keys().cloned().collect();
+        }
+        let _ = item.reply.send(resp);
     }
+
+    shutdown.store(true, Ordering::Release);
+    let _ = UnixStream::connect(&sock);
+    let _ = accept_handle.join();
+    drop(work_rx);
     if let (Some((dev, ino)), Ok(meta)) = (socket_identity, fs::metadata(&sock)) {
         if meta.dev() == dev && meta.ino() == ino {
             let _ = fs::remove_file(&sock);
@@ -264,26 +487,52 @@ pub fn serve_daemon(sock: &Path, demo_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// True if a daemon answers ping on `sock`.
-pub fn is_running(sock: &Path) -> bool {
-    let Ok(mut stream) = UnixStream::connect(sock) else {
-        return false;
+/// Probe `sock` with a bounded ping to distinguish dead sockets, live daemons, and uncertain peers.
+pub fn probe(sock: &Path) -> DaemonProbe {
+    let mut stream = match UnixStream::connect(sock) {
+        Ok(s) => s,
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
+            return DaemonProbe::NotRunning;
+        }
+        Err(e) => return DaemonProbe::Uncertain(format!("connect failed: {e}")),
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(PROBE_TIMEOUT));
     let req = json!({"id": 1, "method": "ping", "params": {}});
-    if writeln!(stream, "{}", req).is_err() {
-        return false;
+    if let Err(e) = writeln!(stream, "{}", req).and_then(|_| stream.flush()) {
+        return DaemonProbe::Uncertain(format!("ping write failed: {e}"));
     }
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    if reader.read_line(&mut line).is_err() {
-        return false;
+    match reader.by_ref().take(MAX_PROBE_LINE_BYTES).read_line(&mut line) {
+        Ok(0) => return DaemonProbe::Uncertain("peer closed connection without answering ping".into()),
+        Ok(_) if !line.ends_with('\n') => {
+            return DaemonProbe::Uncertain("peer sent truncated or oversized ping response".into());
+        }
+        Ok(_) => {}
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+            return DaemonProbe::Uncertain(format!(
+                "ping timed out after {}ms",
+                PROBE_TIMEOUT.as_millis()
+            ));
+        }
+        Err(e) => return DaemonProbe::Uncertain(format!("ping read failed: {e}")),
     }
-    serde_json::from_str::<Value>(&line)
-        .ok()
-        .and_then(|v| v.get("result").and_then(|r| r.get("pong")).and_then(Value::as_bool))
-        .unwrap_or(false)
+    let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
+        return DaemonProbe::Uncertain("peer returned invalid JSON for ping".into());
+    };
+    if let Some(result) = msg.get("result")
+        && result.get("pong").and_then(Value::as_bool) == Some(true)
+    {
+        DaemonProbe::Running(result.clone())
+    } else {
+        DaemonProbe::Uncertain("peer did not answer ping with pong:true".into())
+    }
+}
+
+/// True if a daemon answers ping on `sock`.
+pub fn is_running(sock: &Path) -> bool {
+    matches!(probe(sock), DaemonProbe::Running(_))
 }
 
 fn lock_path(sock: &Path) -> PathBuf {
@@ -310,7 +559,7 @@ fn acquire_start_lock(sock: &Path, lock: &Path) -> Result<Option<fs::File>, Stri
         match file.try_lock() {
             Ok(()) => return Ok(Some(file)),
             Err(std::fs::TryLockError::WouldBlock) => {
-                if UnixStream::connect(sock).is_ok() { return Ok(None); }
+                if matches!(probe(sock), DaemonProbe::Running(_)) { return Ok(None); }
                 if start.elapsed() > Duration::from_secs(8) {return Err("daemon startup timed out".into());}
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -322,15 +571,29 @@ fn acquire_start_lock(sock: &Path, lock: &Path) -> Result<Option<fs::File>, Stri
 /// Ensure a daemon is running on `sock`; spawns `<exe> daemon serve --sock <sock>` detached if needed.
 /// Returns true if this call spawned the daemon, false if it was already running/started by another caller.
 pub fn ensure_daemon(sock: &Path, _demo_path: &Path) -> Result<bool, String> {
-    if UnixStream::connect(sock).is_ok() {
-        return Ok(false);
+    match probe(sock) {
+        DaemonProbe::Running(_) => return Ok(false),
+        DaemonProbe::Uncertain(reason) => {
+            return Err(format!(
+                "daemon socket {} is uncertain ({reason}); refusing to replace live or unresponsive peer",
+                sock.display()
+            ));
+        }
+        DaemonProbe::NotRunning => {}
     }
     let lock = PathBuf::from(format!("{}.launch.lock",sock.display()));
     let Some(_guard) = acquire_start_lock(sock, &lock)? else {
         return Ok(false);
     };
-    if UnixStream::connect(sock).is_ok() {
-        return Ok(false);
+    match probe(sock) {
+        DaemonProbe::Running(_) => return Ok(false),
+        DaemonProbe::Uncertain(reason) => {
+            return Err(format!(
+                "daemon socket {} is uncertain ({reason}); refusing to replace live or unresponsive peer",
+                sock.display()
+            ));
+        }
+        DaemonProbe::NotRunning => {}
     }
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let log_path = PathBuf::from(format!("{}.log", sock.display()));
@@ -370,8 +633,20 @@ pub fn ensure_daemon(sock: &Path, _demo_path: &Path) -> Result<bool, String> {
 /// Send one request over `sock`; returns result or error message.
 pub fn rpc(sock: &Path, method: &str, params: Value) -> Result<Value, String> {
     let mut stream = UnixStream::connect(sock).map_err(|e| format!("daemon connection failed: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(if method == "session.render" { 1800 } else { 60 })));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let read_timeout = if method == "session.render" {
+        Duration::from_secs(1800)
+    } else if method == "ping" {
+        PROBE_TIMEOUT
+    } else {
+        Duration::from_secs(60)
+    };
+    let write_timeout = if method == "ping" {
+        PROBE_TIMEOUT
+    } else {
+        Duration::from_secs(30)
+    };
+    let _ = stream.set_read_timeout(Some(read_timeout));
+    let _ = stream.set_write_timeout(Some(write_timeout));
     let req = json!({"id": 1, "method": method, "params": params});
     writeln!(stream, "{}", req).map_err(|e| format!("daemon write failed: {e}"))?;
     let mut reader = BufReader::new(stream);
@@ -388,23 +663,47 @@ pub fn rpc(sock: &Path, method: &str, params: Value) -> Result<Value, String> {
     }
 }
 
-/// Convenience: ensure daemon and call rpc.
+/// Convenience: ensure daemon and call rpc without replacing an uncertain peer.
 pub fn call(sock: &Path, demo_path: &Path, method: &str, params: Value) -> Result<Value, String> {
-    if !is_running(sock) {
-        ensure_daemon(sock, demo_path)?;
+    match probe(sock) {
+        DaemonProbe::Running(_) => rpc(sock, method, params),
+        DaemonProbe::NotRunning => {
+            ensure_daemon(sock, demo_path)?;
+            rpc(sock, method, params)
+        }
+        DaemonProbe::Uncertain(reason) => Err(format!(
+            "daemon state on {} is uncertain ({reason}); refusing to replace live or unresponsive peer",
+            sock.display()
+        )),
     }
-    rpc(sock, method, params)
 }
 
-/// Stop the daemon if running.
+/// Stop the daemon if running and idle; refuse to interrupt busy or uncertain peers.
 pub fn stop_daemon(sock: &Path) -> Result<bool, String> {
-    if !is_running(sock) {
-        return Ok(false);
+    match probe(sock) {
+        DaemonProbe::NotRunning => return Ok(false),
+        DaemonProbe::Uncertain(reason) => {
+            return Err(format!(
+                "daemon state on {} is uncertain ({reason}); refusing to stop or signal peer",
+                sock.display()
+            ));
+        }
+        DaemonProbe::Running(info) => {
+            if info.get("busy").and_then(Value::as_bool) == Some(true) {
+                let method = info.get("activeMethod").and_then(Value::as_str).unwrap_or("unknown");
+                let session = info.get("activeSession").and_then(Value::as_str).unwrap_or("default");
+                let elapsed_ms = info.get("activeElapsedMs").and_then(Value::as_u64).unwrap_or(0);
+                return Err(format!(
+                    "daemon on {} is busy ({method} on session '{session}', {elapsed_ms}ms elapsed); refusing to interrupt active work",
+                    sock.display()
+                ));
+            }
+        }
     }
     rpc(sock, "daemon.stop", json!({}))?;
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(2) {
-        if !is_running(sock) {
+        if matches!(probe(sock), DaemonProbe::NotRunning) {
             break;
         }
         std::thread::sleep(Duration::from_millis(60));
@@ -474,6 +773,9 @@ mod tests {
 
         let pong = rpc(&sock, "ping", json!({})).unwrap();
         assert_eq!(pong["pong"], true);
+        assert_eq!(pong["busy"], false);
+        assert_eq!(pong["queuedRequests"], 0);
+        assert!(pong.get("activeMethod").is_none());
         assert!(pong["sessions"].as_array().unwrap().iter().any(|v| v == "default"));
         assert!(pong["uptimeMs"].is_number());
 
@@ -581,5 +883,55 @@ mod tests {
         rpc(&sock, "daemon.stop", json!({})).unwrap();
         handle.join().unwrap().unwrap();
         fs::remove_file(&wav).ok();
+    }
+
+    #[test]
+    fn probe_distinguishes_dead_socket_and_stalled_peer() {
+        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../runtime/examples/demo-song.js");
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let missing = std::env::temp_dir().join(format!("hemiola-miss-{}-{uniq}.sock", std::process::id()));
+        assert_eq!(probe(&missing), DaemonProbe::NotRunning);
+
+        let stalled = std::env::temp_dir().join(format!("hemiola-stall-{}-{uniq}.sock", std::process::id()));
+        let _ = fs::remove_file(&stalled);
+        let listener = UnixListener::bind(&stalled).unwrap();
+        let before = fs::metadata(&stalled).unwrap();
+        let stop_peer = Arc::new(AtomicBool::new(false));
+        let stop_peer_t = Arc::clone(&stop_peer);
+        let peer_sock = stalled.clone();
+        let peer = thread::spawn(move || {
+            let mut held = Vec::new();
+            for incoming in listener.incoming() {
+                if stop_peer_t.load(Ordering::Acquire) {
+                    break;
+                }
+                if let Ok(stream) = incoming {
+                    held.push(stream);
+                }
+            }
+            drop(held);
+        });
+
+        let t0 = Instant::now();
+        match probe(&stalled) {
+            DaemonProbe::Uncertain(msg) => assert!(msg.contains("timed out"), "unexpected reason: {msg}"),
+            other => panic!("expected Uncertain for stalled peer, got {other:?}"),
+        }
+        assert!(t0.elapsed() < Duration::from_secs(3), "probe exceeded bounded deadline");
+        assert!(!is_running(&stalled));
+        assert!(ensure_daemon(&stalled, &demo).unwrap_err().contains("uncertain"));
+        assert!(call(&stalled, &demo, "session.status", json!({"name": "s"})).unwrap_err().contains("uncertain"));
+        assert!(stop_daemon(&stalled).unwrap_err().contains("uncertain"));
+        let after = fs::metadata(&stalled).unwrap();
+        assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+
+        stop_peer.store(true, Ordering::Release);
+        let _ = UnixStream::connect(&peer_sock);
+        peer.join().unwrap();
+        let _ = fs::remove_file(&stalled);
+        assert_eq!(probe(&stalled), DaemonProbe::NotRunning);
     }
 }
