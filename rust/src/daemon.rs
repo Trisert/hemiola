@@ -15,6 +15,9 @@ use crate::sessions::Store;
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 const MAX_PROBE_LINE_BYTES: u64 = 64 * 1024;
+const MAX_REQUEST_LINE_BYTES: u64 = 7 * 1024 * 1024;
+const RETAINED_LINE_CAP: usize = 64 * 1024;
+const MAX_ACTIVE_FIELD_BYTES: usize = 128;
 const MAX_CONN_THREADS: usize = 64;
 const MAX_PENDING_REQUESTS: usize = 64;
 
@@ -42,6 +45,7 @@ struct DaemonStatus {
     sessions: Vec<String>,
     active: Option<ActiveOp>,
     queued: usize,
+    stopping: bool,
 }
 
 struct WorkItem {
@@ -66,8 +70,51 @@ fn now_wall_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + 3);
+    out.push_str(&s[..end]);
+    out.push_str("...");
+    out
+}
+
+fn is_known_method(method: &str) -> bool {
+    matches!(
+        method,
+        "ping"
+            | "daemon.stop"
+            | "session.studio"
+            | "session.list"
+            | "session.inspect"
+            | "session.patch"
+            | "session.status"
+            | "session.source"
+            | "session.reset"
+            | "session.script"
+            | "session.events"
+            | "session.render"
+            | "session.snapshot.save"
+            | "session.snapshot.list"
+            | "session.snapshot.restore"
+    )
+}
+
+fn sanitize_active_method(method: &str) -> String {
+    if is_known_method(method) {
+        method.to_string()
+    } else {
+        "unknown".to_string()
+    }
+}
+
 fn ping_payload(shared: &Mutex<DaemonStatus>) -> Value {
-    let (started_wall_ms, uptime_ms, sessions, queued, active) = {
+    let (started_wall_ms, uptime_ms, mut sessions, queued, stopping, active) = {
         let guard = shared.lock().unwrap_or_else(|e| e.into_inner());
         let active = guard.active.as_ref().map(|op| {
             (
@@ -82,9 +129,11 @@ fn ping_payload(shared: &Mutex<DaemonStatus>) -> Value {
             guard.started.elapsed().as_millis() as u64,
             guard.sessions.clone(),
             guard.queued,
+            guard.stopping,
             active,
         )
     };
+    let busy = active.is_some() || (queued > 0 && !stopping);
     let mut out = json!({
         "pong": true,
         "engine": crate::agent::info(),
@@ -93,13 +142,31 @@ fn ping_payload(shared: &Mutex<DaemonStatus>) -> Value {
         "uptimeMs": uptime_ms,
         "sessions": sessions,
         "queuedRequests": queued,
-        "busy": active.is_some(),
+        "busy": busy,
     });
+    if stopping {
+        out["stopping"] = json!(true);
+    }
     if let Some((method, session, started_at, elapsed_ms)) = active {
         out["activeMethod"] = json!(method);
         out["activeSession"] = json!(session);
         out["activeStartedAt"] = json!(started_at);
         out["activeElapsedMs"] = json!(elapsed_ms);
+    }
+    const MAX_PING_PAYLOAD_BYTES: usize = (MAX_PROBE_LINE_BYTES as usize) - 1024;
+    if serde_json::to_vec(&out).map(|b| b.len()).unwrap_or(usize::MAX) > MAX_PING_PAYLOAD_BYTES {
+        let mut truncated = false;
+        while !sessions.is_empty() {
+            sessions.pop();
+            truncated = true;
+            out["sessions"] = json!(sessions);
+            if serde_json::to_vec(&out).map(|b| b.len()).unwrap_or(usize::MAX) <= MAX_PING_PAYLOAD_BYTES {
+                break;
+            }
+        }
+        if truncated {
+            out["sessionsTruncated"] = json!(true);
+        }
     }
     out
 }
@@ -247,6 +314,58 @@ fn dispatch(
     }
 }
 
+fn try_enqueue_request(
+    shared: &Mutex<DaemonStatus>,
+    work_tx: &mpsc::SyncSender<WorkItem>,
+    item: WorkItem,
+) -> Result<(), (&'static str, String)> {
+    // Hold `shared` across the check and non-blocking `try_send` so `daemon.stop`
+    // cannot slip between enqueue and visibility of `queued`/`active`/`stopping`.
+    let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
+    if st.stopping {
+        return Err(("DaemonStopping", "daemon is stopping".to_string()));
+    }
+    let is_stop = item.method == "daemon.stop";
+    if is_stop {
+        if let Some(ref op) = st.active {
+            return Err((
+                "Busy",
+                format!(
+                    "daemon is busy ({} on session '{}', {}ms elapsed); refusing to interrupt active work",
+                    op.method,
+                    op.session,
+                    op.started.elapsed().as_millis()
+                ),
+            ));
+        }
+        if st.queued > 0 {
+            return Err((
+                "Busy",
+                format!(
+                    "daemon has {} queued request(s); refusing to interrupt pending work",
+                    st.queued
+                ),
+            ));
+        }
+    }
+    match work_tx.try_send(item) {
+        Ok(()) => {
+            st.queued += 1;
+            if is_stop {
+                st.stopping = true;
+            }
+            Ok(())
+        }
+        Err(mpsc::TrySendError::Full(_)) => Err((
+            "Busy",
+            "daemon work queue is full; retry after current requests complete".to_string(),
+        )),
+        Err(mpsc::TrySendError::Disconnected(_)) => {
+            Err(("DaemonStopping", "daemon is stopping".to_string()))
+        }
+    }
+}
+
 fn handle_connection(
     stream: UnixStream,
     shared: &Arc<Mutex<DaemonStatus>>,
@@ -262,17 +381,26 @@ fn handle_connection(
     let mut line = String::new();
     loop {
         line.clear();
-        match reader.by_ref().take(7 * 1024 * 1024).read_line(&mut line) {
+        match reader.by_ref().take(MAX_REQUEST_LINE_BYTES).read_line(&mut line) {
             Ok(_) if !line.ends_with('\n') => return,
             Ok(0) => return,
             Ok(_) => {}
             Err(_) => return,
         }
-        let text = line.trim();
-        if text.is_empty() {
-            continue;
+        let parsed = {
+            let text = line.trim();
+            if text.is_empty() {
+                if line.capacity() > RETAINED_LINE_CAP {
+                    line = String::new();
+                }
+                continue;
+            }
+            serde_json::from_str::<Value>(text)
+        };
+        if line.capacity() > RETAINED_LINE_CAP {
+            line = String::new();
         }
-        let req: Value = match serde_json::from_str(text) {
+        let req = match parsed {
             Ok(v) => v,
             Err(_) => {
                 let resp = json!({"ok": false, "error": {"kind": "BadRequest", "message": "invalid JSON"}});
@@ -281,11 +409,29 @@ fn handle_connection(
                 continue;
             }
         };
-        let id = req.get("id").cloned().unwrap_or(Value::Null);
-        let method = req.get("method").and_then(Value::as_str).unwrap_or("").to_string();
-        let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+        let (id, method, params) = match req {
+            Value::Object(mut m) => {
+                let id = m.remove("id").unwrap_or(Value::Null);
+                let method = match m.remove("method") {
+                    Some(Value::String(s)) => s,
+                    _ => String::new(),
+                };
+                let params = m.remove("params").unwrap_or_else(|| json!({}));
+                (id, method, params)
+            }
+            _ => (Value::Null, String::new(), json!({})),
+        };
         if method == "ping" {
             let resp = json!({"id": id, "ok": true, "result": ping_payload(shared)});
+            if writeln!(writer, "{}", resp).is_err() {
+                return;
+            }
+            let _ = writer.flush();
+            continue;
+        }
+        if !is_known_method(&method) {
+            let msg = format!("unknown method: {}", truncate_utf8(&method, MAX_ACTIVE_FIELD_BYTES));
+            let resp = json!({"id": id, "ok": false, "error": {"kind": "Error", "message": msg}});
             if writeln!(writer, "{}", resp).is_err() {
                 return;
             }
@@ -299,11 +445,7 @@ fn handle_connection(
             params,
             reply: reply_tx,
         };
-        {
-            let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
-            st.queued += 1;
-        }
-        let resp = match work_tx.try_send(item) {
+        let resp = match try_enqueue_request(shared, work_tx, item) {
             Ok(()) => match reply_rx.recv() {
                 Ok(v) => v,
                 Err(_) => json!({
@@ -312,24 +454,11 @@ fn handle_connection(
                     "error": {"kind": "DaemonStopping", "message": "daemon is stopping"}
                 }),
             },
-            Err(mpsc::TrySendError::Full(_)) => {
-                let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
-                st.queued = st.queued.saturating_sub(1);
-                json!({
-                    "id": id,
-                    "ok": false,
-                    "error": {"kind": "Busy", "message": "daemon work queue is full; retry after current requests complete"}
-                })
-            }
-            Err(mpsc::TrySendError::Disconnected(_)) => {
-                let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
-                st.queued = st.queued.saturating_sub(1);
-                json!({
-                    "id": id,
-                    "ok": false,
-                    "error": {"kind": "DaemonStopping", "message": "daemon is stopping"}
-                })
-            }
+            Err((kind, message)) => json!({
+                "id": id,
+                "ok": false,
+                "error": {"kind": kind, "message": message}
+            }),
         };
         if writeln!(writer, "{}", resp).is_err() {
             return;
@@ -378,6 +507,7 @@ pub fn serve_daemon(sock: &Path, demo_path: &Path) -> Result<(), String> {
         sessions: store.sessions.keys().cloned().collect(),
         active: None,
         queued: 0,
+        stopping: false,
     }));
     let (work_tx, work_rx) = mpsc::sync_channel::<WorkItem>(MAX_PENDING_REQUESTS);
     let shutdown = Arc::new(AtomicBool::new(false));
@@ -423,29 +553,49 @@ pub fn serve_daemon(sock: &Path, demo_path: &Path) -> Result<(), String> {
     drop(work_tx);
 
     while let Ok(item) = work_rx.recv() {
-        {
+        let session_name = truncate_utf8(
+            item.params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("default"),
+            MAX_ACTIVE_FIELD_BYTES,
+        );
+        let stop_action = {
             let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
             st.queued = st.queued.saturating_sub(1);
-        }
-        if item.method == "daemon.stop" {
-            let resp = json!({"id": item.id, "ok": true, "result": {"stopping": true}});
+            if item.method == "daemon.stop" {
+                if st.active.is_some() || st.queued > 0 {
+                    st.stopping = false;
+                    Some(false)
+                } else {
+                    st.stopping = true;
+                    Some(true)
+                }
+            } else {
+                st.active = Some(ActiveOp {
+                    method: sanitize_active_method(&item.method),
+                    session: session_name,
+                    started: Instant::now(),
+                    started_wall_ms: now_wall_ms(),
+                });
+                None
+            }
+        };
+        if let Some(should_stop) = stop_action {
+            let resp = if should_stop {
+                json!({"id": item.id, "ok": true, "result": {"stopping": true}})
+            } else {
+                json!({
+                    "id": item.id,
+                    "ok": false,
+                    "error": {"kind": "Busy", "message": "daemon has active or queued work; refusing to stop"}
+                })
+            };
             let _ = item.reply.send(resp);
-            break;
-        }
-        let session_name = item
-            .params
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("default")
-            .to_string();
-        {
-            let mut st = shared.lock().unwrap_or_else(|e| e.into_inner());
-            st.active = Some(ActiveOp {
-                method: item.method.clone(),
-                session: session_name,
-                started: Instant::now(),
-                started_wall_ms: now_wall_ms(),
-            });
+            if should_stop {
+                break;
+            }
+            continue;
         }
         crate::render_plan::sampler::reuse::begin();
         let resp = match dispatch(
@@ -487,8 +637,84 @@ pub fn serve_daemon(sock: &Path, demo_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn remaining_timeout(deadline: Instant) -> Option<Duration> {
+    let now = Instant::now();
+    if now >= deadline {
+        None
+    } else {
+        Some(deadline - now)
+    }
+}
+
+fn write_all_with_deadline(
+    stream: &mut UnixStream,
+    mut data: &[u8],
+    deadline: Instant,
+) -> Result<(), String> {
+    while !data.is_empty() {
+        let Some(rem) = remaining_timeout(deadline) else {
+            return Err(format!("ping timed out after {}ms", PROBE_TIMEOUT.as_millis()));
+        };
+        stream
+            .set_write_timeout(Some(rem))
+            .map_err(|e| format!("ping timeout setup failed: {e}"))?;
+        match stream.write(data) {
+            Ok(0) => return Err("ping write closed early".into()),
+            Ok(n) => data = &data[n..],
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return Err(format!("ping timed out after {}ms", PROBE_TIMEOUT.as_millis()));
+            }
+            Err(e) => return Err(format!("ping write failed: {e}")),
+        }
+    }
+    Ok(())
+}
+
+fn read_line_with_deadline(
+    stream: &mut UnixStream,
+    deadline: Instant,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let Some(rem) = remaining_timeout(deadline) else {
+            return Err(format!("ping timed out after {}ms", PROBE_TIMEOUT.as_millis()));
+        };
+        stream
+            .set_read_timeout(Some(rem))
+            .map_err(|e| format!("ping timeout setup failed: {e}"))?;
+        let allowed = max_bytes.saturating_sub(buf.len());
+        if allowed == 0 {
+            return Err("peer sent truncated or oversized ping response".into());
+        }
+        let want = chunk.len().min(allowed);
+        match stream.read(&mut chunk[..want]) {
+            Ok(0) => return Err("peer closed connection without answering ping".into()),
+            Ok(n) => {
+                if let Some(pos) = chunk[..n].iter().position(|&b| b == b'\n') {
+                    buf.extend_from_slice(&chunk[..=pos]);
+                    return String::from_utf8(buf)
+                        .map_err(|_| "peer returned invalid UTF-8 for ping".into());
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() >= max_bytes {
+                    return Err("peer sent truncated or oversized ping response".into());
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return Err(format!("ping timed out after {}ms", PROBE_TIMEOUT.as_millis()));
+            }
+            Err(e) => return Err(format!("ping read failed: {e}")),
+        }
+    }
+}
+
 /// Probe `sock` with a bounded ping to distinguish dead sockets, live daemons, and uncertain peers.
 pub fn probe(sock: &Path) -> DaemonProbe {
+    let deadline = Instant::now() + PROBE_TIMEOUT;
     let mut stream = match UnixStream::connect(sock) {
         Ok(s) => s,
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
@@ -496,28 +722,14 @@ pub fn probe(sock: &Path) -> DaemonProbe {
         }
         Err(e) => return DaemonProbe::Uncertain(format!("connect failed: {e}")),
     };
-    let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(PROBE_TIMEOUT));
-    let req = json!({"id": 1, "method": "ping", "params": {}});
-    if let Err(e) = writeln!(stream, "{}", req).and_then(|_| stream.flush()) {
-        return DaemonProbe::Uncertain(format!("ping write failed: {e}"));
+    let req = format!("{}\n", json!({"id": 1, "method": "ping", "params": {}}));
+    if let Err(msg) = write_all_with_deadline(&mut stream, req.as_bytes(), deadline) {
+        return DaemonProbe::Uncertain(msg);
     }
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    match reader.by_ref().take(MAX_PROBE_LINE_BYTES).read_line(&mut line) {
-        Ok(0) => return DaemonProbe::Uncertain("peer closed connection without answering ping".into()),
-        Ok(_) if !line.ends_with('\n') => {
-            return DaemonProbe::Uncertain("peer sent truncated or oversized ping response".into());
-        }
-        Ok(_) => {}
-        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-            return DaemonProbe::Uncertain(format!(
-                "ping timed out after {}ms",
-                PROBE_TIMEOUT.as_millis()
-            ));
-        }
-        Err(e) => return DaemonProbe::Uncertain(format!("ping read failed: {e}")),
-    }
+    let line = match read_line_with_deadline(&mut stream, deadline, MAX_PROBE_LINE_BYTES as usize) {
+        Ok(l) => l,
+        Err(msg) => return DaemonProbe::Uncertain(msg),
+    };
     let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
         return DaemonProbe::Uncertain("peer returned invalid JSON for ping".into());
     };
@@ -632,28 +844,30 @@ pub fn ensure_daemon(sock: &Path, _demo_path: &Path) -> Result<bool, String> {
 
 /// Send one request over `sock`; returns result or error message.
 pub fn rpc(sock: &Path, method: &str, params: Value) -> Result<Value, String> {
+    let ping_deadline = (method == "ping").then(|| Instant::now() + PROBE_TIMEOUT);
     let mut stream = UnixStream::connect(sock).map_err(|e| format!("daemon connection failed: {e}"))?;
-    let read_timeout = if method == "session.render" {
-        Duration::from_secs(1800)
-    } else if method == "ping" {
-        PROBE_TIMEOUT
+    let line = if let Some(deadline) = ping_deadline {
+        let req = format!("{}\n", json!({"id": 1, "method": method, "params": params}));
+        write_all_with_deadline(&mut stream, req.as_bytes(), deadline)?;
+        read_line_with_deadline(&mut stream, deadline, MAX_PROBE_LINE_BYTES as usize)
+            .map_err(|e| format!("daemon read failed: {e}"))?
     } else {
-        Duration::from_secs(60)
+        let read_timeout = if method == "session.render" {
+            Duration::from_secs(1800)
+        } else {
+            Duration::from_secs(60)
+        };
+        let _ = stream.set_read_timeout(Some(read_timeout));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+        let req = json!({"id": 1, "method": method, "params": params});
+        writeln!(stream, "{}", req).map_err(|e| format!("daemon write failed: {e}"))?;
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader
+            .read_line(&mut line)
+            .map_err(|e| format!("daemon read failed: {e}"))?;
+        line
     };
-    let write_timeout = if method == "ping" {
-        PROBE_TIMEOUT
-    } else {
-        Duration::from_secs(30)
-    };
-    let _ = stream.set_read_timeout(Some(read_timeout));
-    let _ = stream.set_write_timeout(Some(write_timeout));
-    let req = json!({"id": 1, "method": method, "params": params});
-    writeln!(stream, "{}", req).map_err(|e| format!("daemon write failed: {e}"))?;
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .map_err(|e| format!("daemon read failed: {e}"))?;
     let msg: Value = serde_json::from_str(line.trim()).map_err(|e| format!("bad daemon response: {e}"))?;
     if msg.get("ok").and_then(Value::as_bool) == Some(true) {
         Ok(msg.get("result").cloned().unwrap_or(Value::Null))
@@ -689,12 +903,15 @@ pub fn stop_daemon(sock: &Path) -> Result<bool, String> {
             ));
         }
         DaemonProbe::Running(info) => {
-            if info.get("busy").and_then(Value::as_bool) == Some(true) {
+            if info.get("busy").and_then(Value::as_bool) == Some(true)
+                || info.get("queuedRequests").and_then(Value::as_u64).unwrap_or(0) > 0
+            {
                 let method = info.get("activeMethod").and_then(Value::as_str).unwrap_or("unknown");
                 let session = info.get("activeSession").and_then(Value::as_str).unwrap_or("default");
                 let elapsed_ms = info.get("activeElapsedMs").and_then(Value::as_u64).unwrap_or(0);
+                let queued = info.get("queuedRequests").and_then(Value::as_u64).unwrap_or(0);
                 return Err(format!(
-                    "daemon on {} is busy ({method} on session '{session}', {elapsed_ms}ms elapsed); refusing to interrupt active work",
+                    "daemon on {} is busy ({method} on session '{session}', {elapsed_ms}ms elapsed, {queued} queued); refusing to interrupt active work",
                     sock.display()
                 ));
             }
@@ -933,5 +1150,134 @@ mod tests {
         peer.join().unwrap();
         let _ = fs::remove_file(&stalled);
         assert_eq!(probe(&stalled), DaemonProbe::NotRunning);
+    }
+
+    #[test]
+    fn probe_and_rpc_ping_enforce_absolute_deadline_on_trickle_peer() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let sock = std::env::temp_dir().join(format!("hemiola-trickle-{}-{uniq}.sock", std::process::id()));
+        let _ = fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+        let stop_peer = Arc::new(AtomicBool::new(false));
+        let stop_peer_t = Arc::clone(&stop_peer);
+        let peer_sock = sock.clone();
+        let peer = thread::spawn(move || {
+            for incoming in listener.incoming() {
+                if stop_peer_t.load(Ordering::Acquire) {
+                    break;
+                }
+                if let Ok(mut stream) = incoming {
+                    for _ in 0..15 {
+                        if stop_peer_t.load(Ordering::Acquire) {
+                            break;
+                        }
+                        if stream.write_all(b"{").is_err() {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                }
+            }
+        });
+
+        let t0 = Instant::now();
+        match probe(&sock) {
+            DaemonProbe::Uncertain(msg) => assert!(msg.contains("timed out"), "unexpected reason: {msg}"),
+            other => panic!("expected Uncertain for trickle peer, got {other:?}"),
+        }
+        assert!(
+            t0.elapsed() < Duration::from_millis(1800),
+            "trickle probe exceeded absolute deadline: {:?}",
+            t0.elapsed()
+        );
+
+        let t1 = Instant::now();
+        let err = rpc(&sock, "ping", json!({})).unwrap_err();
+        assert!(err.contains("timed out"), "unexpected rpc ping error: {err}");
+        assert!(
+            t1.elapsed() < Duration::from_millis(1800),
+            "trickle rpc ping exceeded absolute deadline: {:?}",
+            t1.elapsed()
+        );
+
+        stop_peer.store(true, Ordering::Release);
+        let _ = UnixStream::connect(&peer_sock);
+        peer.join().unwrap();
+        let _ = fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn active_op_and_ping_bound_oversized_fields() {
+        let huge_method = "m".repeat(70 * 1024);
+        let huge_session = "é".repeat(40 * 1024); // multi-byte UTF-8
+        let sanitized_method = sanitize_active_method(&huge_method);
+        let sanitized_session = truncate_utf8(&huge_session, MAX_ACTIVE_FIELD_BYTES);
+        assert_eq!(sanitized_method, "unknown");
+        assert!(sanitized_session.len() <= MAX_ACTIVE_FIELD_BYTES + 3);
+        assert!(sanitized_session.ends_with("..."));
+
+        let shared = Mutex::new(DaemonStatus {
+            started_wall_ms: 0,
+            started: Instant::now(),
+            sessions: (0..64).map(|i| format!("s{i}-{}", "x".repeat(120))).collect(),
+            active: Some(ActiveOp {
+                method: sanitized_method,
+                session: sanitized_session,
+                started: Instant::now(),
+                started_wall_ms: 0,
+            }),
+            queued: 1,
+            stopping: false,
+        });
+        let payload = ping_payload(&shared);
+        assert_eq!(payload["pong"], true);
+        assert_eq!(payload["busy"], true);
+        assert_eq!(payload["activeMethod"], "unknown");
+        assert!(
+            serde_json::to_vec(&payload).unwrap().len() <= MAX_PROBE_LINE_BYTES as usize - 1024,
+            "ping payload exceeded probe limit"
+        );
+    }
+
+    #[test]
+    fn stop_enqueue_race_and_queued_busy_pong() {
+        let shared = Mutex::new(DaemonStatus {
+            started_wall_ms: 0,
+            started: Instant::now(),
+            sessions: vec!["default".into()],
+            active: None,
+            queued: 0,
+            stopping: false,
+        });
+        let (tx, rx) = mpsc::sync_channel::<WorkItem>(MAX_PENDING_REQUESTS);
+        let mk = |method: &str| {
+            let (rtx, _rrx) = mpsc::sync_channel(1);
+            WorkItem {
+                id: json!(1),
+                method: method.into(),
+                params: json!({}),
+                reply: rtx,
+            }
+        };
+
+        // Enqueue a render before worker pops it: ping must report busy:true and stop must be rejected.
+        try_enqueue_request(&shared, &tx, mk("session.render")).unwrap();
+        let p = ping_payload(&shared);
+        assert_eq!(p["busy"], true);
+        assert_eq!(p["queuedRequests"], 1);
+        let (kind, _) = try_enqueue_request(&shared, &tx, mk("daemon.stop")).unwrap_err();
+        assert_eq!(kind, "Busy");
+        assert!(!shared.lock().unwrap().stopping);
+
+        // Worker drains render -> idle -> stop succeeds and blocks subsequent enqueues atomically.
+        let _ = rx.recv().unwrap();
+        shared.lock().unwrap().queued = 0;
+        try_enqueue_request(&shared, &tx, mk("daemon.stop")).unwrap();
+        assert!(shared.lock().unwrap().stopping);
+        let (kind2, _) = try_enqueue_request(&shared, &tx, mk("session.render")).unwrap_err();
+        assert_eq!(kind2, "DaemonStopping");
     }
 }

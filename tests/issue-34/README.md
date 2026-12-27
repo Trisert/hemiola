@@ -6,14 +6,20 @@ Focused Bun test verifying that Hemiola distinguishes a live daemon busy executi
 
 - `rust/src/daemon.rs`:
   - Serves `ping` out-of-band via a bounded connection worker pool while keeping `Store` dispatch strictly serialized on the main daemon thread (preserving snapshots, revisions, and DSP single-threadedness).
-  - Adds `busy`, `queuedRequests`, and (when active) `activeMethod`, `activeSession`, `activeStartedAt`, and `activeElapsedMs` to `ping` responses.
-  - Adds `DaemonProbe::{NotRunning, Running, Uncertain}` and `probe(sock)` with a bounded `800ms` timeout and `64 KiB` line cap.
-  - Updates `ensure_daemon`, `call`, and `stop_daemon` to refuse to replace, interrupt, or signal `Uncertain` peers (and `stop_daemon` refuses to interrupt a `busy` daemon).
-  - Bounds direct `rpc("ping")` timeout to `800ms`.
-  - Adds unit test `probe_distinguishes_dead_socket_and_stalled_peer` and asserts idle `ping` fields in `daemon_roundtrip_and_stop`.
+  - Drops oversized request line buffers (`> 64 KiB`) after parsing, moves `id`/`method`/`params` without cloning `params`, rejects unknown methods before enqueueing, sanitizes/truncates `ActiveOp` method/session fields, and bounds serialized `ping` payloads inside the `64 KiB` probe limit.
+  - Updates `queued`, `active`, and `stopping` atomically under `shared`: `daemon.stop` checks `active`/`queued`/`stopping` at enqueue (holding `shared` across non-blocking `try_send`) and re-checks on dequeue; `ping` reports `busy: true` whenever work is active or queued (and not stopping).
+  - Adds `DaemonProbe::{NotRunning, Running, Uncertain}` and `probe(sock)` with an absolute `800ms` deadline covering writes and trickle reads, and a `64 KiB` line cap.
+  - Updates `ensure_daemon`, `call`, and `stop_daemon` to refuse to replace, interrupt, or signal `Uncertain` peers (and `stop_daemon` refuses to interrupt a `busy` or queued daemon).
+  - Applies the same absolute `800ms` deadline and `64 KiB` cap to direct `rpc("ping")` calls.
+  - Adds unit tests for stalled peers, trickle peers, oversized `ActiveOp`/`ping` fields, and atomic stop/enqueue races.
+- `rust/src/main.rs`:
+  - `hem daemon status` performs a single `daemon::probe(&sock)` and exits non-zero with `{"running": null, "status": "uncertain", "error": {"kind": "DaemonUncertain", ...}}` for uncertain peers instead of masking them as `running: false`.
+  - `hem daemon stop` relies on `daemon::stop_daemon(&sock)` return value without double-probing.
+  - `hem session snapshot save` strictly validates `--label` and rejects unexpected positional/flag arguments instead of silently saving an empty label.
 - `tests/issue-34/busy-vs-unresponsive.mjs`:
+  - Uses `--label` for `session snapshot save` and verifies positional label rejection.
   - Reference pattern from `tests/daemon-large.mjs` with isolated temp dirs, short Unix sockets (`< 104` bytes), private `HEMIOLA_SAMPLES`, and ownership-verified cleanup.
-  - Tests missing socket, dead leftover socket (`ECONNREFUSED`), stalled synthetic peer (accepts connection, never replies), unrelated sentinel daemon with snapshot preservation, and a live daemon executing a large synthetic v2 render with two concurrent clients.
+  - Tests missing socket, dead leftover socket (`ECONNREFUSED`), stalled synthetic peer (accepts connection, never replies), trickle synthetic peer (1 byte every `200ms`), oversized method/session names, unrelated sentinel daemon with snapshot preservation, and a live daemon executing a large synthetic v2 render with two concurrent clients.
 
 ## Running
 
@@ -36,6 +42,6 @@ cargo test --manifest-path rust/Cargo.toml --release --locked --lib -- --test-th
 
 ## Notes
 
-- `rust/src/main.rs` is outside this task's ownership, so `hem daemon status` still prints `{"running": false, "socket": "..."}` when `daemon::is_running` returns `false` on a stalled peer; it completes within the bounded probe deadline, while `hem daemon start`, `hem daemon stop`, and `hem session status` exit non-zero with an `uncertain` error without replacing or signalling the peer.
+- `hem daemon status` exits non-zero with `status: "uncertain"` and `running: null` for stalled or trickle peers (single probe, no double-probing). `hem daemon start`, `hem daemon stop`, and `hem session status` also exit non-zero with an `uncertain` error without replacing or signalling the peer.
 - During a live render, `hem daemon status` and raw `ping` respond promptly with `running: true`/`pong: true`, `busy: true`, and `activeMethod: "session.render"`.
 - A queued `session.snapshot.list` from a second client waits strictly behind the in-flight render and preserves snapshots while `ping` continues answering with `busy: true` and `queuedRequests >= 1`.

@@ -55,12 +55,13 @@ const outDir = path.join(runDir, 'out');
 const sentinelSock = path.join(runDir, 'u.sock');
 const deadSockPath = path.join(runDir, 'd.sock');
 const stalledSockPath = path.join(runDir, 'x.sock');
+const trickleSockPath = path.join(runDir, 'k.sock');
 const targetSock = path.join(runDir, 't.sock');
 
 try {
   fs.mkdirSync(sampleRoot, { recursive: true });
   fs.mkdirSync(outDir, { recursive: true });
-  for (const sock of [sentinelSock, deadSockPath, stalledSockPath, targetSock]) {
+  for (const sock of [sentinelSock, deadSockPath, stalledSockPath, trickleSockPath, targetSock]) {
     const bytes = Buffer.byteLength(sock);
     if (bytes >= 104) {
       throw new Error(`Unix socket path too long (${bytes} bytes >= 104): ${sock}`);
@@ -492,6 +493,85 @@ process.stdin.on('end', () => {
   };
 }
 
+async function startTricklePeer(sockPath) {
+  try { fs.unlinkSync(sockPath); } catch {}
+  const code = `
+const net = require('net');
+const timers = new Set();
+const held = [];
+let seen = 0;
+const s = net.createServer((sock) => {
+  seen += 1;
+  held.push(sock);
+  sock.on('error', () => {});
+  process.stdout.write('CONN ' + seen + '\\n');
+  let sent = 0;
+  const t = setInterval(() => {
+    if (sock.destroyed || sent >= 20) {
+      clearInterval(t);
+      timers.delete(t);
+      return;
+    }
+    sent += 1;
+    try { sock.write('{'); } catch {}
+  }, 200);
+  timers.add(t);
+  sock.on('close', () => { clearInterval(t); timers.delete(t); });
+});
+s.listen(process.argv[1], () => {
+  process.stdout.write('READY\\n');
+});
+process.stdin.resume();
+process.stdin.on('end', () => {
+  for (const t of timers) clearInterval(t);
+  for (const c of held) { try { c.destroy(); } catch {} }
+  s.close(() => process.exit(0));
+});
+`;
+  const child = spawn(process.execPath, ['-e', code, sockPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let connectionsSeen = 0;
+  let exited = false;
+  const exitPromise = new Promise((resolve) => {
+    child.once('exit', () => { exited = true; resolve(); });
+  });
+  await new Promise((resolve, reject) => {
+    let buf = '';
+    let err = '';
+    const timer = setTimeout(() => reject(new Error(`trickle peer start timeout: ${err}`)), 10000);
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => {
+      buf += d;
+      for (const line of buf.split('\n')) {
+        if (line.trim() === 'READY') { clearTimeout(timer); resolve(); }
+        const m = /^CONN (\d+)$/.exec(line.trim());
+        if (m) connectionsSeen = Number.parseInt(m[1], 10);
+      }
+      buf = buf.slice(buf.lastIndexOf('\n') + 1);
+    });
+    child.stderr.on('data', (d) => { err += d; });
+    child.once('error', (e) => { clearTimeout(timer); reject(e); });
+  });
+  const sockId = readSocketId(sockPath);
+  assert.ok(sockId && sockId.isSocket, 'trickle peer must bind Unix socket');
+  return {
+    pid: child.pid,
+    sockId,
+    getConnectionsSeen: () => connectionsSeen,
+    isAlive: () => !exited && isPidAlive(child.pid),
+    close: async () => {
+      if (exited) return;
+      try { child.stdin.end(); } catch {}
+      const done = await Promise.race([exitPromise.then(() => true), sleep(2000).then(() => false)]);
+      if (!done && !exited) {
+        try { child.kill('SIGTERM'); } catch {}
+        await Promise.race([exitPromise, sleep(1500)]);
+      }
+      try { fs.unlinkSync(sockPath); } catch {}
+    },
+  };
+}
+
 function buildLargeSyntheticSource(bars, bpm) {
   return `// @hemiola 2
 // Synthetic fixture for issue #34 busy daemon vs unresponsive peer test
@@ -518,6 +598,7 @@ function summarizeMs(values) {
 
 const ownedRecords = [];
 let stalledPeer = null;
+let tricklePeer = null;
 const report = {
   issue: 34,
   hemBin,
@@ -533,9 +614,12 @@ try {
   // ---- 1. Unrelated sentinel daemon with a saved snapshot ----
   const sentinel = await startFreshDaemon(sentinelSock, 'sentinel');
   ownedRecords.push(sentinel);
-  const sentSnapRes = runHemSync(['session', 'snapshot', 'save', 'sent-snap', '--name', 'sentinel'], sentinelSock);
+  const sentSnapRes = runHemSync(['session', 'snapshot', 'save', '--label', 'sent-snap', '--name', 'sentinel'], sentinelSock);
   assert.equal(sentSnapRes.status, 0, `sentinel snapshot save failed: ${sentSnapRes.stderr}`);
   const sentSnapJson = parseJson(sentSnapRes, 'sentinel snapshot save');
+  assert.equal(sentSnapJson.snapshot?.label, 'sent-snap', 'sentinel snapshot label must match --label');
+  const badPosSnap = runHemSync(['session', 'snapshot', 'save', 'x', '--name', 'sentinel'], sentinelSock);
+  assert.notEqual(badPosSnap.status, 0, 'positional snapshot label must be rejected instead of saving empty label');
   report.scenarios.sentinel = { pid: sentinel.pid, startedAt: sentinel.startedAt, socketIno: sentinel.socketId.ino, snapshotId: sentSnapJson.snapshot?.id };
 
   // ---- 2. Missing socket vs dead leftover socket ----
@@ -577,9 +661,12 @@ try {
   assert.ok(stalledPingErr.elapsedMs < PROBE_TIMEOUT_MS + 1000, 'stalled ping exceeded bounded deadline');
 
   const stalledStatus = runHemSync(['daemon', 'status'], stalledSockPath);
-  assert.equal(stalledStatus.status, 0, 'stalled status exit 0');
+  assert.notEqual(stalledStatus.status, 0, 'stalled status must exit non-zero for uncertain peer');
   const stalledStatusJson = parseJson(stalledStatus, 'stalled status');
-  assert.equal(stalledStatusJson.running, false, 'main.rs reports running: false when is_running returns false on stalled peer');
+  assert.equal(stalledStatusJson.status, 'uncertain', 'stalled status must report status: uncertain');
+  assert.notEqual(stalledStatusJson.running, false, 'stalled status must not mask uncertain peer as running: false');
+  assert.equal(stalledStatusJson.error?.kind, 'DaemonUncertain', 'stalled status must report DaemonUncertain');
+  assert.match(stalledStatusJson.error?.message || '', /timed out|uncertain/i, 'stalled status must explain uncertainty');
   assert.ok(stalledStatus.elapsedMs < CLI_DEADLINE_MS, `stalled status exceeded deadline (${stalledStatus.elapsedMs}ms)`);
 
   const stalledStart = runHemSync(['daemon', 'start'], stalledSockPath);
@@ -607,6 +694,8 @@ try {
     pingErrorCode: stalledPingErr.code,
     pingMs: stalledPingErr.elapsedMs,
     statusMs: stalledStatus.elapsedMs,
+    statusExit: stalledStatus.status,
+    statusState: stalledStatusJson.status,
     statusRunning: stalledStatusJson.running,
     startStatus: stalledStart.status,
     startMs: stalledStart.elapsedMs,
@@ -621,6 +710,36 @@ try {
   stalledPeer = null;
   console.log('stalled synthetic peer OK', report.scenarios.stalledPeer);
 
+  // ---- 3b. Trickle synthetic peer (1 byte every 200ms; tests absolute deadline) ----
+  tricklePeer = await startTricklePeer(trickleSockPath);
+  const trickleStatus = runHemSync(['daemon', 'status'], trickleSockPath, { timeoutMs: CLI_DEADLINE_MS });
+  assert.notEqual(trickleStatus.status, 0, 'trickle status must exit non-zero');
+  const trickleStatusJson = parseJson(trickleStatus, 'trickle status');
+  assert.equal(trickleStatusJson.status, 'uncertain', 'trickle status must report uncertain');
+  assert.notEqual(trickleStatusJson.running, false, 'trickle status must not report running: false');
+  assert.match(trickleStatusJson.error?.message || '', /timed out/i, 'trickle status must time out at absolute deadline');
+  assert.ok(trickleStatus.elapsedMs < PROBE_TIMEOUT_MS + 1800, `trickle status exceeded absolute deadline (${trickleStatus.elapsedMs}ms)`);
+  const trickleStart = runHemSync(['daemon', 'start'], trickleSockPath, { timeoutMs: CLI_DEADLINE_MS });
+  assert.notEqual(trickleStart.status, 0, 'daemon start must refuse trickle peer');
+  assert.match(trickleStart.stderr + trickleStart.stdout, /uncertain|refusing/i);
+  const trickleStop = runHemSync(['daemon', 'stop'], trickleSockPath, { timeoutMs: CLI_DEADLINE_MS });
+  assert.notEqual(trickleStop.status, 0, 'daemon stop must refuse trickle peer');
+  assert.match(trickleStop.stderr + trickleStop.stdout, /uncertain|refusing/i);
+  assert.equal(tricklePeer.isAlive(), true, 'trickle peer must remain alive');
+  assert.equal(readSocketId(trickleSockPath)?.ino, tricklePeer.sockId.ino, 'trickle socket inode must be unchanged');
+  report.scenarios.tricklePeer = {
+    pid: tricklePeer.pid,
+    connectionsSeen: tricklePeer.getConnectionsSeen(),
+    statusExit: trickleStatus.status,
+    statusMs: trickleStatus.elapsedMs,
+    statusState: trickleStatusJson.status,
+    startStatus: trickleStart.status,
+    stopStatus: trickleStop.status,
+  };
+  await tricklePeer.close();
+  tricklePeer = null;
+  console.log('trickle synthetic peer OK', report.scenarios.tricklePeer);
+
   // ---- 4. Busy render daemon: status & ping before, during, after with two clients ----
   const target = await startFreshDaemon(targetSock, 'busy-target');
   ownedRecords.push(target);
@@ -630,9 +749,10 @@ try {
   });
   assert.equal(scriptRes.status, 0, `large script failed: ${scriptRes.stderr}`);
   const scriptJson = parseJson(scriptRes, 'large script');
-  const snapSaveRes = runHemSync(['session', 'snapshot', 'save', 'before-render', '--name', 'large'], targetSock);
+  const snapSaveRes = runHemSync(['session', 'snapshot', 'save', '--label', 'before-render', '--name', 'large'], targetSock);
   assert.equal(snapSaveRes.status, 0, `snapshot save failed: ${snapSaveRes.stderr}`);
   const snapSaveJson = parseJson(snapSaveRes, 'snapshot save');
+  assert.equal(snapSaveJson.snapshot?.label, 'before-render', 'snapshot label must match --label');
   const baseRev = snapSaveJson.snapshot?.rev ?? scriptJson.rev;
   const baseHash = scriptJson.sourceHash;
   const baseSnapId = snapSaveJson.snapshot?.id;
@@ -777,6 +897,21 @@ try {
   assert.equal(postStatus.rev, baseRev, 'session rev must be unchanged');
   assert.equal(postStatus.sourceHash, baseHash, 'session sourceHash must be unchanged');
 
+  // Oversized method/name must not break probe/status
+  const hugeMethod = 'x'.repeat(70 * 1024);
+  let hugeMethodErr = null;
+  try { await rawRpc(targetSock, hugeMethod, {}, CLI_DEADLINE_MS); } catch (e) { hugeMethodErr = e; }
+  assert.equal(hugeMethodErr?.payload?.kind, 'Error', 'oversized unknown method must return Error');
+  const hugeName = 'n'.repeat(70 * 1024);
+  let hugeNameErr = null;
+  try { await rawRpc(targetSock, 'session.status', { name: hugeName }, CLI_DEADLINE_MS); } catch (e) { hugeNameErr = e; }
+  assert.ok(hugeNameErr && /session name/i.test(hugeNameErr.message), `oversized session name must be rejected, got ${hugeNameErr?.message}`);
+  const afterHugePing = await rawRpc(targetSock, 'ping', {}, PROBE_TIMEOUT_MS);
+  assert.equal(afterHugePing.result.pong, true, 'ping must stay healthy after oversized method/name');
+  const afterHugeStatus = runHemSync(['daemon', 'status'], targetSock, { timeoutMs: CLI_DEADLINE_MS });
+  assert.equal(afterHugeStatus.status, 0, 'daemon status must stay healthy after oversized method/name');
+  assert.equal(parseJson(afterHugeStatus, 'after huge status').running, true);
+
   const targetStop = await stopOwnedDaemon(target, { graceMs: STOP_TIMEOUT_MS, allowForce: false });
   assert.equal(targetStop.stopStatus, 0, `target stop failed: ${targetStop.stopError}`);
   assert.equal(targetStop.stopJson?.stopped, true);
@@ -832,6 +967,7 @@ try {
   console.error('ISSUE-34 FAILED:', err.message);
 } finally {
   if (stalledPeer) await stalledPeer.close();
+  if (tricklePeer) await tricklePeer.close();
   for (const record of [...ownedRecords].reverse()) {
     const res = await stopOwnedDaemon(record, { graceMs: STOP_TIMEOUT_MS, allowForce: true });
     report.cleanup.push(res);
