@@ -4,6 +4,13 @@ Focused Bun ESM harness comparing SFZ import/playback against the explicit WAV-z
 
 ## Architecture on base `8d1ce19`
 
+`cpuMs` measures user plus system CPU for the full child process, including
+startup and compilation. `wallMs` includes scheduling delays. `renderMs`
+is the engine's elapsed time. Each case is a single run, not a speed ranking.
+Continuous velocity endpoints use the same f32 precision as event gains.
+Distinct decimal endpoints rounding to the same f32 are indistinguishable;
+use separate representable values when authoring gaps.
+
 There is **no alternate native SFZ playback backend** (such as Blood `SfzPlayer`) on `8d1ce19`. Both SFZ and explicit WAV zones execute the same Rust host playback function (`rust/src/render_plan/sampler.rs::play()`), and Blood supplies only the SFZ parser ABI (`hem_sfz` in `engine/acoustic.blood` -> `audio.parse_sfz` from `engine/package.lock` Blood 0.0.23).
 
 Exact paths tested:
@@ -35,5 +42,3 @@ Set `KEEP_TMP=1` to inspect generated synthetic WAVs, `.sfz` banks, `.js` song s
 ## Notes
 
 - All timing fields (`wallMs`, `compileMs`, `renderMs`) are single-shot smoke diagnostics, not heavy benchmarks.
-- Scripts emit `p.toIR();` as their final expression; adjust only if the coordinator's `HEM_BIN` expects a different return convention.
-- No tests were executed when authoring this harness (coordinator runs verification).

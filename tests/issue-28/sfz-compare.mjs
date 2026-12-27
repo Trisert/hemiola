@@ -24,7 +24,6 @@
 //   KEEP_TMP=1    Preserve isolated temp directory with synthetic WAV/SFZ/JS fixtures and renders.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -325,8 +324,8 @@ function runHemRender({ tmpDir, samplesDir, name, script, allowSilence = false }
   const args = ['render', jsPath, '-o', wavPath, '--strict'];
   if (allowSilence) args.push('--allow-silence');
   const t0 = performance.now();
-  const proc = spawnSync(HEM_BIN, args, {
-    encoding: 'utf8',
+  const proc = Bun.spawnSync([HEM_BIN, ...args], {
+    stdout: 'pipe', stderr: 'pipe',
     env: {
       ...process.env,
       HEMIOLA_SAMPLES: samplesDir,
@@ -334,21 +333,24 @@ function runHemRender({ tmpDir, samplesDir, name, script, allowSilence = false }
     },
   });
   const wallMs = performance.now() - t0;
-  if (proc.status !== 0) {
+  if (proc.exitCode !== 0) {
     return {
       ok: false,
-      status: proc.status,
+      status: proc.exitCode,
       wallMs: round(wallMs, 2),
-      stderr: (proc.stderr || '').trim(),
-      stdout: (proc.stdout || '').trim(),
+      stderr: proc.stderr.toString().trim(),
+      stdout: proc.stdout.toString().trim(),
     };
   }
-  const meta = JSON.parse(proc.stdout);
+  const meta = JSON.parse(proc.stdout.toString());
+  const cpuMs = Number(proc.resourceUsage.cpuTime.total) / 1000;
+  assert.ok(Number.isFinite(cpuMs) && cpuMs > 0);
   const pcm = readWavPcm16(wavPath);
   const mono = leftMono(pcm);
   return {
     ok: true,
     status: 0,
+    cpuMs,
     wallMs: round(wallMs, 2),
     compileMs: meta.compileMs,
     renderMs: meta.renderMs,
@@ -431,6 +433,7 @@ try {
       assert.equal(r.ok, true, `hem_sfz failed on prefix=${JSON.stringify(c.prefix)}`);
       if (c.expected023 === null) {
         assert.equal(r.count, 0, `expected traversal prefix ${JSON.stringify(c.prefix)} to yield 0 regions`);
+        if (wasmAlt) assert.equal(parseSfzWasm(wasmAlt, src).count, 0);
         results.push({ prefix: c.prefix, count: 0, rejected: true });
         continue;
       }
@@ -555,6 +558,10 @@ try {
 
       // Verify out-of-range notes stay silent and in-range boundaries play distinct pitched frequencies.
       assert.ok(segmentRms(sfzRes.mono, 0, 4800) === 0, 'MIDI 57 should be silent');
+      for (const [start, expected, other] of [[12240, 300 * 2 ** (-2/12), 600], [48240, 600 * 2 ** (1/12), 300]]) {
+        assert.ok(segmentRms(sfzRes.mono, start, 2400) > 0.01);
+        assert.equal(dominantFreq(sfzRes.mono, start, 2400, [other, expected]).freq, expected);
+      }
       assert.ok(segmentRms(sfzRes.mono, 24000, 3600) > 0.01, 'MIDI 60 should be audible');
       assert.ok(segmentRms(sfzRes.mono, 36000, 3600) > 0.01, 'MIDI 61 should be audible');
       assert.ok(segmentRms(sfzRes.mono, 60000, 4800) === 0, 'MIDI 64 should be silent');
@@ -566,8 +573,8 @@ try {
       return {
         diff,
         cpu: {
-          sfz: { wallMs: sfzRes.wallMs, compileMs: sfzRes.compileMs, renderMs: sfzRes.renderMs },
-          zones: { wallMs: zoneRes.wallMs, compileMs: zoneRes.compileMs, renderMs: zoneRes.renderMs },
+          sfz: { cpuMs: sfzRes.cpuMs, wallMs: sfzRes.wallMs, compileMs: sfzRes.compileMs, renderMs: sfzRes.renderMs },
+          zones: { cpuMs: zoneRes.cpuMs, wallMs: zoneRes.wallMs, compileMs: zoneRes.compileMs, renderMs: zoneRes.renderMs },
         },
         peak: { sfz: sfzRes.peak, zones: zoneRes.peak },
       };
@@ -666,6 +673,10 @@ try {
       assert.equal(sfzInterior.ok, true, sfzInterior.stderr);
       assert.equal(zoneInterior.ok, true, zoneInterior.stderr);
       const interiorDiff = comparePcm16(sfzInterior.pcm, zoneInterior.pcm);
+      for (const [frame, freq] of [[240, 250], [12240, 750], [24240, 750]]) {
+        assert.ok(segmentRms(zoneInterior.mono, frame, 2400) > 0.01);
+        assert.equal(dominantFreq(zoneInterior.mono, frame, 2400, [250, 750]).freq, freq);
+      }
       assert.ok(interiorDiff.maxLsb <= 1, `expected interior vel SFZ vs strict zones <= 1 LSB, got ${interiorDiff.maxLsb}`);
 
       // Discriminate continuous vs MIDI-quantized velocity gap: 63.6 / 127 lies strictly between
@@ -688,6 +699,7 @@ try {
       assert.equal(zoneGap.ok, true, zoneGap.stderr);
       const sfzGapRms = segmentRms(sfzGap.mono, 240, 2400);
       const zoneGapRms = segmentRms(zoneGap.mono, 240, 2400);
+      assert.equal(dominantFreq(sfzGap.mono, 240, 2400, [250, 750]).freq, 750);
       assert.ok(sfzGapRms > 0.01, `SFZ should round 63.6/127 -> 64/127 and play hard.wav (rms=${sfzGapRms})`);
       assert.equal(zoneGapRms, 0, `zones (continuous) should miss gap (63/127, 64/127) (rms=${zoneGapRms})`);
 
@@ -701,8 +713,8 @@ try {
         sfzGapRms: round(sfzGapRms, 6),
         zonesGapRms: round(zoneGapRms, 6),
         cpu: {
-          sfz: { wallMs: sfzExact.wallMs, renderMs: sfzExact.renderMs },
-          zones: { wallMs: zoneExact.wallMs, renderMs: zoneExact.renderMs },
+          sfz: { cpuMs: sfzExact.cpuMs, wallMs: sfzExact.wallMs, renderMs: sfzExact.renderMs },
+          zones: { cpuMs: zoneExact.cpuMs, wallMs: zoneExact.wallMs, renderMs: zoneExact.renderMs },
         },
       };
     });
@@ -774,8 +786,8 @@ try {
         c4Order,
         d4First,
         cpu: {
-          sfz: { wallMs: sfzRes.wallMs, renderMs: sfzRes.renderMs },
-          zones: { wallMs: zoneRes.wallMs, renderMs: zoneRes.renderMs },
+          sfz: { cpuMs: sfzRes.cpuMs, wallMs: sfzRes.wallMs, renderMs: sfzRes.renderMs },
+          zones: { cpuMs: zoneRes.cpuMs, wallMs: zoneRes.wallMs, renderMs: zoneRes.renderMs },
         },
       };
     });
@@ -850,6 +862,7 @@ try {
         tailRms: { oneShot: round(tailOneShotRms, 6), forward: round(tailFwdRms, 6), pingPong: round(tailPpRms, 6) },
         fwdVsPpTailDiffSamples: fwdVsPpTail.diffSamples,
         cpu: {
+          processCpuMs: [oneShot, sfzLoop, fwdLoop, ppLoop].map(r => r.cpuMs),
           oneShotMs: oneShot.renderMs,
           sfzMs: sfzLoop.renderMs,
           forwardMs: fwdLoop.renderMs,
