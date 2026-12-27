@@ -128,14 +128,18 @@ fn run_guest(prefix: &str, source: &str, epilogue: &str, v2: bool) -> Result<Val
     }
     let offset = prefix.matches('\n').count() as u32;
     let program = format!("{prefix}{source}\n{epilogue}");
-    let runtime = Runtime::make().limits(Limits {
+    let runtime = Runtime::make().limits(guest_limits());
+    let outcome = runtime.execute(program.as_str());
+    outcome.json().map_err(|d| detailed_from_diag(&d, source, offset, v2))
+}
+
+fn guest_limits() -> Limits {
+    Limits {
         timeout_ms: Some(8000),
         max_output_bytes: Some(4_000_000),
         max_source_bytes: Some(4_000_000),
         ..Default::default()
-    });
-    let outcome = runtime.execute(program.as_str());
-    outcome.json().map_err(|d| detailed_from_diag(&d, source, offset, v2))
+    }
 }
 
 fn v2_prefix() -> String {
@@ -226,6 +230,40 @@ pub fn compile_song(source: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "opt-in timing comparison for the full demo and rollback control"]
+    fn profile_rollback_guests() {
+        use std::time::Instant;
+        let mut failed = false;
+        for (name, source, events) in [
+            ("control", include_str!("../../tests/issue-33/one-note.js"), 1),
+            ("demo", include_str!("../../runtime/examples/demo-song.js"), 124),
+        ] {
+            for tempo in [120, 100] {
+                let src = source.replace("const tempo = 120", &format!("const tempo = {tempo}"));
+                let program = format!("{GUEST_LIB}\n{src}\n{CONVERTER}");
+                let runtime = Runtime::make().limits(guest_limits());
+                let start = Instant::now();
+                let compiled = runtime.compile(&program).unwrap_or_else(|_| panic!("compile {name}"));
+                let compile = start.elapsed();
+                let start = Instant::now();
+                let outcome = runtime.execute(&compiled);
+                eprintln!("{name} tempo={tempo} compile={compile:?} execute={:?}", start.elapsed());
+                match outcome.json() {
+                    Ok(song) => {
+                        assert_eq!(song["tempo"], tempo);
+                        if tempo == 120 { assert_eq!(song["events"].as_array().unwrap().len(), events); }
+                    }
+                    Err(d) => {
+                        eprintln!("{}: {}", d.kind, d.message_lossy());
+                        failed = true;
+                    }
+                }
+            }
+        }
+        assert!(!failed, "guest profiling encountered an execution error");
+    }
 
     #[test]
     fn syntax_error_maps_to_user_line_and_kind() {

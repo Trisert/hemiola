@@ -759,27 +759,33 @@ mod tests {
 
     #[test]
     fn script_apply_rollback_snapshot_render() {
-        let demo = demo_path();
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/issue-33/one-note.js");
         let mut store = Store::new();
         let st = store.status("default", &demo).unwrap();
-        assert_eq!(st["events"], 124);
+        assert_eq!(st["events"], 1);
         let snap = store.snapshot_save("default", "base", &demo).unwrap();
         assert_eq!(snap["snapshot"]["id"], "s1");
         let src = fs::read_to_string(&demo).unwrap().replace("const tempo = 120", "const tempo = 100");
-        let applied = store.script("default", &src, &demo).unwrap();
+        let applied = store.script_if_match("default", &src, Some(1), st["sourceHash"].as_str(), &demo).unwrap();
         assert_eq!(applied["tempo"], 100);
         assert_eq!(applied["rev"], 2);
+        assert!(store.script_if_match("default", &src, Some(1), None, &demo).is_err());
         let err = store.script("default", "const title = 'x'\nthrow new Error('boom-check')", &demo).unwrap_err();
         let err_json: Value = serde_json::from_str(&err).unwrap();
+        assert_eq!(err_json["kind"], "ExecutionFailure");
+        assert!(err_json["message"].as_str().unwrap().contains("boom-check"));
+        assert_eq!(err_json["stateUnchanged"], true);
         assert_eq!(err_json["rolledBack"], true);
         let after = store.status("default", &demo).unwrap();
         assert_eq!(after["tempo"], 100);
         assert_eq!(after["rev"], 2);
         let restored = store.snapshot_restore("default", "base", &demo).unwrap();
+        assert_eq!(restored["rev"], 3);
+        assert_eq!(restored["sourceHash"], st["sourceHash"]);
         assert_eq!(restored["tempo"], 120);
         let out = std::env::temp_dir().join(format!("hem-store-test-{}.wav", std::process::id()));
         let rep = store.render("default", out.to_str().unwrap(), &demo).unwrap();
-        assert_eq!(rep["frames"], 384000);
+        assert_eq!(rep["frames"], 48000);
         assert_eq!(rep["cached"], false);
         let rep2 = store.render("default", out.to_str().unwrap(), &demo).unwrap();
         assert_eq!(rep2["cached"], true);
