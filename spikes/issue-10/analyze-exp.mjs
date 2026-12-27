@@ -1,5 +1,5 @@
 // Experimental HSP1 partial analyzer for issue #10.
-// Defaults replicate the partial tracker at d0ed06f. Noise is disabled for this study.
+// Defaults replicate scripts/analyze-partials.mjs on base b5d8ad6. Noise is disabled for this study.
 // Supports evaluating shorter bass windows and predictive matching separately.
 import { spawnSync } from 'node:child_process';
 import { statSync } from 'node:fs';
@@ -7,7 +7,26 @@ import { statSync } from 'node:fs';
 const SR = 24000;
 const HOP = 240;
 const TAU = 2 * Math.PI;
-const EDGES = [0, 450, 850, 1500, 2400, 3700, 5500, 8000, 11200];
+// Match scripts/analyze-partials.mjs and rust/src/render_plan/sampler/spectral.rs BANDS.
+const EDGES = [90, 450, 850, 1500, 2400, 3700, 5500, 8000, 11200];
+const bandOf = (hz) => {
+  if (hz < EDGES[0] || hz >= EDGES[8]) return -1;
+  let j = 0;
+  while (j < 7 && hz >= EDGES[j + 1]) j++;
+  return j;
+};
+// Near 90 Hz only part of a tracked sinusoid's Hann lobe was counted.
+// Integrate that fraction on the same zero-padded grid before subtraction.
+function lowFraction(freq, n = 4096, width = 2400) {
+  const sinc = (x) => (Math.abs(x) < 1e-9 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x));
+  let fraction = 0;
+  for (let k = Math.ceil(EDGES[0] * n / SR); k < Math.round(225 * n / SR); k++) {
+    const u = (k - freq * n / SR) * width / n;
+    const response = sinc(u) + 0.5 * (sinc(u - 1) + sinc(u + 1));
+    fraction += response * response * width / (1.5 * n);
+  }
+  return Math.min(1, fraction);
+}
 
 export function decodeAudio(file) {
   if (!statSync(file).isFile()) throw Error(`not a file: ${file}`);
@@ -101,9 +120,8 @@ function makeSpectrum(x, n, width) {
     for (let k = begin; k < end; k++) {
       const hz = k * SR / n;
       if (noise) {
-        let band = 0;
-        while (band < 7 && hz >= EDGES[band + 1]) band++;
-        noise[band] += energy[k] * width / (1.5 * n);
+        const band = bandOf(hz);
+        if (band >= 0) noise[band] += energy[k] * width / (1.5 * n);
       }
       if (energy[k] < 1e-8 || energy[k] < energy[k - 1] || energy[k] <= energy[k + 1]) continue;
       const l = Math.log(energy[k - 1] + 1e-20);
@@ -344,9 +362,12 @@ export function analyzePcm(x, opts = {}) {
       a.pitch = Math.max(1, Math.min(65535, Math.round(6000 * Math.log2(hz / 16))));
       chosen.push(a);
 
-      let j = 0;
-      while (j < 7 && a.freq >= EDGES[j + 1]) j++;
-      noise[j] -= a.power;
+      if (Math.abs(a.freq - EDGES[0]) < 30) {
+        noise[0] -= a.power * lowFraction(a.freq, lowN, isGlide ? lowShortWidth : lowWidth);
+      } else {
+        const j = bandOf(a.freq);
+        if (j >= 0) noise[j] -= a.power;
+      }
     }
 
     out[pos++] = chosen.length;

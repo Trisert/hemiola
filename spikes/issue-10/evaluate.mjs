@@ -2,7 +2,7 @@
 // Compares shorter bass windows and predictive matching separately against real scripts/analyze-partials.mjs.
 // Also validates generated HSP1 files through the real HEM_BIN release binary when available.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -168,7 +168,73 @@ function analyzeBirthsAndChains(parsed, fixture) {
   };
 }
 
-function measurePitch(parsed, fixture) {
+export const DEFAULT_HEM_THRESHOLDS = {
+  maxRawEnvNrmse: 0.22,
+  maxShapeEnvNrmse: 0.05,
+  minHemOverMirrorRms: 0.78,
+  maxHemOverMirrorRms: 1.05,
+  maxRightOverLeftRms: 0.01,
+  maxFrameDiff: 480,
+  minHemRms: 1e-4,
+};
+
+function makeLowpassFir48to24(taps = 65, cutoffHz = 10500) {
+  const half = (taps - 1) >> 1;
+  const fNorm = cutoffHz / 48000;
+  const h = new Float64Array(taps);
+  let sum = 0;
+  for (let k = 0; k < taps; k++) {
+    const m = k - half;
+    const sinc = m === 0 ? 1 : Math.sin(2 * Math.PI * fNorm * m) / (Math.PI * 2 * fNorm * m);
+    const w = 0.42 - 0.5 * Math.cos((2 * Math.PI * k) / (taps - 1)) + 0.08 * Math.cos((4 * Math.PI * k) / (taps - 1));
+    h[k] = 2 * fNorm * sinc * w;
+    sum += h[k];
+  }
+  for (let k = 0; k < taps; k++) h[k] /= sum;
+  return h;
+}
+
+const DECIM_LPF = makeLowpassFir48to24(65, 10500);
+
+export function decimate2to1Naive(x48, outLen) {
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) out[i] = x48[i * 2] || 0;
+  return out;
+}
+
+export function decimate2to1Filtered(x48, outLen) {
+  const out = new Float32Array(outLen);
+  const taps = DECIM_LPF.length;
+  const half = (taps - 1) >> 1;
+  const n = x48.length;
+  for (let i = 0; i < outLen; i++) {
+    const center = i * 2;
+    let acc = 0;
+    for (let k = 0; k < taps; k++) {
+      const idx = center + k - half;
+      if (idx >= 0 && idx < n) acc += DECIM_LPF[k] * x48[idx];
+    }
+    out[i] = acc;
+  }
+  return out;
+}
+
+export function writeReportExclusive(destPath, content) {
+  const absDest = resolve(destPath);
+  const dir = dirname(absDest);
+  mkdirSync(dir, { recursive: true });
+  const tmpPath = join(dir, `.hem10-report-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`);
+  try {
+    writeFileSync(tmpPath, content, { flag: 'wx' });
+    linkSync(tmpPath, absDest);
+  } finally {
+    if (existsSync(tmpPath)) {
+      try { unlinkSync(tmpPath); } catch {}
+    }
+  }
+}
+
+export function measurePitch(parsed, fixture) {
   const [tLo, tHi] = fixture.evalWindow;
 
   if (fixture.kind === 'chord') {
@@ -198,20 +264,28 @@ function measurePitch(parsed, fixture) {
       if ((hitMask & 0b11) === 0b11) lowPairDetected++;
     }
     const allErrs = compErrs.flat();
+    const compEvalHops = evalHops * fixture.trueFreqs.length;
+    const missingHops = compEvalHops - allErrs.length;
     return {
       pitchMeanCents: allErrs.length ? allErrs.reduce((a, b) => a + b, 0) / allErrs.length : null,
       pitchRmsCents: allErrs.length ? Math.sqrt(allErrs.reduce((a, b) => a + b * b, 0) / allErrs.length) : null,
       pitchMaxCents: allErrs.length ? Math.max(...allErrs) : null,
-      chordDetectPct: evalHops ? (100 * allDetected) / evalHops : 0,
-      lowPairDetectPct: evalHops ? (100 * lowPairDetected) / evalHops : 0,
+      chordDetectPct: evalHops ? (100 * allDetected) / evalHops : null,
+      lowPairDetectPct: evalHops ? (100 * lowPairDetected) / evalHops : null,
+      evalHops: compEvalHops,
+      missingHops,
+      coveragePct: compEvalHops ? (100 * allErrs.length) / compEvalHops : null,
     };
   }
 
   if (fixture.kind === 'step') {
     const errs = [];
+    let evalHops = 0;
+    let missingHops = 0;
     for (let f = 0; f < parsed.count; f++) {
       const t = f * HOP / SR;
-      if (t >= 0.08 && t <= 0.32 || t >= 0.38 && t <= 0.62) {
+      if ((t >= 0.08 && t <= 0.32) || (t >= 0.38 && t <= 0.62)) {
+        evalHops++;
         const tf = t < fixture.stepTime ? fixture.fBefore : fixture.fAfter;
         const row = parsed.rows[f];
         let best = Infinity;
@@ -220,12 +294,16 @@ function measurePitch(parsed, fixture) {
           if (e < best) best = e;
         }
         if (best < 400) errs.push(best);
+        else missingHops++;
       }
     }
     return {
       pitchMedCents: median(errs),
       pitchRmsCents: errs.length ? Math.sqrt(errs.reduce((a, b) => a + b * b, 0) / errs.length) : null,
       pitchMaxCents: errs.length ? Math.max(...errs) : null,
+      evalHops,
+      missingHops,
+      coveragePct: evalHops ? (100 * errs.length) / evalHops : null,
     };
   }
 
@@ -290,15 +368,74 @@ function measurePitch(parsed, fixture) {
     pitchMaxCents: errs.length ? Math.max(...errs) : null,
     missingHops,
     evalHops,
+    coveragePct: evalHops ? (100 * errs.length) / evalHops : null,
     glideBestLagMs,
   };
 }
 
+export function summarizeKickRows(ks) {
+  const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+  const sum = (k) => {
+    const vals = ks.map((r) => r[k]);
+    if (!vals.length || vals.some((v) => !isNum(v))) return null;
+    return vals.reduce((a, b) => a + b, 0);
+  };
+  const avg = (k) => {
+    const vals = ks.map((r) => r[k]).filter(isNum);
+    if (!vals.length || vals.length !== ks.length) return null;
+    return vals.reduce((a, b) => a + b, 0) / vals.length;
+  };
+  const evalHops = sum('evalHops');
+  const missingHops = sum('missingHops');
+  const coveragePct = isNum(evalHops) && evalHops > 0 && isNum(missingHops)
+    ? (100 * (evalHops - missingHops)) / evalHops
+    : null;
+  return {
+    birthsTotal: sum('birthsTotal'),
+    birthsPostAttack: sum('birthsPostAttack'),
+    birthsBassPostAttack: sum('birthsBassPostAttack'),
+    kickFundamentalSwitches: sum('kickFundamentalSwitches'),
+    evalHops,
+    missingHops,
+    coveragePct,
+    pitchRmsCents: avg('pitchRmsCents'),
+    glideBestLagMs: avg('glideBestLagMs'),
+    envNrmseAttack: avg('envNrmseAttack'),
+    preRingRatio: avg('preRingRatio'),
+    onsetShiftMs: avg('onsetShiftMs'),
+    peakCrestErrDb: avg('peakCrestErrDb'),
+  };
+}
+
+export function checkRowCompleteness(rows) {
+  const errors = [];
+  for (const r of rows) {
+    const tag = `${r.fixture || '?'}:${r.variant || '?'}`;
+    if (typeof r.evalHops !== 'number' || r.evalHops <= 0) {
+      errors.push(`${tag}: evalHops=${r.evalHops}`);
+      continue;
+    }
+    if (r.missingHops === r.evalHops || r.coveragePct === 0 || r.coveragePct === null) {
+      errors.push(`${tag}: all hops missed (${r.missingHops}/${r.evalHops})`);
+    }
+    if (r.pitchRmsCents === null || !Number.isFinite(r.pitchRmsCents)) {
+      errors.push(`${tag}: pitchRmsCents is null/non-finite`);
+    }
+    if (r.kind === 'kick') {
+      for (const k of ['glideBestLagMs', 'envNrmseAttack', 'preRingRatio', 'onsetShiftMs', 'peakCrestErrDb']) {
+        if (typeof r[k] !== 'number' || !Number.isFinite(r[k])) {
+          errors.push(`${tag}: kick metric ${k} is null/non-finite`);
+        }
+      }
+    }
+  }
+  return errors;
+}
+
 function measureTransient(hspBuf, fixture) {
   const synth48 = renderHsp48k(hspBuf, { side: 0, width: 0.65, noise: 0.0 });
-  // Decimate 2:1 to 24 kHz for direct comparison against fixture.left (well below 12 kHz).
-  const synth24 = new Float32Array(fixture.frames);
-  for (let i = 0; i < fixture.frames; i++) synth24[i] = synth48[i * 2] || 0;
+  // Anti-aliased 2:1 decimation to 24 kHz (<12 kHz Nyquist) before comparing against fixture.left.
+  const synth24 = decimate2to1Filtered(synth48, fixture.frames);
   const ref24 = fixture.left;
 
   const refRms = rmsRange(ref24, 0, fixture.frames);
@@ -357,7 +494,7 @@ function measureTransient(hspBuf, fixture) {
   return { rmsRatio, envNrmseAttack, preRingRatio, onsetShiftMs, peakCrestErrDb };
 }
 
-function readWavMono48k(path) {
+export function readWav48k(path) {
   const b = readFileSync(path);
   let off = 12;
   let channels = 0, sampleRate = 0, bits = 0;
@@ -370,21 +507,28 @@ function readWavMono48k(path) {
       sampleRate = b.readUInt32LE(off + 4);
       bits = b.readUInt16LE(off + 14);
     } else if (id === 'data') {
-      if (bits !== 16 || sampleRate !== 48000) throw Error(`unexpected WAV fmt: sr=${sampleRate} bits=${bits}`);
-      const samples = size / (2 * channels);
-      const out = new Float32Array(samples);
-      for (let i = 0; i < samples; i++) {
-        out[i] = b.readInt16LE(off + i * 2 * channels) / 32768;
+      if (bits !== 16 || sampleRate !== 48000 || (channels !== 1 && channels !== 2)) {
+        throw Error(`unexpected WAV fmt: sr=${sampleRate} bits=${bits} ch=${channels}`);
       }
-      return out;
+      const samples = size / (2 * channels);
+      const left = new Float32Array(samples);
+      const right = new Float32Array(samples);
+      for (let i = 0; i < samples; i++) {
+        const base = off + i * 2 * channels;
+        left[i] = b.readInt16LE(base) / 32768;
+        right[i] = channels === 2 ? b.readInt16LE(base + 2) / 32768 : 0;
+      }
+      return { left, right, channels, sampleRate, bits };
     }
     off += size + (size & 1);
   }
   throw Error('missing data chunk');
 }
 
-function verifyWithHem(tmpRoot, hspFiles) {
-  if (!existsSync(HEM_BIN)) return { skipped: `HEM_BIN not found: ${HEM_BIN}` };
+export function verifyWithHem(tmpRoot, hspFiles, opts = {}) {
+  const hemBin = opts.hemBin || HEM_BIN;
+  const thresholds = { ...DEFAULT_HEM_THRESHOLDS, ...(opts.thresholds || {}) };
+  if (!existsSync(hemBin)) return { skipped: `HEM_BIN not found: ${hemBin}` };
   const sampleRoot = join(tmpRoot, 'samples');
   const sock = join(tmpRoot, 'd.sock');
   mkdirSync(sampleRoot, { recursive: true });
@@ -403,7 +547,7 @@ p.clip(p.pattern('test',{bars:2}).notes('probe',[{beat:0,dur:${durSec}*2,note:'c
 `;
     writeFileSync(songPath, song);
     const r = spawnSync(
-      HEM_BIN,
+      hemBin,
       ['render', songPath, '-o', wavPath, '--strict'],
       {
         env: {
@@ -417,39 +561,85 @@ p.clip(p.pattern('test',{bars:2}).notes('probe',[{beat:0,dur:${durSec}*2,note:'c
       },
     );
     if (r.status !== 0) {
-      throw Error(`${name}: ${r.error || r.stderr || r.stdout}`);
+      results.push({
+        fixture: item.fixture.id,
+        variant: item.variant.id,
+        ok: false,
+        error: `${name}: ${r.error || r.stderr || r.stdout}`.trim(),
+      });
+      continue;
     }
-    const wav = readWavMono48k(wavPath);
+    const wav = readWav48k(wavPath);
     const mirror = renderHsp48k(item.hsp, { side: 0, width: 0.65, noise: 0.0 });
-    const n = Math.min(wav.length, mirror.length);
+    const n = Math.min(wav.left.length, mirror.length);
     const refRms = rmsRange(item.fixture.left, 0, item.fixture.frames);
-    const wavRms = rmsRange(wav, 0, n);
+    const wavRms = rmsRange(wav.left, 0, n);
+    const rightRms = wav.channels === 2 ? rmsRange(wav.right, 0, n) : 0;
     const mirRms = rmsRange(mirror, 0, n);
-    const { env: envW } = envelope(wav.subarray(0, n), 96);
+    const { env: envW } = envelope(wav.left.subarray(0, n), 96);
     const { env: envM } = envelope(mirror.subarray(0, n), 96);
-    let sse = 0, refE = 0;
-    for (let i = 0; i < Math.min(envW.length, envM.length); i++) {
+    let rawSse = 0, rawRefE = 0, shapeSse = 0, shapeRefE = 0;
+    const nEnv = Math.min(envW.length, envM.length);
+    for (let i = 0; i < nEnv; i++) {
       const d = envW[i] - envM[i];
-      sse += d * d;
-      refE += envM[i] * envM[i];
+      rawSse += d * d;
+      rawRefE += envM[i] * envM[i];
+      const nw = wavRms > 0 ? envW[i] / wavRms : 0;
+      const nm = mirRms > 0 ? envM[i] / mirRms : 0;
+      const nd = nw - nm;
+      shapeSse += nd * nd;
+      shapeRefE += nm * nm;
     }
+    const hemOverMirrorRms = mirRms > 0 ? wavRms / mirRms : null;
+    const hemVsMirrorEnvNrmse = rawRefE > 0 ? Math.sqrt(rawSse / rawRefE) : null;
+    const hemVsMirrorShapeEnvNrmse = shapeRefE > 0 ? Math.sqrt(shapeSse / shapeRefE) : null;
+    const rightOverLeftRms = wavRms > 0 ? rightRms / wavRms : (rightRms > 0 ? Infinity : 0);
+    const frameDiff = Math.abs(wav.left.length - mirror.length);
+
+    const reasons = [];
+    if (frameDiff > thresholds.maxFrameDiff) reasons.push(`frameDiff=${frameDiff}>${thresholds.maxFrameDiff}`);
+    if (wavRms < thresholds.minHemRms) reasons.push(`hemRms=${wavRms.toExponential(2)}<${thresholds.minHemRms}`);
+    if (hemOverMirrorRms === null || hemOverMirrorRms < thresholds.minHemOverMirrorRms || hemOverMirrorRms > thresholds.maxHemOverMirrorRms) {
+      reasons.push(`hem/mirrorRMS=${fmt(hemOverMirrorRms, 3)} outside [${thresholds.minHemOverMirrorRms},${thresholds.maxHemOverMirrorRms}]`);
+    }
+    if (hemVsMirrorEnvNrmse === null || hemVsMirrorEnvNrmse > thresholds.maxRawEnvNrmse) {
+      reasons.push(`rawEnvNRMSE=${fmt(hemVsMirrorEnvNrmse, 4)}>${thresholds.maxRawEnvNrmse}`);
+    }
+    if (hemVsMirrorShapeEnvNrmse === null || hemVsMirrorShapeEnvNrmse > thresholds.maxShapeEnvNrmse) {
+      reasons.push(`shapeEnvNRMSE=${fmt(hemVsMirrorShapeEnvNrmse, 4)}>${thresholds.maxShapeEnvNrmse}`);
+    }
+    if (rightOverLeftRms > thresholds.maxRightOverLeftRms) {
+      reasons.push(`R/L=${fmt(rightOverLeftRms, 4)}>${thresholds.maxRightOverLeftRms}`);
+    }
+
     results.push({
       fixture: item.fixture.id,
       variant: item.variant.id,
-      ok: true,
-      frames: wav.length,
+      ok: reasons.length === 0,
+      error: reasons.length ? reasons.join('; ') : null,
+      frames: wav.left.length,
+      channels: wav.channels,
       hemRms: wavRms,
+      hemRightRms: rightRms,
       mirrorRms: mirRms,
-      hemOverRefRms: refRms > 0 ? wavRms / refRms : 0,
-      hemVsMirrorEnvNrmse: refE > 0 ? Math.sqrt(sse / refE) : 0,
+      hemOverRefRms: refRms > 0 ? wavRms / refRms : null,
+      hemOverMirrorRms,
+      hemVsMirrorEnvNrmse,
+      hemVsMirrorShapeEnvNrmse,
+      rightOverLeftRms,
     });
   }
-  return { skipped: null, results };
+  return { skipped: null, thresholds, results };
 }
 
 function fmt(v, digits = 2) {
   if (v === null || v === undefined || Number.isNaN(v)) return '—';
   return v.toFixed(digits);
+}
+
+function fmtInt(v) {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  return String(v);
 }
 
 function pcm16InterleavedF32(left, right) {
@@ -547,38 +737,38 @@ function main() {
     const byGroup = ['control', 'window', 'predictive', 'combined', 'adaptive'];
     const printKickSummary = () => {
       console.log('\n=== Kicks (sum across kick_classic, kick_fast, kick_sub_long, kick_multi) ===');
-      console.log('variant                group      births  postAtk  bassPost  switches  rmsCent  lagMs  envNRMSE  preRing  onsetMs  crestErrDb');
+      console.log('variant                group      births  postAtk  bassPost  switches  miss/eval  rmsCent  lagMs  envNRMSE  preRing  onsetMs  crestErrDb');
       for (const v of VARIANTS) {
-        const ks = rows.filter((r) => r.variant === v.id && r.kind === 'kick');
-        const sum = (k) => ks.reduce((a, b) => a + (b[k] || 0), 0);
-        const avg = (k) => ks.reduce((a, b) => a + (b[k] || 0), 0) / ks.length;
+        const s = summarizeKickRows(rows.filter((r) => r.variant === v.id && r.kind === 'kick'));
         console.log(
           `${v.id.padEnd(22)} ${v.group.padEnd(10)} ` +
-          `${String(sum('birthsTotal')).padStart(6)}  ` +
-          `${String(sum('birthsPostAttack')).padStart(7)}  ` +
-          `${String(sum('birthsBassPostAttack')).padStart(8)}  ` +
-          `${String(sum('kickFundamentalSwitches')).padStart(8)}  ` +
-          `${fmt(avg('pitchRmsCents'), 1).padStart(7)}  ` +
-          `${fmt(avg('glideBestLagMs'), 1).padStart(5)}  ` +
-          `${fmt(avg('envNrmseAttack'), 3).padStart(8)}  ` +
-          `${fmt(avg('preRingRatio'), 3).padStart(7)}  ` +
-          `${fmt(avg('onsetShiftMs'), 2).padStart(7)}  ` +
-          `${fmt(avg('peakCrestErrDb'), 2).padStart(10)}`,
+          `${fmtInt(s.birthsTotal).padStart(6)}  ` +
+          `${fmtInt(s.birthsPostAttack).padStart(7)}  ` +
+          `${fmtInt(s.birthsBassPostAttack).padStart(8)}  ` +
+          `${fmtInt(s.kickFundamentalSwitches).padStart(8)}  ` +
+          `${`${fmtInt(s.missingHops)}/${fmtInt(s.evalHops)}`.padStart(9)}  ` +
+          `${fmt(s.pitchRmsCents, 1).padStart(7)}  ` +
+          `${fmt(s.glideBestLagMs, 1).padStart(5)}  ` +
+          `${fmt(s.envNrmseAttack, 3).padStart(8)}  ` +
+          `${fmt(s.preRingRatio, 3).padStart(7)}  ` +
+          `${fmt(s.onsetShiftMs, 2).padStart(7)}  ` +
+          `${fmt(s.peakCrestErrDb, 2).padStart(10)}`,
         );
       }
     };
 
     const printPerKick = () => {
       console.log('\n=== Per-kick post-attack bass births & attack envelope NRMSE ===');
-      console.log('fixture         variant                births  bassPost  switches  rmsCent  envNRMSE  preRing  onsetMs');
+      console.log('fixture         variant                births  bassPost  switches  miss/eval  rmsCent  envNRMSE  preRing  onsetMs');
       for (const fxId of ['kick_classic', 'kick_fast', 'kick_sub_long', 'kick_multi']) {
         for (const v of VARIANTS) {
           const r = rows.find((x) => x.fixture === fxId && x.variant === v.id);
           console.log(
             `${fxId.padEnd(15)} ${v.id.padEnd(22)} ` +
-            `${String(r.birthsTotal).padStart(6)}  ` +
-            `${String(r.birthsBassPostAttack).padStart(8)}  ` +
-            `${String(r.kickFundamentalSwitches).padStart(8)}  ` +
+            `${fmtInt(r.birthsTotal).padStart(6)}  ` +
+            `${fmtInt(r.birthsBassPostAttack).padStart(8)}  ` +
+            `${fmtInt(r.kickFundamentalSwitches).padStart(8)}  ` +
+            `${`${fmtInt(r.missingHops)}/${fmtInt(r.evalHops)}`.padStart(9)}  ` +
             `${fmt(r.pitchRmsCents, 1).padStart(7)}  ` +
             `${fmt(r.envNrmseAttack, 3).padStart(8)}  ` +
             `${fmt(r.preRingRatio, 3).padStart(7)}  ` +
@@ -590,7 +780,7 @@ function main() {
 
     const printTones = () => {
       console.log('\n=== Steady tones, bass chord (55+73.4+110+220 Hz) & discrete step control ===');
-      console.log('variant                t55_c  t110_c  t440_c  vib_c  t55_b  t110_b  chord%  pair55_73%  chord_c  stepFL  step_c');
+      console.log('variant                t55_c  t110_c  t440_c  vib_c  t55_b  t110_b  chord%  chLow2%  chMiss  chord_c  stepFL  stepMiss  step_c');
       for (const v of VARIANTS) {
         const g = (id) => rows.find((r) => r.variant === v.id && r.fixture === id);
         const t55 = g('tone_55'), t110 = g('tone_110'), t440 = g('tone_440'), vib = g('tone_vibrato');
@@ -601,12 +791,14 @@ function main() {
           `${fmt(t110.pitchRmsCents, 2).padStart(6)}  ` +
           `${fmt(t440.pitchRmsCents, 2).padStart(6)}  ` +
           `${fmt(vib.pitchRmsCents, 1).padStart(5)}  ` +
-          `${String(t55.birthsPostAttack).padStart(5)}  ` +
-          `${String(t110.birthsPostAttack).padStart(6)}  ` +
+          `${fmtInt(t55.birthsPostAttack).padStart(5)}  ` +
+          `${fmtInt(t110.birthsPostAttack).padStart(6)}  ` +
           `${fmt(ch.chordDetectPct, 1).padStart(6)}  ` +
-          `${fmt(ch.lowPairDetectPct, 1).padStart(10)}  ` +
+          `${fmt(ch.lowPairDetectPct, 1).padStart(7)}  ` +
+          `${fmtInt(ch.missingHops).padStart(6)}  ` +
           `${fmt(ch.pitchMeanCents, 2).padStart(7)}  ` +
-          `${String(st.stepFalseLinks).padStart(6)}  ` +
+          `${fmtInt(st.stepFalseLinks).padStart(6)}  ` +
+          `${fmtInt(st.missingHops).padStart(8)}  ` +
           `${fmt(st.pitchRmsCents, 2).padStart(6)}`,
         );
       }
@@ -614,7 +806,7 @@ function main() {
 
     const printExtras = () => {
       console.log('\n=== Extra controls: pair_55_73, kick_plus_bass, bass_glide_up (and adaptive trigger frames) ===');
-      console.log('variant                pair%  pair_c  mixB  mixBP  mix_c  mixEnv  upB  upBP  up_c  upEnv  trig(k/ch/p/mix/up/st)');
+      console.log('variant                pair%  pMiss  pair_c  mixB  mixBP  mMiss  mix_c  mixEnv  upB  upBP  uMiss  up_c  upEnv  trig(k/ch/p/mix/up/st)');
       for (const v of VARIANTS) {
         const g = (id) => rows.find((r) => r.variant === v.id && r.fixture === id);
         const pr = g('pair_55_73'), mx = g('kick_plus_bass'), up = g('bass_glide_up');
@@ -629,13 +821,16 @@ function main() {
         console.log(
           `${v.id.padEnd(22)} ` +
           `${fmt(pr.lowPairDetectPct, 1).padStart(5)}  ` +
+          `${fmtInt(pr.missingHops).padStart(5)}  ` +
           `${fmt(pr.pitchMeanCents, 2).padStart(6)}  ` +
-          `${String(mx.birthsTotal).padStart(4)}  ` +
-          `${String(mx.birthsBassPostAttack).padStart(5)}  ` +
+          `${fmtInt(mx.birthsTotal).padStart(4)}  ` +
+          `${fmtInt(mx.birthsBassPostAttack).padStart(5)}  ` +
+          `${fmtInt(mx.missingHops).padStart(5)}  ` +
           `${fmt(mx.pitchRmsCents, 1).padStart(5)}  ` +
           `${fmt(mx.envNrmseAttack, 3).padStart(6)}  ` +
-          `${String(up.birthsTotal).padStart(3)}  ` +
-          `${String(up.birthsBassPostAttack).padStart(4)}  ` +
+          `${fmtInt(up.birthsTotal).padStart(3)}  ` +
+          `${fmtInt(up.birthsBassPostAttack).padStart(4)}  ` +
+          `${fmtInt(up.missingHops).padStart(5)}  ` +
           `${fmt(up.pitchRmsCents, 1).padStart(4)}  ` +
           `${fmt(up.envNrmseAttack, 3).padStart(5)}  ` +
           tr,
@@ -648,6 +843,13 @@ function main() {
     printTones();
     printExtras();
 
+    const completenessErrors = checkRowCompleteness(rows);
+    if (completenessErrors.length) {
+      console.error('\nFAIL: incomplete/all-miss rows:');
+      for (const e of completenessErrors) console.error(`  - ${e}`);
+      process.exitCode = 1;
+    }
+
     // End-to-end HEM_BIN verification
     const hemCheck = process.env.SKIP_HEM ? { skipped: 'SKIP_HEM=1' } : verifyWithHem(tmpRoot, hemTargets);
     console.log('\n=== Real HEM_BIN HSP1 render check ===');
@@ -656,11 +858,14 @@ function main() {
     } else {
       for (const res of hemCheck.results) {
         if (!res.ok) {
-          console.log(`FAIL ${res.fixture} ${res.variant}: ${res.error}`);
+          console.log(`FAIL ${res.fixture.padEnd(13)} ${res.variant.padEnd(18)} ${res.error}`);
+          process.exitCode = 1;
         } else {
           console.log(
             `OK   ${res.fixture.padEnd(13)} ${res.variant.padEnd(18)} frames=${res.frames} ` +
-            `hem/refRMS=${fmt(res.hemOverRefRms, 3)} hemVsMirrorEnvNRMSE=${fmt(res.hemVsMirrorEnvNrmse, 4)}`,
+            `hem/refRMS=${fmt(res.hemOverRefRms, 3)} hem/mirRMS=${fmt(res.hemOverMirrorRms, 3)} ` +
+            `rawEnvNRMSE=${fmt(res.hemVsMirrorEnvNrmse, 4)} shapeEnvNRMSE=${fmt(res.hemVsMirrorShapeEnvNrmse, 4)} ` +
+            `R/L=${fmt(res.rightOverLeftRms, 4)}`,
           );
         }
       }
@@ -671,13 +876,14 @@ function main() {
       variants: VARIANTS,
       baselinePartialsByteIdentical,
       groups: byGroup,
+      completenessErrors,
       rows,
       hemCheck,
     };
-    if (process.env.OUT_JSON) writeFileSync(process.env.OUT_JSON, JSON.stringify(outJson, null, 2) + '\n');
+    if (process.env.OUT_JSON) writeReportExclusive(process.env.OUT_JSON, JSON.stringify(outJson, null, 2) + '\n');
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 }
 
-main();
+if (import.meta.main) main();
