@@ -193,31 +193,41 @@ fn event_velocity(gain: f32) -> f64 {
     (gain as f64).clamp(0.0, 1.0)
 }
 
-fn zone_matches(z: &Zone, midi: f64, vel: f64) -> bool {
-    midi >= z.low as f64 && midi <= z.high as f64 && vel >= z.min_velocity && vel <= z.max_velocity
+fn zone_matches(z: &Zone, midi: f64, vel: f64, sfz: bool) -> bool {
+    if midi < z.low as f64 || midi > z.high as f64 {
+        return false;
+    }
+    if sfz {
+        vel >= z.min_velocity && vel <= z.max_velocity
+    } else {
+        // Event.gain is stored as f32, so match continuous WAV bounds at f32 precision.
+        let vel = vel as f32;
+        vel >= z.min_velocity as f32 && vel <= z.max_velocity as f32
+    }
 }
 
 fn select_zone<'a>(
     zones: &'a [Zone],
     midi: f64,
     vel: f64,
+    sfz: bool,
     rr_counts: &mut HashMap<(i32, u64), usize>,
 ) -> Option<&'a Zone> {
-    let first = zones.iter().find(|z| zone_matches(z, midi, vel))?;
+    let first = zones.iter().find(|z| zone_matches(z, midi, vel, sfz))?;
     if first.round_robin == 0 {
         return Some(first);
     }
     let group = first.round_robin;
     let count = zones
         .iter()
-        .filter(|z| z.round_robin == group && zone_matches(z, midi, vel))
+        .filter(|z| z.round_robin == group && zone_matches(z, midi, vel, sfz))
         .count();
     let slot = rr_counts.entry((midi as i32, group)).or_insert(0);
     let pick = *slot % count;
     *slot = slot.wrapping_add(1);
     zones
         .iter()
-        .filter(|z| z.round_robin == group && zone_matches(z, midi, vel))
+        .filter(|z| z.round_robin == group && zone_matches(z, midi, vel, sfz))
         .nth(pick)
 }
 
@@ -396,7 +406,7 @@ fn play(
         } else {
             vel
         };
-        let Some(z) = select_zone(&s.zones, midi, vel, &mut rr_counts) else {
+        let Some(z) = select_zone(&s.zones, midi, vel, sfz, &mut rr_counts) else {
             continue;
         };
         let gate = ev.length as usize;
@@ -979,41 +989,199 @@ mod tests {
         ];
         let mut rr = HashMap::new();
         assert_eq!(
-            select_zone(&zones, 60.0, event_velocity(-0.2), &mut rr)
+            select_zone(&zones, 60.0, event_velocity(-0.2), false, &mut rr)
                 .unwrap()
                 .file,
             "soft"
         );
         assert_eq!(
-            select_zone(&zones, 60.0, event_velocity(0.5), &mut rr)
+            select_zone(&zones, 60.0, event_velocity(0.5), false, &mut rr)
                 .unwrap()
                 .file,
             "soft"
         );
         assert_eq!(
-            select_zone(&zones, 60.0, event_velocity(0.51), &mut rr)
+            select_zone(&zones, 60.0, event_velocity(0.51), false, &mut rr)
                 .unwrap()
                 .file,
             "hard"
         );
         assert_eq!(
-            select_zone(&zones, 60.0, event_velocity(1.8), &mut rr)
+            select_zone(&zones, 60.0, event_velocity(1.8), false, &mut rr)
                 .unwrap()
                 .file,
             "hard"
         );
 
         let narrow = [zone("mid", 60, 60, 0.4, 0.6, 0)];
-        assert!(select_zone(&narrow, 60.0, 0.39, &mut rr).is_none());
+        assert!(select_zone(&narrow, 60.0, 0.39, false, &mut rr).is_none());
         assert_eq!(
-            select_zone(&narrow, 60.0, 0.4, &mut rr).unwrap().file,
+            select_zone(&narrow, 60.0, 0.4, false, &mut rr)
+                .unwrap()
+                .file,
             "mid"
         );
         assert_eq!(
-            select_zone(&narrow, 60.0, 0.6, &mut rr).unwrap().file,
+            select_zone(&narrow, 60.0, 0.6, false, &mut rr)
+                .unwrap()
+                .file,
             "mid"
         );
-        assert!(select_zone(&narrow, 60.0, 0.61, &mut rr).is_none());
+        assert!(select_zone(&narrow, 60.0, 0.61, false, &mut rr).is_none());
+    }
+
+    #[test]
+    fn velocity_endpoints_align_with_f32_gain_and_preserve_sfz_and_gaps() {
+        let prev_f32 = |x: f32| f32::from_bits(x.to_bits() - 1);
+        let next_f32 = |x: f32| f32::from_bits(x.to_bits() + 1);
+        let quantize_sfz = |g: f32| (event_velocity(g) * 127.0).round().max(1.0) / 127.0;
+
+        let mut rr = HashMap::new();
+        for v in 1..=127u8 {
+            let exact = v as f64 / 127.0;
+            let gain = exact as f32;
+            let single = [zone("hit", 60, 60, exact, exact, 0)];
+            assert_eq!(
+                select_zone(&single, 60.0, quantize_sfz(gain), true, &mut rr)
+                    .unwrap()
+                    .file,
+                "hit"
+            );
+            assert_eq!(
+                select_zone(&single, 60.0, event_velocity(gain), false, &mut rr)
+                    .unwrap()
+                    .file,
+                "hit"
+            );
+            assert!(
+                select_zone(&single, 60.0, event_velocity(prev_f32(gain)), false, &mut rr)
+                    .is_none()
+            );
+            if v < 127 {
+                assert!(
+                    select_zone(&single, 60.0, event_velocity(next_f32(gain)), false, &mut rr)
+                        .is_none()
+                );
+            }
+        }
+
+        // Strict f64 MIDI bounds 63/127 and 64/127 match exact f32-narrowed event gains while
+        // keeping adjacent f32 values and the real (63/127, 64/127) gap cleanly separated.
+        let v63 = (63.0 / 127.0) as f32;
+        let v64 = (64.0 / 127.0) as f32;
+        let v_gap = (63.6 / 127.0) as f32;
+        let strict_split = [
+            zone("soft", 60, 60, 1.0 / 127.0, 63.0 / 127.0, 0),
+            zone("hard", 60, 60, 64.0 / 127.0, 1.0, 0),
+        ];
+        assert_eq!(
+            select_zone(&strict_split, 60.0, event_velocity(prev_f32(v63)), false, &mut rr)
+                .unwrap()
+                .file,
+            "soft"
+        );
+        assert_eq!(
+            select_zone(&strict_split, 60.0, event_velocity(v63), false, &mut rr)
+                .unwrap()
+                .file,
+            "soft"
+        );
+        assert!(
+            select_zone(&strict_split, 60.0, event_velocity(next_f32(v63)), false, &mut rr)
+                .is_none()
+        );
+        assert!(
+            select_zone(&strict_split, 60.0, event_velocity(v_gap), false, &mut rr).is_none()
+        );
+        assert!(
+            select_zone(&strict_split, 60.0, event_velocity(prev_f32(v64)), false, &mut rr)
+                .is_none()
+        );
+        assert_eq!(
+            select_zone(&strict_split, 60.0, event_velocity(v64), false, &mut rr)
+                .unwrap()
+                .file,
+            "hard"
+        );
+        assert_eq!(
+            select_zone(&strict_split, 60.0, event_velocity(next_f32(v64)), false, &mut rr)
+                .unwrap()
+                .file,
+            "hard"
+        );
+        // SFZ still rounds 63.6/127 -> 64/127 against exact f64 MIDI bounds.
+        assert_eq!(
+            select_zone(&strict_split, 60.0, quantize_sfz(v_gap), true, &mut rr)
+                .unwrap()
+                .file,
+            "hard"
+        );
+
+        // Adjacent f32 zones partition without overlap or false match across one ULP.
+        let v63_next = next_f32(v63);
+        let adjacent = [
+            zone("lo", 60, 60, 0.0, 63.0 / 127.0, 0),
+            zone("hi", 60, 60, v63_next as f64, 1.0, 0),
+        ];
+        assert_eq!(
+            select_zone(&adjacent, 60.0, event_velocity(v63), false, &mut rr)
+                .unwrap()
+                .file,
+            "lo"
+        );
+        assert_eq!(
+            select_zone(&adjacent, 60.0, event_velocity(v63_next), false, &mut rr)
+                .unwrap()
+                .file,
+            "hi"
+        );
+        // A zone strictly at the adjacent f32 value must not match v63.
+        let only_prev = [zone("prev", 60, 60, prev_f32(v63) as f64, prev_f32(v63) as f64, 0)];
+        let only_next = [zone("next", 60, 60, v63_next as f64, v63_next as f64, 0)];
+        assert!(select_zone(&only_prev, 60.0, event_velocity(v63), false, &mut rr).is_none());
+        assert!(select_zone(&only_next, 60.0, event_velocity(v63), false, &mut rr).is_none());
+
+        // Round-robin cycles cleanly at exact 63/127 and 64/127 boundaries without advancing on gaps.
+        let rr_zones = [
+            zone("s1", 60, 60, 1.0 / 127.0, 63.0 / 127.0, 1),
+            zone("s2", 60, 60, 1.0 / 127.0, 63.0 / 127.0, 1),
+            zone("h1", 60, 60, 64.0 / 127.0, 1.0, 2),
+            zone("h2", 60, 60, 64.0 / 127.0, 1.0, 2),
+        ];
+        let mut rr_state = HashMap::new();
+        assert_eq!(
+            select_zone(&rr_zones, 60.0, event_velocity(v63), false, &mut rr_state)
+                .unwrap()
+                .file,
+            "s1"
+        );
+        assert!(
+            select_zone(&rr_zones, 60.0, event_velocity(v_gap), false, &mut rr_state).is_none()
+        );
+        assert_eq!(
+            select_zone(&rr_zones, 60.0, event_velocity(v63), false, &mut rr_state)
+                .unwrap()
+                .file,
+            "s2"
+        );
+        assert_eq!(
+            select_zone(&rr_zones, 60.0, event_velocity(v64), false, &mut rr_state)
+                .unwrap()
+                .file,
+            "h1"
+        );
+        assert_eq!(
+            select_zone(&rr_zones, 60.0, quantize_sfz(v_gap), true, &mut rr_state)
+                .unwrap()
+                .file,
+            "h2"
+        );
+        assert_eq!(
+            select_zone(&rr_zones, 60.0, event_velocity(v64), false, &mut rr_state)
+                .unwrap()
+                .file,
+            "h1"
+        );
     }
 
     #[test]
@@ -1026,7 +1194,7 @@ mod tests {
         let mut rr = HashMap::new();
         for _ in 0..4 {
             assert_eq!(
-                select_zone(&zones, 60.0, 0.8, &mut rr).unwrap().file,
+                select_zone(&zones, 60.0, 0.8, false, &mut rr).unwrap().file,
                 "first"
             );
         }
@@ -1328,15 +1496,32 @@ mod tests {
             zone("a2", 0, 127, 0.0, 1.0, 1),
         ];
         let mut rr = HashMap::new();
-        assert_eq!(select_zone(&zones, 60.0, 0.8, &mut rr).unwrap().file, "a1");
-        assert_eq!(select_zone(&zones, 62.0, 0.8, &mut rr).unwrap().file, "a1");
-        assert_eq!(select_zone(&zones, 60.0, 0.8, &mut rr).unwrap().file, "a2");
-        assert_eq!(select_zone(&zones, 60.0, 0.8, &mut rr).unwrap().file, "a1");
-        assert_eq!(select_zone(&zones, 62.0, 0.8, &mut rr).unwrap().file, "a2");
+        assert_eq!(
+            select_zone(&zones, 60.0, 0.8, false, &mut rr).unwrap().file,
+            "a1"
+        );
+        assert_eq!(
+            select_zone(&zones, 62.0, 0.8, false, &mut rr).unwrap().file,
+            "a1"
+        );
+        assert_eq!(
+            select_zone(&zones, 60.0, 0.8, false, &mut rr).unwrap().file,
+            "a2"
+        );
+        assert_eq!(
+            select_zone(&zones, 60.0, 0.8, false, &mut rr).unwrap().file,
+            "a1"
+        );
+        assert_eq!(
+            select_zone(&zones, 62.0, 0.8, false, &mut rr).unwrap().file,
+            "a2"
+        );
 
         let mut rr_ch2 = HashMap::new();
         assert_eq!(
-            select_zone(&zones, 60.0, 0.8, &mut rr_ch2).unwrap().file,
+            select_zone(&zones, 60.0, 0.8, false, &mut rr_ch2)
+                .unwrap()
+                .file,
             "a1"
         );
 
@@ -1348,31 +1533,31 @@ mod tests {
         ];
         let mut rr_groups = HashMap::new();
         assert_eq!(
-            select_zone(&vel_groups, 60.0, 0.3, &mut rr_groups)
+            select_zone(&vel_groups, 60.0, 0.3, false, &mut rr_groups)
                 .unwrap()
                 .file,
             "s1"
         );
         assert_eq!(
-            select_zone(&vel_groups, 60.0, 0.9, &mut rr_groups)
+            select_zone(&vel_groups, 60.0, 0.9, false, &mut rr_groups)
                 .unwrap()
                 .file,
             "h1"
         );
         assert_eq!(
-            select_zone(&vel_groups, 60.0, 0.3, &mut rr_groups)
+            select_zone(&vel_groups, 60.0, 0.3, false, &mut rr_groups)
                 .unwrap()
                 .file,
             "s2"
         );
         assert_eq!(
-            select_zone(&vel_groups, 60.0, 0.9, &mut rr_groups)
+            select_zone(&vel_groups, 60.0, 0.9, false, &mut rr_groups)
                 .unwrap()
                 .file,
             "h2"
         );
         assert_eq!(
-            select_zone(&vel_groups, 60.0, 0.3, &mut rr_groups)
+            select_zone(&vel_groups, 60.0, 0.3, false, &mut rr_groups)
                 .unwrap()
                 .file,
             "s1"

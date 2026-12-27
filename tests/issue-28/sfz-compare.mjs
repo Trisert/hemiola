@@ -385,7 +385,7 @@ const report = {
   checks: {},
   findings: [
     'No alternate native SFZ playback backend (SfzPlayer) exists on base 8d1ce19; both SFZ and explicit WAV zones share rust/src/render_plan/sampler.rs::play().',
-    'The only playback divergence between sfz=true and sfz=false in sampler.rs is MIDI velocity quantization: (vel * 127).round().max(1) / 127 vs continuous f32-narrowed event gain (render_plan.rs:782 casts gain as f32, so 63/127 rounds up above f64 63/127 and 64/127 rounds down below f64 64/127).',
+    'The only playback divergence between sfz=true and sfz=false in sampler.rs is MIDI velocity quantization: (vel * 127).round().max(1) / 127 vs continuous f32-precision event gain; continuous WAV zone endpoints are aligned to f32 precision to match Event.gain (render_plan.rs:782), so exact f64 63/127 and 64/127 endpoints are audible while SFZ preserves exact f64 MIDI handling and real gaps (e.g. 63.6/127) still drop on zones.',
     'hem_sfz (engine/acoustic.blood) emits only root, lokey, hikey, lovel, hivel, seq_length, seq_position, volumeDb, and samplePath; loop_mode, loop_start, loop_end, and pingPong are not exported by hem_sfz or consumed by acoustic.rs.',
   ],
 };
@@ -582,10 +582,10 @@ try {
       ].join('\n');
       fs.writeFileSync(path.join(samplesDir, 'vel/vel.sfz'), sfzText);
 
-      // shared/daw.js .notes() preserves full f64 precision, but rust/src/render_plan.rs:782 narrows
-      // Event.gain to f32: f32(63/127) > f64(63/127) and f32(64/127) < f64(64/127).
-      // Use f32-matched boundary bounds for exact parity at 63/127 and 64/127, and verify strict
-      // f64 bounds separately for both interior parity and the boundary drop.
+      // shared/daw.js .notes() preserves full f64 precision, and rust/src/render_plan.rs:782 narrows
+      // Event.gain to f32. Continuous WAV zones align endpoint matching to f32 precision (#35), so
+      // both f32-matched and strict f64 63/127 and 64/127 bounds produce audible parity with SFZ,
+      // while SFZ keeps exact f64 MIDI handling and real gaps (e.g. 63.6/127) remain silent on zones.
       const quantizedNotes = [
         { beat: 0.0, dur: 0.25, note: 'c4', vel: 63 / 127 },
         { beat: 0.5, dur: 0.25, note: 'c4', vel: 64 / 127 },
@@ -626,8 +626,8 @@ try {
       assert.equal(dominantFreq(zoneExact.mono, 240, 2400, [250, 750]).freq, 250);
       assert.equal(dominantFreq(zoneExact.mono, 12000 + 240, 2400, [250, 750]).freq, 750);
 
-      // Strict f64 bounds (matching acoustic.rs lo/127, hi/127) drop exact 63/127 and 64/127
-      // because Event.gain is narrowed to f32 in render_plan.rs:782; interior MIDI steps match.
+      // Strict f64 bounds (matching acoustic.rs lo/127, hi/127) must match exact 63/127, 64/127,
+      // and 1.0 audibly at <= 1 LSB parity with SFZ after aligning continuous endpoints to f32 (#35).
       const strictBoundary = runHemRender({
         tmpDir: tmpRoot,
         samplesDir,
@@ -635,12 +635,16 @@ try {
         script: makeDawSong({ title: 'vel-zones-strict-boundary', sampler: { zones: zonesCfgStrict }, notes: quantizedNotes }),
       });
       assert.equal(strictBoundary.ok, true, strictBoundary.stderr);
-      const strictDrop63 = segmentRms(strictBoundary.mono, 240, 2400);
-      const strictDrop64 = segmentRms(strictBoundary.mono, 12000 + 240, 2400);
-      const strictKeep127 = segmentRms(strictBoundary.mono, 24000 + 240, 2400);
-      assert.equal(strictDrop63, 0, `expected f32 narrowing to drop 63/127 against f64 maxVelocity (rms=${strictDrop63})`);
-      assert.equal(strictDrop64, 0, `expected f32 narrowing to drop 64/127 against f64 minVelocity (rms=${strictDrop64})`);
-      assert.ok(strictKeep127 > 0.01, `vel=1.0 should remain audible on strict f64 zones (rms=${strictKeep127})`);
+      const strictBoundaryDiff = comparePcm16(sfzExact.pcm, strictBoundary.pcm);
+      assert.ok(strictBoundaryDiff.maxLsb <= 1, `expected strict f64 boundary SFZ vs zones <= 1 LSB, got ${strictBoundaryDiff.maxLsb}`);
+      const strictRms63 = segmentRms(strictBoundary.mono, 240, 2400);
+      const strictRms64 = segmentRms(strictBoundary.mono, 12000 + 240, 2400);
+      const strictRms127 = segmentRms(strictBoundary.mono, 24000 + 240, 2400);
+      assert.ok(strictRms63 > 0.01, `strict f64 zones should play vel=63/127 at frame 240 (rms=${strictRms63})`);
+      assert.ok(strictRms64 > 0.01, `strict f64 zones should play vel=64/127 at frame 12240 (rms=${strictRms64})`);
+      assert.ok(strictRms127 > 0.01, `vel=1.0 should remain audible on strict f64 zones (rms=${strictRms127})`);
+      assert.equal(dominantFreq(strictBoundary.mono, 240, 2400, [250, 750]).freq, 250);
+      assert.equal(dominantFreq(strictBoundary.mono, 12000 + 240, 2400, [250, 750]).freq, 750);
 
       const interiorNotes = [
         { beat: 0.0, dur: 0.25, note: 'c4', vel: 62 / 127 },
@@ -678,7 +682,7 @@ try {
         samplesDir,
         name: 'vel_zones_gap',
         allowSilence: true,
-        script: makeDawSong({ title: 'vel-zones-gap', sampler: { zones: zonesCfgF32 }, notes: gapNote }),
+        script: makeDawSong({ title: 'vel-zones-gap', sampler: { zones: zonesCfgStrict }, notes: gapNote }),
       });
       assert.equal(sfzGap.ok, true, sfzGap.stderr);
       assert.equal(zoneGap.ok, true, zoneGap.stderr);
@@ -690,7 +694,8 @@ try {
       return {
         exactQuantizedDiff: exactDiff,
         zonesF32BoundaryRms: { v63: round(zoneRms63, 6), v64: round(zoneRms64, 6) },
-        strictF64BoundaryDropRms: { v63: round(strictDrop63, 6), v64: round(strictDrop64, 6), v127: round(strictKeep127, 6) },
+        strictF64BoundaryDiff: strictBoundaryDiff,
+        strictF64BoundaryParityRms: { v63: round(strictRms63, 6), v64: round(strictRms64, 6), v127: round(strictRms127, 6) },
         interiorStrictDiff: interiorDiff,
         gapVelocity: round(63.6 / 127, 6),
         sfzGapRms: round(sfzGapRms, 6),
