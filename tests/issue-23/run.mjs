@@ -105,6 +105,13 @@ try {
   assert.equal(stLong.memory.offlinePcmBytes, 0);
   assert.equal(offLong.synthesisStreaming, false);
   assert.equal(bloodLong.synthesisStreaming, false);
+  if (process.platform === "linux" && LONG_SEC >= 60 && SHORT_SEC <= 5 && BLOCK_FRAMES === 1024) {
+    const peaks = [stShort, stLong, offLong].map(r => r.memory.vmHwmKiB);
+    assert.ok(peaks.every(n => Number.isFinite(n) && n > 0), "missing Linux peak RSS");
+    const pcmKiB = offLong.memory.offlinePcmBytes / 1024;
+    assert.ok(peaks[1] - peaks[0] < pcmKiB / 2, `stream RSS growth: ${peaks}`);
+    assert.ok(peaks[2] - peaks[1] > pcmKiB / 2, `offline RSS gap: ${peaks}`);
+  }
   assert.ok(
     stLong.memory.dspStateBytes === stShort.memory.dspStateBytes,
     "stateful DSP state memory must stay constant with duration"

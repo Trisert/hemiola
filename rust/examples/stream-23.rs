@@ -459,8 +459,9 @@ impl Hmp2Plan {
                 || length == 0
                 || channel as usize >= ch_count
                 || (preset_override != u16::MAX && preset_override > 15)
-                || !freq.is_finite()
-                || !gain.is_finite()
+                || !(0.0..=24000.0).contains(&freq)
+                || !(0.0..=1.25).contains(&gain)
+                || buf[p+24..p+32].iter().any(|&v| v != 0)
             {
                 return Err(StreamError::InvalidPlan(format!("invalid event {i}")));
             }
@@ -490,7 +491,21 @@ impl Hmp2Plan {
             let target = rd_u16(buf, p + 12);
             let param = buf[p + 14];
             let curve = buf[p + 15];
-            if frame >= frames || param > 18 || curve > 2 || !value.is_finite() {
+            let valid_value = match param {
+                0 | 11 | 18 => (0.0..=2.0).contains(&value),
+                1 => (-1.0..=1.0).contains(&value),
+                2 => value == 0.0 || (20.0..=20000.0).contains(&value),
+                3..=10 | 14 => (0.0..=1.0).contains(&value),
+                12 | 13 => (0.0..=1.5).contains(&value),
+                15 => (0.2..=8.0).contains(&value),
+                16 => (20.0..=1300.0).contains(&value),
+                17 => (0.0..=0.82).contains(&value),
+                _ => false,
+            };
+            if frame >= frames || !valid_value || curve > 2
+                || (target == u16::MAX) != (param >= 11)
+                || (curve == 1 && (!matches!(param, 2 | 15 | 16) || (ramp > 0 && value <= 0.0)))
+            {
                 return Err(StreamError::InvalidPlan(format!("invalid automation point {i}")));
             }
             if target != u16::MAX && target as usize >= ch_count {
@@ -2291,6 +2306,8 @@ impl StreamingWavWriter {
         self.writer
             .flush()
             .map_err(|e| StreamError::Io(format!("flush WAV: {e}")))?;
+        self.writer.get_ref().sync_all()
+            .map_err(|e| StreamError::Io(format!("sync WAV: {e}")))?;
         drop(self.writer);
         fs::rename(&self.guard.path, &self.dest).map_err(|e| {
             StreamError::Io(format!(
@@ -2377,7 +2394,6 @@ struct DiffStats {
     rms_diff: f64,
     mismatched_samples: usize,
     peak_a: f32,
-    peak_b: f32,
 }
 
 fn diff_f32(a: &[f32], b: &[f32]) -> Result<DiffStats, StreamError> {
@@ -2392,10 +2408,8 @@ fn diff_f32(a: &[f32], b: &[f32]) -> Result<DiffStats, StreamError> {
     let mut sum_sq = 0.0f64;
     let mut mismatched = 0usize;
     let mut peak_a = 0.0f32;
-    let mut peak_b = 0.0f32;
     for (&x, &y) in a.iter().zip(b.iter()) {
         peak_a = peak_a.max(x.abs());
-        peak_b = peak_b.max(y.abs());
         let d = (x - y).abs();
         if d > max_abs {
             max_abs = d;
@@ -2410,7 +2424,6 @@ fn diff_f32(a: &[f32], b: &[f32]) -> Result<DiffStats, StreamError> {
         rms_diff: (sum_sq / a.len().max(1) as f64).sqrt(),
         mismatched_samples: mismatched,
         peak_a,
-        peak_b,
     })
 }
 
@@ -2899,8 +2912,27 @@ fn run_verify() -> Result<Value, StreamError> {
     }
 
     // 7. Reject sample-plane HMP2 cleanly (never silently drop).
+    let valid = make_long_benchmark_plan(2.0, false)?;
+    Hmp2Plan::parse(&valid)?;
+    let ev = 96 + 64 * rd_u16(&valid, 20) as usize;
+    let au = ev + 32 * rd_u32(&valid, 24) as usize;
+    for (offset, bytes) in [
+        (ev + 8, 24001f32.to_le_bytes().to_vec()),
+        (ev + 12, 1.26f32.to_le_bytes().to_vec()),
+        (ev + 24, vec![1]),
+        (au + 12, vec![255, 255]),
+        (au + 15, vec![1]),
+        (au + 8, 1.1f32.to_le_bytes().to_vec()),
+    ] {
+        let mut bad = valid.clone();
+        bad[offset..offset+bytes.len()].copy_from_slice(&bytes);
+        if Hmp2Plan::parse(&bad).is_ok() {
+            return Err(StreamError::Verify(format!("accepted invalid field at {offset}")));
+        }
+    }
     let mut plane_hdr = hmp2_bytes.clone();
-    put_u16(&mut plane_hdr, 6, rd_u16(&plane_hdr, 6) | 4);
+    let flags = rd_u16(&plane_hdr, 6) | 4;
+    put_u16(&mut plane_hdr, 6, flags);
     let rejected_planes = matches!(Hmp2Plan::parse(&plane_hdr), Err(StreamError::Unsupported(_)));
     if !rejected_planes {
         return Err(StreamError::Verify("expected Unsupported error for sample planes".into()));

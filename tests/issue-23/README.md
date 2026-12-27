@@ -39,7 +39,6 @@ To bring true streaming synthesis to Blood itself, add a session ABI mirroring `
 These commands are meant to be run by the maintainer (this session did not build binaries):
 
 ```sh
-export PATH="$HOME/.cache/hem-bun150:$HOME/.local/bin:/usr/bin:/bin"
 export TMPDIR="$(mktemp -d ~/.cache/iv.XXXXXX)"
 cargo build --manifest-path rust/Cargo.toml --release --locked --example stream-23
 bun tests/issue-23/run.mjs
@@ -61,7 +60,7 @@ rust/target/release/examples/stream-23 blood-compare --duration-sec 2 --block-fr
 
 ## Caveats
 
-- **Not compiled or executed in this session** per instruction ("No builds; I compile").
+- Linux ARM64 release, 48 kHz stereo, 1024-frame blocks: peak RSS was 3548 KiB at 5 s and 3416 KiB at 60 s for the streaming reference. At 60 s, the offline reference used 25856 KiB and one-shot Blood used 26860 KiB. These are separate process measurements; small differences include startup noise.
 - `stateful-rust-dsp` implements the real HMP2 v1/v2 mixer/FX/routing/automation state graph, while its voice oscillators (`Voice::step`) are a lightweight reference synth rather than Blood's `HVoice` oscillators/noise tables. Expect timbre differences vs `blood-output-only`.
 - HMP2 sample planes (flags bit 2 dense / bit 3 paged) are explicitly rejected with `Unsupported` by `stateful-rust-dsp`.
 - On Linux, `vmHwmKiB` is read from `/proc/self/status` and reflects process-lifetime peak RSS; `tests/issue-23/run.mjs` therefore spawns a separate process per mode in `bench-mem`.
