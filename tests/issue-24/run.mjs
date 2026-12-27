@@ -1,6 +1,10 @@
-// Bun-only measurement harness for Issue #24:
+// Bun-only experimental measurement harness for Issue #24:
 // Incremental caching of independent nested bus subgraphs with shared sends and sidechain keys.
-// Labels real Blood WASM execution vs simulated subgraph DAG cache boundaries explicitly.
+//
+// Scope: experiment (tests/issue-24 only; no production Rust/Blood subgraph cache exists on this branch).
+// Requires real Blood WASM exporting render_events + render_project + render_staged and a real HEM_BIN.
+// Explicitly separates real shared/daw.js -> Rust `hem pack --strict` -> Blood WASM execution
+// (including staged premaster capture/replay parity) from the JS-simulated 17-node DAG cache.
 
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -12,7 +16,7 @@ import { packHmp2, renderHmp2, validateHmp2 } from "../../lib/hmp2.mjs";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
 const SR = 48000;
-const FRAMES = Number(process.env.ISSUE24_FRAMES ?? "12000"); // 0.25 s synthetic fixture
+const FRAMES = Number(process.env.ISSUE24_FRAMES ?? "12000"); // 0.25 s synthetic fixture for JS sim
 const HMP2_WASM = process.env.HMP2_WASM ?? path.join(ROOT, "engine/engine.wasm");
 const HEM_BIN = process.env.HEM_BIN ?? "";
 
@@ -21,7 +25,7 @@ assert.ok(Number.isInteger(FRAMES) && FRAMES >= 1024 && FRAMES <= 96000, "ISSUE2
 const tmpBase = process.env.TMPDIR || os.tmpdir();
 const workDir = fs.mkdtempSync(path.join(tmpBase, "hem-i24-"));
 
-// ---------- DSP primitives mirroring engine/routes.blood & engine/mix.blood ----------
+// ---------- Helpers ----------
 const clamp = (x, lo, hi) => (Number.isFinite(x) ? Math.max(lo, Math.min(hi, x)) : lo);
 const tanh7 = (x) => {
   if (x >= 3.5) return 1;
@@ -36,7 +40,140 @@ const hashBuf = (a, b) => {
   if (b) h.update(Buffer.from(b.buffer, b.byteOffset, b.byteLength));
   return h.digest("hex").slice(0, 16);
 };
+const isAudible = (ch, hasSolo) => !ch.mute && (!hasSolo || Boolean(ch.solo));
 
+function comparePcm(a, b) {
+  assert.equal(a.length, b.length, `PCM length mismatch: ${a.length} vs ${b.length}`);
+  let maxAbsDiff = 0, mismatched = 0, sq = 0;
+  for (let i = 0; i < a.length; i++) {
+    const d = Math.abs(a[i] - b[i]);
+    if (d > 0) mismatched++;
+    if (d > maxAbsDiff) maxAbsDiff = d;
+    sq += d * d;
+  }
+  return { maxAbsDiff, mismatchedSamples: mismatched, rmsDiff: Math.sqrt(sq / Math.max(1, a.length)) };
+}
+
+function renderStagedHmp2(wasm, packed, { mode, premaster = null, stem = -1, sampleRate = SR }) {
+  const b = Buffer.from(packed);
+  assert.equal(validateHmp2(b), 0, "renderStagedHmp2 input must validate");
+  assert.ok(mode === 0 || mode === 1 || mode === 2, `invalid render_staged mode ${mode}`);
+  const frames = b.readUInt32LE(12);
+  const channels = b.readUInt16LE(20);
+  assert.ok(Number.isInteger(stem) && stem >= -1 && stem < channels, "stem out of range");
+  const samples = frames * 2;
+  const outLen = mode === 0 ? samples : samples * 2;
+  if (mode === 2) {
+    assert.ok(premaster instanceof Float32Array && premaster.length === samples, "mode=2 requires premaster Float32Array");
+  }
+  const memory = wasm.memory;
+  const bp = wasm.blood_alloc(b.length, 16);
+  const op = wasm.blood_alloc(outLen * 4, 16);
+  assert.ok(bp && op, "WASM allocation failed");
+  try {
+    new Uint8Array(memory.buffer, bp, b.length).set(b);
+    if (mode === 2) {
+      new Float32Array(memory.buffer, op + samples * 4, samples).set(premaster);
+    }
+    const code = wasm.render_staged(bp, b.length, op, outLen, sampleRate, stem, mode);
+    assert.equal(code, 0, `render_staged(mode=${mode}) returned ${code}`);
+    const master = new Float32Array(memory.buffer, op, samples).slice();
+    const captured = mode === 1 ? new Float32Array(memory.buffer, op + samples * 4, samples).slice() : null;
+    assert.ok(master.every(Number.isFinite), "non-finite master PCM from render_staged");
+    if (captured) assert.ok(captured.every(Number.isFinite), "non-finite premaster PCM from render_staged");
+    return { master, premaster: captured };
+  } finally {
+    wasm.blood_free?.(op, outLen * 4);
+    wasm.blood_free?.(bp, b.length);
+  }
+}
+
+function packWithRustCli(label, scriptSrc) {
+  const src = path.join(workDir, `${label}.js`);
+  const out = path.join(workDir, `${label}.hmp2`);
+  fs.writeFileSync(src, scriptSrc);
+  const r = Bun.spawnSync([HEM_BIN, "pack", src, "--strict", "-o", out], {
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...process.env,
+      TMPDIR: workDir,
+      HEMIOLA_SAMPLES: workDir,
+      SB_DAEMON_SOCK: path.join(workDir, "d.sock"),
+    },
+  });
+  const stderr = new TextDecoder().decode(r.stderr).trim();
+  assert.equal(r.exitCode, 0, `HEM_BIN pack --strict failed for ${label}: ${stderr}`);
+  const bytes = fs.readFileSync(out);
+  assert.equal(validateHmp2(bytes), 0, `Rust-packed ${label}.hmp2 failed validateHmp2`);
+  return bytes;
+}
+
+function hmp2Metadata(buf) {
+  const version = buf.readUInt16LE(4);
+  const flags = buf.readUInt16LE(6);
+  const frames = buf.readUInt32LE(12);
+  const channels = buf.readUInt16LE(20);
+  const buses = buf.readUInt16LE(22);
+  const events = buf.readUInt32LE(24);
+  let sidechainChannels = 0;
+  let mutedChannels = 0;
+  let soloedChannels = 0;
+  for (let i = 0; i < channels; i++) {
+    const cf = buf.readUInt16LE(32 + 64 * i + 2);
+    if (cf & 1) mutedChannels++;
+    if (cf & 2) soloedChannels++;
+    if (cf & 64) sidechainChannels++;
+  }
+  return { bytes: buf.length, version, flags, frames, channels, buses, events, sidechainChannels, mutedChannels, soloedChannels };
+}
+
+// Build a real shared/daw.js (// @hemiola 2) nested-bus/sends/sidechain project for Rust packing + Blood WASM.
+function buildDawScript(opts = {}) {
+  const padCutoff = opts.padCutoff ?? 3200;
+  const padPan = opts.padPan ?? -0.15;
+  const delayTime = opts.delayTime ?? 0.04;
+  const delayFeedback = opts.delayFeedback ?? 0.45;
+  const masterGainDb = opts.masterGainDb ?? 0;
+  const masterCeilingDb = opts.masterCeilingDb ?? -0.2;
+  const bypassComp = Boolean(opts.bypassComp);
+  const kickGainDb = opts.kickGainDb ?? 0;
+  const kickVel = opts.kickVel ?? 0.95;
+  const kickMute = Boolean(opts.kickMute);
+  const bassSolo = Boolean(opts.bassSolo);
+  const sfxSolo = Boolean(opts.sfxSolo);
+  const padGainDb = opts.padGainDb ?? -3;
+  const bassSidechain = opts.noSidechain ? "" : ",sidechain:{source:'kick',depth:0.85,release:0.05}";
+  const masterComp = bypassComp ? "" : `,comp:{threshDb:${opts.compThreshDb ?? -12},ratio:${opts.compRatio ?? 2}}`;
+  return `// @hemiola 2
+const p=daw.project({title:'i24',tempo:240,bars:1,master:{gainDb:${masterGainDb},ceilingDb:${masterCeilingDb},bypassComp:${bypassComp}${masterComp}}})
+p.send('hall',{type:'reverb',params:{decay:0.55}})
+p.send('echo',{type:'delay',params:{time:${delayTime},feedback:${delayFeedback}}})
+p.send('choir',{type:'chorus',params:{depth:0.6,mix:0.3}})
+p.bus('music',{gainDb:-1,insert:{comp:{threshDb:-14,ratio:2}}})
+p.bus('low',{bus:'music',gainDb:-1,insert:{cutoff:900,drive:0.25}})
+p.bus('pads',{bus:'music',gainDb:-1.5,pan:${padPan},insert:{cutoff:${padCutoff},comp:{threshDb:-18,ratio:2.5}}})
+p.bus('leads',{bus:'music',gainDb:-1.5,pan:0.2,insert:{drive:0.15}})
+p.bus('drums',{gainDb:-0.5,insert:{comp:{threshDb:-16,ratio:3}}})
+p.bus('sfx',{gainDb:-2})
+p.channel('kick',{synth:'kick',bus:'drums',gainDb:${kickGainDb},mute:${kickMute}})
+p.channel('snare',{preset:'snare',bus:'drums',gainDb:-3,pan:-0.05,sends:{hall:0.35,echo:0.25}})
+p.channel('bass',{preset:'bass',bus:'low',gainDb:-1.5,solo:${bassSolo}${bassSidechain}})
+p.channel('pad',{preset:'pad',bus:'pads',gainDb:${padGainDb},pan:-0.1,sends:{hall:0.45,choir:0.3}})
+p.channel('lead',{preset:'lead',bus:'leads',gainDb:-5,pan:0.2,sends:{echo:0.35}})
+p.channel('sfx',{preset:'pluck',bus:'sfx',gainDb:-8,pan:0.35,solo:${sfxSolo}})
+p.pattern('main',{bars:1})
+  .notes('kick',[{beat:0,dur:0.4,midi:36,vel:${kickVel}},{beat:2,dur:0.4,midi:36,vel:${kickVel}}])
+  .notes('snare',[{beat:1,dur:0.3,midi:38,vel:0.75},{beat:3,dur:0.3,midi:38,vel:0.75}])
+  .notes('bass',[{beat:0,dur:3.5,midi:33,vel:0.9}])
+  .notes('pad',[{beat:0,dur:3.5,midi:57,vel:0.75}])
+  .notes('lead',[{beat:0.5,dur:2.0,midi:69,vel:0.7}])
+  .notes('sfx',[{beat:1.5,dur:0.8,midi:81,vel:0.6}])
+p.clip('main',{bar:0})
+`;
+}
+
+// ---------- JS-simulated DSP primitives (mirroring routes.blood / mix.blood concepts) ----------
 function svfCoeffs(cutoffHz) {
   if (!(cutoffHz > 0)) return null;
   const fc = clamp(cutoffHz, 20, 18000);
@@ -146,16 +283,16 @@ function processMasterStage(cfg, inL, inR) {
   return out;
 }
 
-// ---------- Synthetic nested-bus project with shared sends & sidechain key ----------
+// ---------- Synthetic graph fixture for JS-simulated subgraph DAG cache ----------
 function baseGraph() {
   return {
     channels: [
-      { id: "kick", preset: 10, timbre: 2, bus: "drums", freq: 55, gain: 0.9, pan: 0, sendReverb: 0, sendDelay: 0, sendChorus: 0, sidechain: null },
-      { id: "snare", preset: 12, timbre: 3, bus: "drums", freq: 180, gain: 0.65, pan: -0.05, sendReverb: 0.35, sendDelay: 0.25, sendChorus: 0, sidechain: null },
-      { id: "bass", preset: 6, timbre: 1, bus: "low", freq: 110, gain: 0.85, pan: 0, sendReverb: 0, sendDelay: 0, sendChorus: 0, sidechain: { source: "kick", depth: 0.85, releaseSec: 0.05 } },
-      { id: "pad", preset: 2, timbre: 0, bus: "pads", freq: 220, gain: 0.65, pan: -0.1, sendReverb: 0.45, sendDelay: 0, sendChorus: 0.3, sidechain: null },
-      { id: "lead", preset: 0, timbre: 0, bus: "leads", freq: 440, gain: 0.55, pan: 0.2, sendReverb: 0, sendDelay: 0.35, sendChorus: 0, sidechain: null },
-      { id: "sfx", preset: 4, timbre: 3, bus: "sfx", freq: 880, gain: 0.4, pan: 0.35, sendReverb: 0, sendDelay: 0, sendChorus: 0, sidechain: null },
+      { id: "kick", preset: 10, timbre: 2, bus: "drums", freq: 55, gain: 0.9, eventGain: 0.85, pan: 0, mute: false, solo: false, sendReverb: 0, sendDelay: 0, sendChorus: 0, sidechain: null },
+      { id: "snare", preset: 12, timbre: 3, bus: "drums", freq: 180, gain: 0.65, eventGain: 0.85, pan: -0.05, mute: false, solo: false, sendReverb: 0.35, sendDelay: 0.25, sendChorus: 0, sidechain: null },
+      { id: "bass", preset: 6, timbre: 1, bus: "low", freq: 110, gain: 0.85, eventGain: 0.85, pan: 0, mute: false, solo: false, sendReverb: 0, sendDelay: 0, sendChorus: 0, sidechain: { source: "kick", depth: 0.85, releaseSec: 0.05 } },
+      { id: "pad", preset: 2, timbre: 0, bus: "pads", freq: 220, gain: 0.65, eventGain: 0.85, pan: -0.1, mute: false, solo: false, sendReverb: 0.45, sendDelay: 0, sendChorus: 0.3, sidechain: null },
+      { id: "lead", preset: 0, timbre: 0, bus: "leads", freq: 440, gain: 0.55, eventGain: 0.85, pan: 0.2, mute: false, solo: false, sendReverb: 0, sendDelay: 0.35, sendChorus: 0, sidechain: null },
+      { id: "sfx", preset: 4, timbre: 3, bus: "sfx", freq: 880, gain: 0.4, eventGain: 0.85, pan: 0.35, mute: false, solo: false, sendReverb: 0, sendDelay: 0, sendChorus: 0, sidechain: null },
     ],
     // Child-before-parent topological order (matches rust/src/routing.rs).
     buses: [
@@ -180,9 +317,9 @@ function packGraphHmp2(g) {
   const chIdx = new Map(g.channels.map((c, i) => [c.id, i]));
   const buf = Buffer.from(packHmp2({
     frames: FRAMES,
-    flags: 0,
+    flags: g.master.bypassComp ? 2 : 0,
     channels: g.channels.map((c) => ({
-      preset: c.preset, flags: 0, gain: c.gain, pan: c.pan, bus: busIdx.get(c.bus),
+      preset: c.preset, flags: (c.mute ? 1 : 0) | (c.solo ? 2 : 0), gain: c.gain, pan: c.pan, bus: busIdx.get(c.bus),
       sendReverb: c.sendReverb, sendDelay: c.sendDelay, sendChorus: c.sendChorus,
     })),
     buses: g.buses.map((b) => ({
@@ -203,7 +340,6 @@ function packGraphHmp2(g) {
     })),
     automations: [],
   }));
-  // Patch HMP2 sidechain extension (flags bit 64, +52 1-based key, +54 Q16 depth, +56 release coeff).
   g.channels.forEach((c, i) => {
     if (!c.sidechain) return;
     const off = 32 + 64 * i;
@@ -216,8 +352,8 @@ function packGraphHmp2(g) {
   return buf;
 }
 
-// ---------- Simulated incremental subgraph DAG cache ----------
-function evalGraph(g, voices, cache, opts = { trackSidechain: true }) {
+// Simulated incremental subgraph DAG cache (JS only; NOT Blood internal caching).
+function evalGraph(g, voices, cache, opts = { trackSidechain: true, trackSidechainFlags: true }) {
   const recomputed = [];
   const memo = (id, key, fn) => {
     const prev = cache?.get(id);
@@ -228,28 +364,43 @@ function evalGraph(g, voices, cache, opts = { trackSidechain: true }) {
     recomputed.push(id);
     return entry;
   };
+  const chById = new Map(g.channels.map((c) => [c.id, c]));
+  const hasSolo = g.channels.some((c) => Boolean(c.solo));
   const rawCh = new Map();
-  // Pass 1: channel dry/sidechain nodes (matches key_prev ordering in engine/hmp2.blood).
+  // Pass 1: channel dry/sidechain nodes (matches key_prev & mute/solo semantics in engine/hmp2.blood:277-283,357-358).
   for (const c of g.channels) {
     const v = voices.get(c.id);
     const sc = c.sidechain;
+    const srcCh = sc ? chById.get(sc.source) : null;
+    const audible = isAudible(c, hasSolo);
+    const srcAudible = srcCh ? isAudible(srcCh, hasSolo) : false;
+    const keyDigest = (opts.trackSidechain && sc)
+      ? {
+          pcm: hashBuf(voices.get(sc.source)),
+          ...(opts.trackSidechainFlags
+            ? { srcAudible, srcMute: Boolean(srcCh.mute), srcSolo: Boolean(srcCh.solo) }
+            : {}),
+        }
+      : null;
     const key = hashObj({
       v: hashBuf(v), gain: c.gain, pan: c.pan,
+      mute: Boolean(c.mute), solo: Boolean(c.solo), audible,
       sr: c.sendReverb, sd: c.sendDelay, sc: c.sendChorus,
       sidechain: sc,
-      keyDigest: opts.trackSidechain && sc ? hashBuf(voices.get(sc.source)) : null,
+      keyDigest,
     });
     const entry = memo(`ch:${c.id}`, key, () => {
       const n = v.length, l = new Float32Array(n), r = new Float32Array(n);
+      if (!audible) return { l, r };
       const pNorm = (clamp(c.pan, -1, 1) + 1) * 0.125;
       const cl = Math.cos(pNorm * 2 * Math.PI), cr = Math.sin(pNorm * 2 * Math.PI);
-      const kv = sc ? voices.get(sc.source) : null;
+      const kv = sc && srcAudible ? voices.get(sc.source) : null;
       const rel = sc ? 1 - Math.exp(-1 / (sc.releaseSec * SR)) : 0;
       let env = 0;
       for (let i = 0; i < n; i++) {
         let gain = clamp(c.gain, 0, 2);
         if (sc) {
-          const prev = i > 0 ? kv[i - 1] : 0;
+          const prev = kv && i > 0 ? kv[i - 1] : 0;
           const level = clamp(Math.abs(prev) * 4, 0, 1);
           env += (level - env) * (level > env ? 0.005195 : rel);
           gain *= 1 - env * sc.depth;
@@ -275,7 +426,7 @@ function evalGraph(g, voices, cache, opts = { trackSidechain: true }) {
       return processBusNode(b, inL, inR);
     }));
   }
-  // Pass 3: shared send nodes (tap post-fader, post-pan channel outputs, matching engine/mix.blood).
+  // Pass 3: shared send nodes (tap post-fader, post-pan channel outputs).
   const sendOut = {};
   for (const [kind, field] of [["reverb", "sendReverb"], ["delay", "sendDelay"], ["chorus", "sendChorus"]]) {
     const fed = g.channels.filter((c) => c[field] > 0).map((c) => ({ amt: c[field], d: rawCh.get(c.id) }));
@@ -304,45 +455,139 @@ function evalGraph(g, voices, cache, opts = { trackSidechain: true }) {
   return { pcm: stageNode.value, recomputed, totalNodes: 17, cacheHits: 17 - recomputed.length };
 }
 
-function comparePcm(a, b) {
-  let maxAbsDiff = 0, mismatched = 0, sq = 0;
-  for (let i = 0; i < a.length; i++) {
-    const d = Math.abs(a[i] - b[i]);
-    if (d > 0) mismatched++;
-    if (d > maxAbsDiff) maxAbsDiff = d;
-    sq += d * d;
-  }
-  return { maxAbsDiff, mismatchedSamples: mismatched, rmsDiff: Math.sqrt(sq / a.length) };
-}
-
 // ---------- Main ----------
 try {
-  // 1. Load real Blood WASM (detect HMP2 render_project vs mono render_events ABI).
+  // 0. Strict environment preconditions (never report ok:true when WASM or HEM_BIN is missing).
+  assert.ok(fs.existsSync(HMP2_WASM), `HMP2_WASM path does not exist: ${HMP2_WASM}`);
+  if (!HEM_BIN) throw new Error("HEM_BIN is required (unset)");
+  if (!fs.existsSync(HEM_BIN)) throw new Error(`HEM_BIN path does not exist: ${HEM_BIN}`);
+
   const wasmExports = loadEngine(HMP2_WASM);
-  const hasRenderProject = typeof wasmExports.render_project === "function";
-  const hasRenderStaged = typeof wasmExports.render_staged === "function";
-  const voices = new Map();
-  const base = baseGraph();
-  for (const c of base.channels) {
-    voices.set(c.id, renderSong({
-      durationSec: FRAMES / SR,
-      events: [{ start: 0, dur: (FRAMES * 0.8) / SR, freq: c.freq, gain: 0.85, timbre: c.timbre, release: 0.08 }],
-    }, wasmExports, SR));
+  for (const sym of ["memory", "blood_alloc", "render_events", "render_project", "render_staged"]) {
+    assert.ok(wasmExports[sym] !== undefined, `${HMP2_WASM} missing required export: ${sym}`);
   }
 
-  // 2. Cold baseline & mutation scenarios on simulated subgraph DAG cache fed by real Blood audio.
+  // 1. Real path: shared/daw.js -> Rust `hem pack --strict` -> Blood WASM (render_project + render_staged).
+  const dawScenarios = [
+    ["nested_bus_edit", { padCutoff: 1400, padPan: 0.25 }, false],
+    ["shared_send_edit", { delayTime: 0.08, delayFeedback: 0.65 }, false],
+    ["master_edit", { masterGainDb: -3, compThreshDb: -20, compRatio: 4, masterCeilingDb: -1 }, true],
+    ["master_bypass_edit", { bypassComp: true, masterGainDb: -2 }, true],
+    ["sidechain_key_edit", { kickVel: 0.25 }, false],
+    ["sidechain_key_mute_edit", { kickMute: true }, false],
+    ["sidechain_key_solo_edit", { bassSolo: true, sfxSolo: true }, false],
+    ["channel_with_send_edit", { padGainDb: -12 }, false],
+  ];
+
+  const basePacked = packWithRustCli("base", buildDawScript());
+  const baseMeta = hmp2Metadata(basePacked);
+  assert.equal(baseMeta.version, 2, "Rust-packed base plan must be HMP2 v2");
+  assert.ok(baseMeta.buses >= 6, `expected >= 6 nested buses, got ${baseMeta.buses}`);
+  assert.ok(baseMeta.sidechainChannels >= 1, "expected sidechain extension bit 64 on bass channel");
+
+  const baseCold = await renderHmp2(wasmExports, basePacked, { stem: -1 });
+  const baseStaged = renderStagedHmp2(wasmExports, basePacked, { mode: 1, stem: -1 });
+  const baseCaptureParity = comparePcm(baseStaged.master, baseCold);
+  assert.equal(baseCaptureParity.mismatchedSamples, 0, "base render_staged(mode=1) master must match render_project");
+  const baseReplay = renderStagedHmp2(wasmExports, basePacked, { mode: 2, premaster: baseStaged.premaster, stem: -1 });
+  const baseReplayParity = comparePcm(baseReplay.master, baseCold);
+  assert.equal(baseReplayParity.mismatchedSamples, 0, "base render_staged(mode=2) replay must match render_project");
+
+  // Full-mix sidechain controls (stem renders skip non-stem channels in engine/hmp2.blood, omitting sidechain keys).
+  const noScBase = await renderHmp2(wasmExports, packWithRustCli("no_sc_base", buildDawScript({ noSidechain: true })), { stem: -1 });
+  const baseSidechainDelta = comparePcm(baseCold, noScBase);
+  assert.ok(baseSidechainDelta.maxAbsDiff > 1e-4, "Blood WASM sidechain ducking had no effect in base full mix");
+  const noScKickMuted = await renderHmp2(wasmExports, packWithRustCli("no_sc_kick_muted", buildDawScript({ noSidechain: true, kickMute: true })), { stem: -1 });
+  const noScSolo = await renderHmp2(wasmExports, packWithRustCli("no_sc_solo", buildDawScript({ noSidechain: true, bassSolo: true, sfxSolo: true })), { stem: -1 });
+
+  const realBloodResults = {};
+  for (const [name, opts, masterOnly] of dawScenarios) {
+    const packed = packWithRustCli(name, buildDawScript(opts));
+    const meta = hmp2Metadata(packed);
+    const cold = await renderHmp2(wasmExports, packed, { stem: -1 });
+    const deltaVsBase = comparePcm(cold, baseCold);
+    assert.ok(deltaVsBase.maxAbsDiff > 1e-4, `Real Blood WASM ${name} produced no audible change`);
+
+    const stagedCapture = renderStagedHmp2(wasmExports, packed, { mode: 1, stem: -1 });
+    const captureParity = comparePcm(stagedCapture.master, cold);
+    assert.equal(captureParity.mismatchedSamples, 0, `${name} render_staged(mode=1) master != render_project`);
+
+    const entry = {
+      hmp2: meta,
+      deltaVsBaseMax: +deltaVsBase.maxAbsDiff.toFixed(6),
+      deltaVsBaseRms: +deltaVsBase.rmsDiff.toFixed(6),
+      stagedCaptureParityVsCold: captureParity,
+    };
+
+    if (masterOnly) {
+      // Master-only edit MUST achieve bit-exact cold parity when replaying basePremaster!
+      const replayed = renderStagedHmp2(wasmExports, packed, { mode: 2, premaster: baseStaged.premaster, stem: -1 });
+      const replayParity = comparePcm(replayed.master, cold);
+      assert.equal(replayParity.mismatchedSamples, 0, `${name} staged replay (mode=2) failed cold parity`);
+      entry.stagedReplayParityVsCold = replayParity;
+      entry.premasterReused = true;
+    } else {
+      // Non-master edit: feeding stale basePremaster into mode=2 MUST diverge from cold!
+      const staleReplay = renderStagedHmp2(wasmExports, packed, { mode: 2, premaster: baseStaged.premaster, stem: -1 });
+      const staleErr = comparePcm(staleReplay.master, cold);
+      assert.ok(staleErr.mismatchedSamples > 0 && staleErr.maxAbsDiff > 1e-4, `${name} stale premaster replay unexpectedly matched cold`);
+      entry.staleReplayNegativeControl = {
+        mismatchedSamples: staleErr.mismatchedSamples,
+        maxAbsDiff: +staleErr.maxAbsDiff.toFixed(6),
+      };
+      entry.premasterReused = false;
+    }
+
+    if (name === "sidechain_key_mute_edit") {
+      // Muting kick must stop ducking in Blood WASM: full mix must equal no-sidechain mix with kick muted.
+      const eq = comparePcm(cold, noScKickMuted);
+      assert.equal(eq.mismatchedSamples, 0, "kick mute did not fully stop sidechain ducking in Blood WASM");
+      entry.matchesNoSidechainControl = eq;
+    }
+    if (name === "sidechain_key_solo_edit") {
+      // Soloing bass+sfx silences kick via solo: full mix must equal no-sidechain mix with bass+sfx soloed.
+      const eq = comparePcm(cold, noScSolo);
+      assert.equal(eq.mismatchedSamples, 0, "solo excluding kick did not fully stop sidechain ducking in Blood WASM");
+      entry.matchesNoSidechainControl = eq;
+    }
+
+    realBloodResults[name] = entry;
+  }
+
+  // 2. Simulated JS 17-node DAG cache fed by real Blood render_events mono voices.
+  const base = baseGraph();
+  const synthVoices = (g) => {
+    const m = new Map();
+    for (const c of g.channels) {
+      m.set(c.id, renderSong({
+        durationSec: FRAMES / SR,
+        events: [{
+          start: 0,
+          dur: (FRAMES * 0.8) / SR,
+          freq: c.freq,
+          gain: c.eventGain ?? 0.85,
+          timbre: c.timbre,
+          release: 0.08,
+        }],
+      }, wasmExports, SR));
+    }
+    return m;
+  };
+  const voices = synthVoices(base);
   const mutate = (fn) => { const g = structuredClone(base); fn(g); return g; };
-  const scKick = base.channels.find((c) => c.id === "kick");
-  const scVoices = new Map(voices);
-  scVoices.set("kick", renderSong({
-    durationSec: FRAMES / SR,
-    events: [{ start: 0, dur: (FRAMES * 0.8) / SR, freq: scKick.freq, gain: 0.35, timbre: scKick.timbre, release: 0.08 }],
-  }, wasmExports, SR));
-  const scenarios = [
+
+  const scEditGraph = mutate((g) => { g.channels.find((c) => c.id === "kick").eventGain = 0.35; });
+  const scEditVoices = synthVoices(scEditGraph);
+  const scMuteGraph = mutate((g) => { g.channels.find((c) => c.id === "kick").mute = true; });
+  const scSoloGraph = mutate((g) => { g.channels.find((c) => c.id === "bass").solo = true; g.channels.find((c) => c.id === "sfx").solo = true; });
+
+  const simScenarios = [
     ["nested_bus_edit", mutate((g) => { const p = g.buses.find((b) => b.id === "pads"); p.cutoff = 1400; p.pan = 0.25; }), voices, 4],
     ["shared_send_edit", mutate((g) => { g.sends.delay.cutoffHz = 1200; g.sends.delay.return = 0.65; }), voices, 3],
     ["master_edit", mutate((g) => { g.master.masterGain = 0.72; g.master.compThresholdDb = -20; }), voices, 1],
-    ["sidechain_key_edit", mutate((g) => { g.channels.find((c) => c.id === "kick").eventGain = 0.35; }), scVoices, 7],
+    ["sidechain_key_edit", scEditGraph, scEditVoices, 7],
+    ["sidechain_key_mute_edit", scMuteGraph, voices, 7],
+    ["sidechain_key_solo_edit", scSoloGraph, voices, 16],
     ["channel_with_send_edit", mutate((g) => { g.channels.find((c) => c.id === "pad").gain = 0.35; }), voices, 7],
   ];
 
@@ -350,74 +595,90 @@ try {
   assert.equal(coldBase.recomputed.length, 17);
   assert.ok(coldBase.pcm.every(Number.isFinite));
 
-  const results = [];
-  for (const [name, g, vMap, expectedRecomputed] of scenarios) {
+  const simResults = [];
+  for (const [name, g, vMap, expectedRecomputed] of simScenarios) {
     const warmCache = new Map();
-    evalGraph(base, voices, warmCache); // Prime cache from baseline.
+    evalGraph(base, voices, warmCache);
     const warm = evalGraph(g, vMap, warmCache);
     const cold = evalGraph(g, vMap, null);
     const parity = comparePcm(warm.pcm, cold.pcm);
     const delta = comparePcm(cold.pcm, coldBase.pcm);
     const noop = evalGraph(g, vMap, warmCache);
-    assert.equal(warm.recomputed.length, expectedRecomputed, `${name} recomputed=${warm.recomputed}`);
-    assert.equal(parity.mismatchedSamples, 0, `${name} warm vs cold mismatch`);
-    assert.ok(delta.maxAbsDiff > 1e-4, `${name} produced no audible change`);
-    assert.equal(noop.recomputed.length, 0, `${name} warm noop should hit all 17 nodes`);
-    results.push({ name, recomputed: warm.recomputed.length, cacheHits: warm.cacheHits, nodes: warm.recomputed, parityVsCold: parity, deltaVsBaseMax: +delta.maxAbsDiff.toFixed(6) });
-  }
-
-  // Negative control: dropping sidechain dependency edge produces stale PCM.
-  const [, scMut, scMutVoices] = scenarios.find(([n]) => n === "sidechain_key_edit");
-  const naiveCache = new Map();
-  evalGraph(base, voices, naiveCache, { trackSidechain: false });
-  const naiveWarm = evalGraph(scMut, scMutVoices, naiveCache, { trackSidechain: false });
-  const naiveCold = evalGraph(scMut, scMutVoices, null, { trackSidechain: true });
-  const naiveErr = comparePcm(naiveWarm.pcm, naiveCold.pcm);
-  assert.ok(naiveErr.mismatchedSamples > 0 && naiveErr.maxAbsDiff > 1e-4, "naive graph must fail parity on sidechain key edit");
-
-  // 3. Real Blood HMP2 WASM comparison (when HMP2_WASM exports render_project).
-  const basePlan = packGraphHmp2(base);
-  const bloodHmp2 = hasRenderProject ? { status: "executed", hasRenderStaged, scenarios: {} } : { status: "unavailable", reason: `${path.basename(HMP2_WASM)} exports render_events only (no render_project)` };
-  if (hasRenderProject) {
-    const bloodBase = await renderHmp2(wasmExports, basePlan, { stem: -1 });
-    assert.ok(bloodBase.every(Number.isFinite));
-    for (const [name, g] of scenarios) {
-      const mutPcm = await renderHmp2(wasmExports, packGraphHmp2(g), { stem: -1 });
-      const d = comparePcm(mutPcm, bloodBase);
-      assert.ok(d.maxAbsDiff > 1e-5, `Blood WASM ${name} produced no PCM change`);
-      bloodHmp2.scenarios[name] = { frames: FRAMES, maxAbsDiffVsBase: +d.maxAbsDiff.toFixed(6), rmsDiffVsBase: +d.rmsDiff.toFixed(6) };
-    }
-  }
-
-  // 4. Optional native HEM_BIN check (isolated temp dir, no daemon started).
-  let nativeCli = { status: "skipped", reason: "HEM_BIN not set" };
-  if (HEM_BIN && fs.existsSync(HEM_BIN)) {
-    const src = path.join(workDir, "probe.js"), out = path.join(workDir, "probe.hmp2");
-    fs.writeFileSync(src, `// @hemiola 2\nconst p=daw.project({title:'i24',tempo:120,bars:1})\np.bus('music')\np.bus('pads',{bus:'music',insert:{cutoff:3200}})\np.channel('pad',{preset:'pad',bus:'pads'})\np.pattern('t',{bars:1}).notes('pad',[{beat:0,dur:1,note:'c4',vel:0.8}])\np.clip('t',{bar:0})\n`);
-    const r = Bun.spawnSync([HEM_BIN, "pack", src, "--strict", "-o", out], {
-      stdout: "pipe", stderr: "pipe",
-      env: { ...process.env, TMPDIR: workDir, HEMIOLA_SAMPLES: workDir, SB_DAEMON_SOCK: path.join(workDir, "d.sock") },
+    assert.equal(warm.recomputed.length, expectedRecomputed, `sim ${name} recomputed=${warm.recomputed}`);
+    assert.equal(parity.mismatchedSamples, 0, `sim ${name} warm vs cold mismatch`);
+    assert.ok(delta.maxAbsDiff > 1e-4, `sim ${name} produced no audible change`);
+    assert.equal(noop.recomputed.length, 0, `sim ${name} warm noop should hit all 17 nodes`);
+    simResults.push({
+      name,
+      recomputed: warm.recomputed.length,
+      cacheHits: warm.cacheHits,
+      nodes: warm.recomputed,
+      parityVsCold: parity,
+      deltaVsBaseMax: +delta.maxAbsDiff.toFixed(6),
     });
-    assert.equal(r.exitCode, 0, new TextDecoder().decode(r.stderr));
-    assert.equal(validateHmp2(fs.readFileSync(out)), 0);
-    nativeCli = { status: "executed", packedBytes: fs.statSync(out).size, validHmp2: true };
   }
+
+  // Negative controls for the JS-simulated DAG cache:
+  // (a) Omitting sidechain PCM dependency leaves stale bass ducking on key eventGain edit.
+  const naivePcmCache = new Map();
+  evalGraph(base, voices, naivePcmCache, { trackSidechain: false, trackSidechainFlags: false });
+  const naivePcmWarm = evalGraph(scEditGraph, scEditVoices, naivePcmCache, { trackSidechain: false, trackSidechainFlags: false });
+  const naivePcmCold = evalGraph(scEditGraph, scEditVoices, null, { trackSidechain: true, trackSidechainFlags: true });
+  const naivePcmErr = comparePcm(naivePcmWarm.pcm, naivePcmCold.pcm);
+  assert.ok(naivePcmErr.mismatchedSamples > 0 && naivePcmErr.maxAbsDiff > 1e-4, "naive PCM graph must fail parity on sidechain key edit");
+
+  // (b) Omitting source mute/solo flags from keyDigest leaves stale ducking on kick mute AND key solo change.
+  const naiveMuteCache = new Map();
+  evalGraph(base, voices, naiveMuteCache, { trackSidechain: true, trackSidechainFlags: false });
+  const naiveMuteWarm = evalGraph(scMuteGraph, voices, naiveMuteCache, { trackSidechain: true, trackSidechainFlags: false });
+  const naiveMuteCold = evalGraph(scMuteGraph, voices, null, { trackSidechain: true, trackSidechainFlags: true });
+  const naiveMuteErr = comparePcm(naiveMuteWarm.pcm, naiveMuteCold.pcm);
+  assert.ok(naiveMuteErr.mismatchedSamples > 0 && naiveMuteErr.maxAbsDiff > 1e-4, "naive mute graph must fail parity on sidechain key mute");
+
+  const scSoloKeyOnGraph = mutate((g) => {
+    g.channels.find((c) => c.id === "bass").solo = true;
+    g.channels.find((c) => c.id === "sfx").solo = true;
+    g.channels.find((c) => c.id === "kick").solo = true;
+  });
+  const naiveSoloCache = new Map();
+  evalGraph(scSoloGraph, voices, naiveSoloCache, { trackSidechain: true, trackSidechainFlags: false });
+  const naiveSoloWarm = evalGraph(scSoloKeyOnGraph, voices, naiveSoloCache, { trackSidechain: true, trackSidechainFlags: false });
+  const naiveSoloCold = evalGraph(scSoloKeyOnGraph, voices, null, { trackSidechain: true, trackSidechainFlags: true });
+  const naiveSoloErr = comparePcm(naiveSoloWarm.pcm, naiveSoloCold.pcm);
+  assert.ok(naiveSoloErr.mismatchedSamples > 0 && naiveSoloErr.maxAbsDiff > 1e-4, "naive solo graph must fail parity on sidechain key solo toggle");
+
+  // Validate reference JS HMP2 packer as a secondary format check (kept separate from Rust-packed Blood path).
+  const refJsPlan = packGraphHmp2(base);
 
   console.log(JSON.stringify({
     ok: true,
+    scope: "experiment",
     base: "8d1ce19",
-    frames: FRAMES,
     sampleRate: SR,
+    simFrames: FRAMES,
+    wasmPath: HMP2_WASM,
+    hemBin: HEM_BIN,
     boundaries: {
-      realBloodWasm: hasRenderProject ? "render_events + render_project" : "render_events (mono v1 voice synthesis)",
-      simulated: "nested bus subgraph DAG cache, HMP2 bus/send/sidechain/master DSP in JS",
-      hmp2Validation: "lib/hmp2.mjs packHmp2 + validateHmp2 (v2 routing + sidechain bit 64)",
+      realRustPackAndBloodWasm: "shared/daw.js -> HEM_BIN pack --strict -> HMP2 v2 -> Blood WASM render_project & render_staged (mode 1 capture, mode 2 replay)",
+      simulatedDagCache: "JS-only 17-node per-bus/send/sidechain DAG cache simulation fed by real Blood render_events mono voices; NOT a production Rust/Blood subgraph cache and NOT full-mix Blood-vs-JS DSP parity",
+      notImplementedInProduction: "per-bus/per-send incremental subgraph cache hooks do not exist in Rust/Blood on this branch",
     },
-    hmp2PlanBytes: basePlan.length,
-    bloodHmp2,
-    nativeCli,
-    subgraphScenarios: results,
-    sidechainNegativeControl: { recomputed: naiveWarm.recomputed.length, staleSamples: naiveErr.mismatchedSamples, maxAbsDiff: +naiveErr.maxAbsDiff.toFixed(6) },
+    realBloodPath: {
+      baseHmp2: baseMeta,
+      baseCaptureParityVsCold: baseCaptureParity,
+      baseReplayParityVsCold: baseReplayParity,
+      baseSidechainActiveDeltaMax: +baseSidechainDelta.maxAbsDiff.toFixed(6),
+      scenarios: realBloodResults,
+    },
+    simulatedDagCache: {
+      refJsHmp2Bytes: refJsPlan.length,
+      scenarios: simResults,
+      negativeControls: {
+        omitSidechainKeyPcm: { staleSamples: naivePcmErr.mismatchedSamples, maxAbsDiff: +naivePcmErr.maxAbsDiff.toFixed(6) },
+        omitSidechainKeyMute: { staleSamples: naiveMuteErr.mismatchedSamples, maxAbsDiff: +naiveMuteErr.maxAbsDiff.toFixed(6) },
+        omitSidechainKeySolo: { staleSamples: naiveSoloErr.mismatchedSamples, maxAbsDiff: +naiveSoloErr.maxAbsDiff.toFixed(6) },
+      },
+    },
   }, null, 2));
 } finally {
   fs.rmSync(workDir, { recursive: true, force: true });

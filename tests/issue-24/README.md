@@ -1,49 +1,47 @@
-# Issue #24 — Incremental Subgraph Caching Measurement (Nested Buses, Shared Sends, Sidechain Keys)
+# Issue #24 — Experimental Nested-Bus Subgraph Caching Harness
 
 Base commit: `8d1ce19`.
+Scope: **experiment** (`tests/issue-24` only — no production Rust/Blood per-bus subgraph cache is implemented on this branch).
 
-This harness measures incremental caching of independent nested bus subgraphs on a synthetic 6-channel, 6-bus, 3-send, 17-node HMP2 v2 DAG at 48 kHz (default 12,000 frames / 0.25 s).
+## Real Blood WASM Path vs Simulated DAG Cache
 
-## Real Blood WASM vs Simulated Boundaries
+This harness requires both:
+- A real Blood WASM module (`HMP2_WASM`, default `engine/engine.wasm`) exporting `memory`, `blood_alloc`, `render_events`, `render_project`, and `render_staged`.
+- A real native Rust CLI binary (`HEM_BIN`). Missing/unset `HEM_BIN` or missing `HMP2_WASM` fails immediately (never reports `ok: true`).
 
-| Boundary | Status | Notes |
+| Layer | Real or Simulated | What is executed |
 | --- | --- | --- |
-| Voice synthesis (`render_events`) | **Real Blood WASM** | Loaded from `HMP2_WASM` or `engine/engine.wasm` to synthesize per-channel PCM. |
-| Full-mix HMP2 v2 validation | **Real packer/validator** | `lib/hmp2.mjs` (`packHmp2` + `validateHmp2`), patched with sidechain flag bit `64` (`+52` 1-based key, `+54` Q16 depth, `+56` release coeff). |
-| Full-mix HMP2 v2 render (`render_project`) | **Real Blood WASM if exported** | Runs automatically when `HMP2_WASM` exports `render_project`; reports `unavailable` if the WASM module only exports `render_events`. |
-| Nested bus subgraph cache & DSP | **Simulated (JS)** | Content-addressed DAG cache mirroring `engine/routes.blood`, `engine/mix.blood`, and `engine/hmp2.blood` (SVF lowpass, `tanh7` drive, RMS bus comp, shared sends, sidechain `key_prev` ducking, master glue comp + soft limiter). |
-| Native CLI (`HEM_BIN pack --strict`) | **Optional** | Runs only when `HEM_BIN` is set; uses an isolated temp dir with no daemon started. |
+| `shared/daw.js` → Rust `hem pack --strict` → HMP2 v2 | **Real** | Packs a 6-channel, 6-nested-bus, 3-shared-send, sidechain-keyed project (`// @hemiola 2`) including mute/solo and master compressor bypass variants, validated with `validateHmp2`. |
+| Blood WASM `render_project` & `render_staged` | **Real** | Renders every Rust-packed HMP2 v2 variant through `render_project` (cold) and `render_staged` (`mode=1` premaster capture, `mode=2` premaster replay). Checks bit-exact cold parity (`mismatchedSamples === 0`) for master-only edits (`master_edit`, `master_bypass_edit`) and verifies stale-replay divergence for non-master edits (nested bus, shared send, sidechain key edit/mute/solo, channel-with-send). Checks full-mix no-sidechain controls in Blood WASM for base ducking, kick mute, and solo excluding kick (stem renders skip non-stem channels in `engine/hmp2.blood`, omitting sidechain keys). |
+| 17-node per-bus/send/sidechain DAG cache | **Simulated (JS)** | Content-addressed JS DAG cache fed by real Blood `render_events` mono voice PCM (using `eventGain`, not a hardcoded gain). Tracks channel `mute`, `solo`, effective `hasSolo` audibility, and sidechain source `mute`/`solo` flags in `keyDigest`. Includes negative controls proving stale ducking when sidechain PCM or source mute/solo flags are omitted. **Not** Blood-vs-JS full-mix DSP parity and **not** a production Rust/Blood subgraph cache. |
 
-## Measured Topology (17 Nodes)
+## Scenarios
 
-- **Channels (6):** `kick` (`drums`, sidechain key), `snare` (`drums`, reverb + delay sends), `bass` (`low`, sidechain-keyed by `kick`), `pad` (`pads`, reverb + chorus sends), `lead` (`leads`, delay send), `sfx` (`sfx`, independent).
-- **Nested buses (6, child-before-parent):** `drums → master`, `low → music`, `pads → music`, `leads → music`, `music → master`, `sfx → master`.
-- **Shared sends (3):** `reverb`, `delay`, `chorus`. In `engine/mix.blood`, sends tap post-fader, post-pan channel outputs (`xl, xr`), not bus outputs, so editing a bus leaves shared sends cached.
-- **Master (2):** `master:sum`, `master:stage` (matches Blood `render_staged` premaster cache boundary in `rust/src/engine.rs`).
+### Real Rust Pack → Blood WASM (`realBloodPath`)
+- `nested_bus_edit`: `pads` insert cutoff/pan change → premaster replay MUST diverge from cold.
+- `shared_send_edit`: `echo` delay time/feedback/mix change → premaster replay MUST diverge from cold.
+- `master_edit`: `master` gainDb/comp/ceilingDb change → `render_staged(mode=2)` replaying `basePremaster` achieves bit-exact cold parity.
+- `master_bypass_edit`: `master.bypassComp: true` + gainDb change → `render_staged(mode=2)` replaying `basePremaster` achieves bit-exact cold parity.
+- `sidechain_key_edit`: `kick` vel `0.95→0.25` (pre-fader `key_prev`) → mix changes; premaster replay diverges.
+- `sidechain_key_mute_edit`: `kick` `mute: true` → mix equals no-sidechain muted control (`mismatchedSamples === 0`); premaster replay diverges.
+- `sidechain_key_solo_edit`: `bass` + `sfx` `solo: true` (`kick` silenced via solo while `bass` remains audible) → mix equals no-sidechain solo control (`mismatchedSamples === 0`); premaster replay diverges.
+- `channel_with_send_edit`: `pad` gainDb `-12` → mix changes; premaster replay diverges.
 
-## Scenarios & Expected Recomputed Nodes
+### Simulated JS DAG Cache (`simulatedDagCache`)
+- Same 7 topology mutations (including `sidechain_key_mute_edit` and `sidechain_key_solo_edit`), asserting exact expected recomputed node counts, 0 mismatched samples vs cold JS eval, audible delta vs base, and 0 recomputed nodes on warm noop.
+- Negative controls:
+  - `omitSidechainKeyPcm`: omitting source PCM digest leaves stale ducking on `sidechain_key_edit`.
+  - `omitSidechainKeyMute`: omitting source mute/solo flags leaves stale ducking on `sidechain_key_mute_edit`.
+  - `omitSidechainKeySolo`: omitting source mute/solo flags leaves stale ducking on `sidechain_key_solo_edit`.
 
-| Scenario | Change | Recomputed | Cache Hits | Parity vs Cold |
-| --- | --- | ---: | ---: | --- |
-| `nested_bus_edit` | `pads` cutoff `3200→1400 Hz`, pan `-0.15→0.25` | 4 / 17 | 13 | 0 mismatched (`maxAbsDiff = 0`) |
-| `shared_send_edit` | `delay` cutoff `4000→1200 Hz`, return `0.45→0.65` | 3 / 17 | 14 | 0 mismatched (`maxAbsDiff = 0`) |
-| `master_edit` | `masterGain 1.0→0.72`, `compThresholdDb -12→-20` | 1 / 17 | 16 | 0 mismatched (`maxAbsDiff = 0`) |
-| `sidechain_key_edit` | `kick` gain `0.9→0.45` (cross-bus invalidates `bass`) | 7 / 17 | 10 | 0 mismatched (`maxAbsDiff = 0`) |
-| `channel_with_send_edit` | `pad` gain `0.65→0.35` (invalidates `reverb` + `chorus`) | 7 / 17 | 10 | 0 mismatched (`maxAbsDiff = 0`) |
-| `warm_noop` | No change | 0 / 17 | 17 | 0 mismatched (`maxAbsDiff = 0`) |
-
-A negative control (`trackSidechain: false`) verifies that omitting the cross-bus sidechain dependency edge leaves stale samples vs cold PCM.
-
-## Run (Coordinator)
+## Run
 
 ```sh
+PATH=$HOME/.cache/hem-bun150:/usr/bin:/bin \
+TMPDIR="$(mktemp -d ~/.cache/iv.XXXXXX)" \
+HEM_BIN="$HOME/hem-next-four/rust/target/release/hem" \
+HEMIOLA_ROOT="$PWD" \
 bun tests/issue-24/run.mjs
-# Optional full HMP2 Blood WASM + native CLI:
-HMP2_WASM=/path/to/hmp2.wasm HEM_BIN=/path/to/hem bun tests/issue-24/run.mjs
 ```
 
-## Caveats
-
-- Because `engine/engine.wasm` may export only mono `render_events` and Blood `render_project` does not expose per-bus subgraph caching hooks, the incremental node cache is a clearly labeled JS simulation fed by real Blood WASM voice PCM.
-- Sidechain key semantics match `engine/hmp2.blood` (`key_prev`, previous frame's channel mono voice sum before bus routing).
-- This session did not build binaries, start daemons, or run heavy benchmarks; the coordinator runs `bun tests/issue-24/run.mjs`.
+No builds, network access, or daemons are required.
