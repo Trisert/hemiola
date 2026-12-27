@@ -42,12 +42,13 @@ if (jsonIdx >= 0) {
 function writeJsonAtomic(filePath, data) {
   const dir = path.dirname(filePath);
   const tmpPath = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${Date.now()}.tmp`);
+  const fd = fs.openSync(tmpPath, 'wx', 0o600);
   try {
-    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-    fs.renameSync(tmpPath, filePath);
-  } catch (err) {
-    try { fs.rmSync(tmpPath, { force: true }); } catch {}
-    throw err;
+    fs.writeFileSync(fd, `${JSON.stringify(data, null, 2)}\n`);
+    fs.linkSync(tmpPath, filePath);
+  } finally {
+    fs.closeSync(fd);
+    fs.unlinkSync(tmpPath);
   }
 }
 

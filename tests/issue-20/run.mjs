@@ -29,7 +29,7 @@ const SR_OS = SR * OS;
 const ANALYSIS_MIN_HZ = 0;
 const ANALYSIS_MAX_HZ = NYQ;
 const TARGET_LUFS = -24.0;
-const LUFS_TOL_LU = 0.3;
+const LUFS_TOL_LU = 0.14;
 const VOICES_LIST = [1, 3, 5, 9];
 const HALF_MASK_BINS = 5;
 
@@ -124,7 +124,8 @@ function writeJsonAtomic(outPath, payload) {
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(tmpFile, resolved);
+    fs.linkSync(tmpFile, resolved);
+    fs.unlinkSync(tmpFile);
   } catch (err) {
     if (created) {
       try { fs.unlinkSync(tmpFile); } catch {}
@@ -753,7 +754,7 @@ function main() {
         writeWavStereoPcm16(matchWav, verifyPcm, SR);
         let verifyStats = analyzeWavLufs(matchWav, env);
 
-        if (Math.abs(verifyStats.lufs - TARGET_LUFS) >= 0.25) {
+        for (let attempt = 0; attempt < 3 && Math.abs(verifyStats.lufs - TARGET_LUFS) >= 0.06; attempt++) {
           totalGainDb += TARGET_LUFS - verifyStats.lufs;
           gains = splitMatchedGainsDb(totalGainDb);
           matched = packDaw(
@@ -797,6 +798,9 @@ function main() {
       }
     }
 
+    const levels = prepared.map(c => c.levelMatch.matchedLufs);
+    const spreadLu = round(Math.max(...levels) - Math.min(...levels));
+    assert.ok(spreadLu + 0.01 < 0.3, `pairwise spread ${spreadLu} LU exceeds budget`);
     // Phase 2: Pure timed WASM renders (no spectral analysis, no reference synthesis, no disk I/O).
     const timingRows = [];
     const pcms = [];
@@ -899,15 +903,12 @@ function main() {
       analysisBandHz: [ANALYSIS_MIN_HZ, ANALYSIS_MAX_HZ],
       targetLufs: TARGET_LUFS,
       lufsToleranceLu: LUFS_TOL_LU,
+      spreadLu,
       firSelfCheck,
       nativeParity,
       timing: timingRows,
       spectral: spectralRows,
     };
-
-    if (jsonOut) {
-      writeJsonAtomic(jsonOut, report);
-    }
 
     console.log(`Issue #20 detuned saw unison foldback (${cfg.mode}, SR=${SR}, OS=${OS}x, detune=${detuneCents}c, spread=${spread}, fft=${cfg.fftSize}, winStart=${cfg.winStart})`);
     console.log(`Band: [${ANALYSIS_MIN_HZ}, ${ANALYSIS_MAX_HZ}] Hz (full band, includes DC and 20-24 kHz); mask: ±${HALF_MASK_BINS} bins; level target: ${TARGET_LUFS} LUFS (±${LUFS_TOL_LU} LU via hem analyze)`);
@@ -987,6 +988,7 @@ function main() {
       assert.ok(c8v1.aliasDb > c5v1.aliasDb, `expected higher aliasDb at C8 (${c8v1.aliasDb}) than C5 (${c5v1.aliasDb})`);
       assert.ok(c8v1.aliasDiffDb > c5v1.aliasDiffDb, `expected higher aliasDiffDb at C8 (${c8v1.aliasDiffDb}) than C5 (${c5v1.aliasDiffDb})`);
     }
+    if (jsonOut) writeJsonAtomic(jsonOut, report);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

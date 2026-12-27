@@ -36,8 +36,8 @@ Pass `HEM_BIN=/path/to/hem` to enable the end-to-end packing and native parity c
 - Bandpass output uses unnormalized Cytomic SVF `v1` (resonant gain scales with `Q` up to `8.0`, ~`+18 dB`), so moderate input amplitudes can hit the soft limiter at `0.98` when `resonance=1.0`.
 - SVF coefficients update only when `|dFc| > 0.5 Hz` or `|dQ| > 0.002`.
 - When filter bit `4` is set and `cutoff=0`, the filter uses `180 * 2^(brightness*6.3) Hz` instead of bypassing.
-- Rapid step automation (`ramp=0`) at high resonance (`res=1.0`, `Q=8.0`) produces sharp sample-to-sample jumps (measured up to `0.783` LP, `0.962` BP, `0.902` HP on a `0.2`-amp `1 kHz` resonant sine vs `0.195` static / `0.207` slow ramp; all outputs remain bounded by soft limiter ceiling `0.98`) because coefficients change instantaneously with no internal smoothing.
-- `lib/hmp2.mjs` `validateChannel` rejects `cf >= 16` (`flags & ~15`), whereas `validateHmp2` (`lib/hmp2.mjs:159,162`) validates `(flags & 48) === 48` and masks `flags & 15` before calling `validateChannel`, so `validateHmp2` accepts HP (`20`) and BP (`36`) plans.
+- Rapid step automation (`ramp=0`) at high resonance (`res=1.0`, `Q=8.0`) produces sharp sample-to-sample jumps (measured up to `0.783` LP, `0.954` BP, `0.843` HP on a `0.2`-amp `1 kHz` resonant sine vs `0.195` static; all outputs remain bounded by soft limiter ceiling `0.98`) because coefficients change instantaneously with no internal smoothing.
+- `lib/hmp2.mjs` `validateChannel` rejects `cf >= 16` (`flags & ~15`), whereas `validateHmp2` (`lib/hmp2.mjs`) validates `(flags & 48) === 48` and masks `flags & 15` before calling `validateChannel`, so `validateHmp2` accepts HP (`20`) and BP (`36`) plans.
 - `run.mjs` uses `Math.pow(2, x)` as the JS approximation for `audio.fast_exp2` (locked external dependency in `engine/package.lock`), which equals `1.0` at default `bright=0.5` with `cutoff > 0`.
 - On the sawtooth ramp sweep, HP `maxStep` rises as cutoff opens (`ramp_128`/`ramp_480`) because the 220 Hz sawtooth wrap discontinuity passes through the filter; the resonant sine ramp sweep isolates filter-induced transition smoothing.
-- `--json <path>` validates the path argument and writes atomically via a sibling temp file and rename.
+- `--json <path>` publishes the completed report via an exclusive hard link to a new path.

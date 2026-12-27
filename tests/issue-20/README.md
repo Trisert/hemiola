@@ -22,12 +22,12 @@ Environment variables:
 - `HEMIOLA_ROOT`: repository root for `hem`.
 - `TMPDIR`: scratch directory for temporary `.js`, `.hmp2`, and `.wav` files (cleaned up on exit).
 
-`--json` requires a non-empty path and writes atomically via a same-directory temp file and rename. Unknown flags, duplicate value flags, missing flag values, and nonzero `--spread` exit non-zero.
+`--json` requires a new path and publishes the completed report via an exclusive hard link. Unknown flags, duplicate value flags, missing flag values, and nonzero `--spread` exit non-zero.
 
 ## Methodology
 
 - **Three isolated phases**:
-  1. **Level match**: renders an untimed probe (`channel.gainDb: 0`, `master.gainDb: -6`), writes a temporary stereo PCM16 WAV, measures ITU-R BS.1770-4 integrated loudness via `hem analyze`, adjusts `channel.gainDb` and `master.gainDb` within HMP2 limits (`<= +6 dB` each), re-packs with `hem pack --strict`, and re-measures via `hem analyze` to verify `|LUFS - (-24.0)| < 0.3` LU before timing.
+  1. **Level match**: renders an untimed probe (`channel.gainDb: 0`, `master.gainDb: -6`), writes a temporary stereo PCM16 WAV, measures integrated loudness via `hem analyze`, adjusts `channel.gainDb` and `master.gainDb` within HMP2 limits (`<= +6 dB` each), and re-packs with `hem pack --strict`. Before timing, every measurement must be within 0.14 LU of −24 LUFS and the overall spread plus 0.01 LU for rounding must be below 0.3 LU.
   2. **Timed renders**: runs only `render_project` on each level-matched HMP2 buffer (no reference synthesis, FFT, or disk I/O inside the timing loop) and reports wall time, `process.cpuUsage()`, and CPU per voice-second (`ms/v·s`).
   3. **Spectral diagnostic**: analyzes the level-matched renders separately against the 8x oversampled reference, runs reference self-checks, and checks stereo native parity.
 - **Target voice**: `va_pad` (preset 7) with `brightness: 1.0`, `punch: 1.0`, `vel: 0.5`, `attack: 0`, `decay: 0`, `sustain: 1`, `release: 0.01`, `bypassComp: true` (HMP2 flag bit 1 verified), and `spread: 0` (mono sum required and verified `L == R`).
