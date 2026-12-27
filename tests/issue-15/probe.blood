@@ -1,0 +1,161 @@
+/// Minimal self-contained synthetic native f32 DSP probe for Issue #15.
+/// Zero dependencies on pkg/audio. Writes 4096 little-endian IEEE-754 f32
+/// samples (4 segments of 1024 frames each) to the output path passed as arg 0:
+///   0..1023    arith       native f32 arithmetic, div, sqrt, exp, abs, soft clip
+///   1024..2047 sine        phase-accumulated sine + harmonic envelope
+///   2048..3071 impulse     sparse signed impulse train -> 4-tap FIR -> soft clip
+///   3072..4095 recurrence  1-pole LP + 2-pole SVF resonator + env decay loop
+namespace dsp_probe
+
+const SR: f32 = 48000.0f32
+const TWO_PI: f32 = 6.283185307179586f32
+const SEG_LEN: u64 = 1024u64
+
+fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if x != x {
+        0.0f32
+    } else if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+fn soft_clip(x: f32) -> f32 {
+    x / (1.0f32 + 0.5f32 * x.abs())
+}
+
+fn push_f32_le(mut out: std.bytes.Bytes, v: f32) {
+    out.push_u32_le(std.f32.to_bits(v))
+}
+
+fn write_arith(mut out: std.bytes.Bytes) {
+    let i: u64 = 0u64
+    while i < SEG_LEN {
+        let fi: f32 = i.to_f32()
+        let u: f32 = (fi - 511.5f32) / 512.0f32
+        let p: f32 = (fi + 1.0f32) / 1024.0f32
+        let x: f32 = u * 1.75f32 + (p - 0.5f32) * 0.625f32
+        let num: f32 = x * x * 0.5f32 - x * 0.25f32 + 0.125f32
+        let den: f32 = 1.0f32 + x.abs() * 0.75f32 + (p * 0.5f32).sqrt()
+        let env: f32 = (-p * 2.5f32).exp()
+        let sat: f32 = x / (1.0f32 + x * x * 0.35f32)
+        // Small rounding-sensitive residual term (sensitive to FMA/reassociation).
+        let resid: f32 = (x * 1.3f32 + 0.1f32) - 0.1f32 - x * 1.3f32
+        let y: f32 = clamp_f32((num / den) * env + sat * 0.5f32 + resid * 0.25f32, -2.0f32, 2.0f32)
+        push_f32_le(mut out, y)
+        i = i + 1u64
+    }
+}
+
+fn write_sine(mut out: std.bytes.Bytes) {
+    let phase: f32 = 0.0f32
+    let phase2: f32 = 0.0f32
+    let i: u64 = 0u64
+    while i < SEG_LEN {
+        let freq: f32 = if i < 512u64 { 440.0f32 } else { 660.0f32 }
+        let inc: f32 = freq / SR
+        let s1: f32 = (phase * TWO_PI).sin()
+        let s2: f32 = (phase2 * TWO_PI).sin()
+        let y: f32 = if i < 512u64 {
+            0.5f32 * s1
+        } else {
+            let local: f32 = (i - 512u64).to_f32() / 512.0f32
+            let env: f32 = (-local * 1.5f32).exp()
+            env * (0.5f32 * s1 + 0.25f32 * s2)
+        }
+        push_f32_le(mut out, y)
+
+        phase = phase + inc
+        if phase >= 1.0f32 {
+            phase = phase - 1.0f32
+        }
+        phase2 = phase2 + inc * 2.0f32
+        if phase2 >= 1.0f32 {
+            phase2 = phase2 - 1.0f32
+        }
+        i = i + 1u64
+    }
+}
+
+fn impulse_sample(i: u64) -> f32 {
+    match i {
+        0u64 => 1.0f32
+        127u64 => -0.75f32
+        128u64 => 0.5f32
+        511u64 => -0.25f32
+        512u64 => 0.125f32
+        768u64 => -0.0625f32
+        _ => 0.0f32
+    }
+}
+
+fn write_impulse(mut out: std.bytes.Bytes) {
+    let x1: f32 = 0.0f32
+    let x2: f32 = 0.0f32
+    let x3: f32 = 0.0f32
+    let i: u64 = 0u64
+    while i < SEG_LEN {
+        let x0: f32 = impulse_sample(i)
+        let fir: f32 = 0.5f32 * x0 - 0.25f32 * x1 + 0.125f32 * x2 + 0.0625f32 * x3
+        let y: f32 = if fir == 0.0f32 { 0.0f32 } else { soft_clip(fir) }
+        push_f32_le(mut out, y)
+        x3 = x2
+        x2 = x1
+        x1 = x0
+        i = i + 1u64
+    }
+}
+
+fn recurrence_input(i: u64) -> f32 {
+    match i {
+        0u64 => 1.0f32
+        256u64 => -0.8f32
+        512u64 => 0.5f32
+        768u64 => -0.25f32
+        _ => 0.0f32
+    }
+}
+
+fn write_recurrence(mut out: std.bytes.Bytes) {
+    let lp: f32 = 0.0f32
+    let bp: f32 = 0.0f32
+    let lp2: f32 = 0.0f32
+    let env: f32 = 0.0f32
+    let f_coeff: f32 = 0.35f32
+    let q_damp: f32 = 0.25f32
+    let i: u64 = 0u64
+    while i < SEG_LEN {
+        let x: f32 = recurrence_input(i)
+        if x != 0.0f32 {
+            env = 1.0f32
+        } else {
+            env = env * 0.992f32
+        }
+        lp = lp + 0.125f32 * (x - lp)
+        let hp: f32 = x - lp2 - q_damp * bp
+        bp = bp + f_coeff * hp
+        lp2 = lp2 + f_coeff * bp
+        let y: f32 = (0.5f32 * bp + 0.35f32 * lp2 + 0.15f32 * lp) * env
+        push_f32_le(mut out, y)
+        i = i + 1u64
+    }
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() != 1u64 {
+        std.sys.Stdio.eprintln("usage: dsp_probe <out.f32>")
+        fail std.Malformed { at: 0u64 }
+    }
+    let out_path = args[0u64].clone()
+    let out = std.bytes.Bytes.with_capacity(SEG_LEN * 16u64)
+    write_arith(mut out)
+    write_sine(mut out)
+    write_impulse(mut out)
+    write_recurrence(mut out)
+    let raw = std.bytes.Bytes.into_vec(move out)
+    std.sys.Fs.write(out_path, raw)?
+}
