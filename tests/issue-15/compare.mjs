@@ -50,6 +50,7 @@ function parseArgs(argv) {
       opts.maxUlp = Number(argv[++i]);
     } else if (arg === "--json") {
       opts.jsonPath = argv[++i];
+      if (!opts.jsonPath || opts.jsonPath.startsWith("--")) throw Error("Missing --json path");
     } else if (arg.startsWith("-")) {
       throw new Error(`Unknown flag: ${arg}`);
     } else {
@@ -201,10 +202,10 @@ function buildOracle() {
 
 function isImpulseSilentFrame(i) {
   return (
-    (i >= 10 && i <= 126) ||
-    (i >= 200 && i <= 510) ||
-    (i >= 600 && i <= 767) ||
-    (i >= 800 && i < SEG_LEN)
+    (i >= 4 && i <= 126) ||
+    (i >= 132 && i <= 510) ||
+    (i >= 516 && i <= 767) ||
+    (i >= 772 && i < SEG_LEN)
   );
 }
 
@@ -391,7 +392,7 @@ function main() {
   const report = analyze(dataA, dataB, oracle, opts);
 
   if (opts.jsonPath) {
-    writeFileSync(opts.jsonPath, JSON.stringify(report, null, 2) + "\n");
+    writeFileSync(opts.jsonPath, JSON.stringify(report, null, 2) + "\n", {flag:"wx"});
   }
 
   console.log(`Issue #15 Blood DSP probe comparison (${report.mode})`);
