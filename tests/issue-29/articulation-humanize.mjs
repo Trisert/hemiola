@@ -29,10 +29,6 @@ const sockPath = path.join(runDir, 'd.sock');
 const sampleRoot = path.join(runDir, 'samples');
 fs.mkdirSync(sampleRoot, { recursive: true });
 
-if (Buffer.byteLength(sockPath) >= 104) {
-  throw new Error(`Unix socket path too long (${Buffer.byteLength(sockPath)} bytes): ${sockPath}`);
-}
-
 const env = {
   ...process.env,
   HEMIOLA_ROOT: hemiolaRoot,
@@ -168,6 +164,7 @@ function pcmRmsDiff(a, b) {
 
 function parseHmp2(filePath) {
   const buf = fs.readFileSync(filePath);
+  assert.ok(buf.length >= 32, 'HMP2 buffer must contain 32-byte header');
   assert.equal(buf.toString('ascii', 0, 4), 'HMP2');
   const version = buf.readUInt16LE(4);
   const flags = buf.readUInt16LE(6);
@@ -181,6 +178,10 @@ function parseHmp2(filePath) {
   assert.equal(sampleRate, SR);
   assert.ok(totalBytes <= buf.length, 'HMP2 totalBytes fits in file');
   const eventsOffset = 32 + channelCount * 64 + 64;
+  assert.ok(
+    eventsOffset <= totalBytes && eventsOffset + eventCount * 32 <= totalBytes,
+    `HMP2 events table (${eventsOffset} + ${eventCount} * 32) exceeds totalBytes (${totalBytes})`,
+  );
   const events = [];
   for (let i = 0; i < eventCount; i++) {
     const o = eventsOffset + i * 32;
@@ -290,18 +291,34 @@ function renderAndAnalyze(name, source) {
   return { jsPath, wavPath, analysis };
 }
 
-function checkExpectFail(name, source) {
+function checkExpectFail(name, source, expected = {}) {
   const jsPath = writeScript(`${name}.js`, source);
   const res = runHem(['check', jsPath], { expectOk: false });
-  assert.notEqual(res.status, 0, `${name}: expected hem check to fail`);
+  assert.equal(res.status, 1, `${name}: expected hem check exit status 1, got ${res.status}`);
   const parsed = JSON.parse(res.stdout);
   assert.equal(parsed.ok, false, `${name}: expected ok: false`);
+  assert.ok(
+    Array.isArray(parsed.errors) && parsed.errors.length > 0,
+    `${name}: expected non-empty errors array`,
+  );
+  const matched = parsed.errors.some((e) => {
+    const msgOk = !expected.message || (typeof e.message === 'string' && e.message.includes(expected.message));
+    const pathOk = !expected.path || e.path === expected.path;
+    return msgOk && pathOk;
+  });
+  assert.ok(
+    matched,
+    `${name}: expected error matching ${JSON.stringify(expected)}, got ${JSON.stringify(parsed.errors)}`,
+  );
   return parsed;
 }
 
 const summary = {};
 
 try {
+  if (Buffer.byteLength(sockPath) >= 104) {
+    throw new Error(`Unix socket path too long (${Buffer.byteLength(sockPath)} bytes): ${sockPath}`);
+  }
   writeSyntheticToneWav(path.join(sampleRoot, 'tone.wav'));
 
   // 1. Dry vs expressive phrase comparison at matched integrated loudness via `hem analyze`.
@@ -394,32 +411,144 @@ try {
     );
 
     // Verify phrase boundary breath shortens event 3 (beat 3 -> beat 4) relative to dry.
+    // Pack with sampler: false (and without vibrato keys) so HMP2 carries the pre-sampler event list.
+    const exprNoVib = {
+      articulation: exprExpr.articulation,
+      phraseBeats: exprExpr.phraseBeats,
+      breathMs: exprExpr.breathMs,
+      arc: exprExpr.arc,
+    };
     const dryPlan = packSource(
       'dry-plan',
-      buildPhraseSource({ title: 'Dry', expression: dryExpr, masterGainDb: dryGainDb }),
+      buildPhraseSource({ title: 'Dry', sampler: false, expression: dryExpr, masterGainDb: dryGainDb }),
     ).plan;
     const exprPlan = packSource(
       'expr-plan',
       buildPhraseSource({
         title: 'Expressive',
-        expression: exprExpr,
+        sampler: false,
+        expression: exprNoVib,
         groove: exprGroove,
         masterGainDb: exprGainDb,
       }),
     ).plan;
-    assert.equal(dryPlan.eventCount, exprPlan.eventCount);
+    assert.equal(dryPlan.eventCount, 17, 'expected 17 dry events in HMP2 plan');
+    assert.equal(exprPlan.eventCount, dryPlan.eventCount);
     assert.ok(
       exprPlan.events[3].length < dryPlan.events[3].length,
       `expected phrase-boundary breath to shorten event 3 (${exprPlan.events[3].length} vs ${dryPlan.events[3].length})`,
     );
     const breathEnd = exprPlan.events[4].frame - 480;
     const breathStart = exprPlan.events[3].frame + exprPlan.events[3].length;
-    assert.ok(breathEnd > breathStart, 'expected non-empty breath gap before bar 1');
-    const bodyRms = windowRms(exprWav, exprPlan.events[3].frame + 2400, exprPlan.events[3].frame + 7200);
-    const gapRms = windowRms(exprWav, breathStart + 1200, breathEnd);
+    const releaseFrames = Math.round(0.08 * SR);
     assert.ok(
-      gapRms < bodyRms,
-      `expected breath-gap RMS (${gapRms.toFixed(4)}) below note-body RMS (${bodyRms.toFixed(4)})`,
+      breathEnd > breathStart + 1200 && breathEnd > breathStart + releaseFrames,
+      `expected breath gap > ${releaseFrames} frames (start=${breathStart}, end=${breathEnd})`,
+    );
+    const bodyRms = windowRms(exprWav, exprPlan.events[3].frame + 2400, exprPlan.events[3].frame + 7200);
+    const gapRms = windowRms(exprWav, breathStart + releaseFrames, breathEnd);
+    const dryGapRms = windowRms(dryWav, breathStart + releaseFrames, breathEnd);
+    assert.ok(bodyRms > 0.01, `expected audible note body RMS > 0.01, got ${bodyRms}`);
+    assert.ok(
+      gapRms < 0.25 * bodyRms,
+      `expected breath-gap RMS (${gapRms.toFixed(4)}) < 0.25 * note-body RMS (${(0.25 * bodyRms).toFixed(4)})`,
+    );
+    assert.ok(
+      gapRms < dryGapRms,
+      `expected expressive breath-gap RMS (${gapRms.toFixed(4)}) < dry RMS (${dryGapRms.toFixed(4)})`,
+    );
+
+    // Isolated vibrato control: vibratoCents 0 vs 22 with groove/arc/breath/articulation neutral.
+    const vibOff = renderAndAnalyze(
+      'vib-off',
+      buildPhraseSource({
+        title: 'VibOff',
+        expression: {
+          articulation: 'natural',
+          phraseBeats: 4,
+          breathMs: 0,
+          arc: 0,
+          vibratoCents: 0,
+          vibratoHz: 5.4,
+          vibratoDelayMs: 120,
+        },
+        masterGainDb: 0,
+      }),
+    );
+    const vibOn = renderAndAnalyze(
+      'vib-on',
+      buildPhraseSource({
+        title: 'VibOn',
+        expression: {
+          articulation: 'natural',
+          phraseBeats: 4,
+          breathMs: 0,
+          arc: 0,
+          vibratoCents: 22,
+          vibratoHz: 5.4,
+          vibratoDelayMs: 120,
+        },
+        masterGainDb: 0,
+      }),
+    );
+    const vibOffWav = readWavPcm16(vibOff.wavPath);
+    const vibOnWav = readWavPcm16(vibOn.wavPath);
+    const vibRmsDiff = pcmRmsDiff(vibOffWav, vibOnWav);
+    assert.ok(
+      vibRmsDiff > 0.02,
+      `expected isolated vibrato waveform difference > 0.02, got ${vibRmsDiff.toFixed(4)}`,
+    );
+    // Before vibrato delay (120 ms = 5760 frames) on note 0, waveforms must match closely.
+    let preDiffSq = 0;
+    const preFrames = 4800; // 100 ms (< 120 ms delay)
+    for (let f = 0; f < preFrames; f++) {
+      for (let c = 0; c < vibOffWav.channels; c++) {
+        const d = vibOffWav.samples[f * vibOffWav.channels + c] - vibOnWav.samples[f * vibOnWav.channels + c];
+        preDiffSq += d * d;
+      }
+    }
+    const vibPreDelayRmsDiff = Math.sqrt(preDiffSq / (preFrames * vibOffWav.channels));
+    assert.ok(
+      vibPreDelayRmsDiff < 1e-4,
+      `expected pre-delay vibrato diff < 1e-4, got ${vibPreDelayRmsDiff}`,
+    );
+
+    // Isolated HMP2 arc gain-curve check: groove off, breathMs 0, articulation natural.
+    const arcDryPlan = packSource(
+      'arc-dry',
+      buildPhraseSource({
+        title: 'ArcDry',
+        sampler: false,
+        expression: { articulation: 'natural', phraseBeats: 4, breathMs: 0, arc: 0 },
+      }),
+    ).plan;
+    const arcVal = 0.35;
+    const arcPhraseBeats = 4;
+    const arcOnPlan = packSource(
+      'arc-on',
+      buildPhraseSource({
+        title: 'ArcOn',
+        sampler: false,
+        expression: { articulation: 'natural', phraseBeats: arcPhraseBeats, breathMs: 0, arc: arcVal },
+      }),
+    ).plan;
+    assert.equal(arcOnPlan.eventCount, arcDryPlan.eventCount);
+    const beatFrames = (60 / 120) * SR;
+    const phraseFrames = beatFrames * arcPhraseBeats;
+    for (let i = 0; i < arcDryPlan.eventCount; i++) {
+      const d = arcDryPlan.events[i];
+      const a = arcOnPlan.events[i];
+      assert.equal(a.frame, d.frame, `arc event ${i} frame unchanged`);
+      const phase = (((d.frame + 0.02 * SR) / phraseFrames) % 1 + 1) % 1;
+      const dynamic = 1 + arcVal * (2 * Math.sin(Math.PI * phase) - 1);
+      const expectedGain = Math.max(0, Math.min(1.25, d.gain * dynamic));
+      approxEq(a.gain, expectedGain, 1e-5, `arc event ${i} gain`);
+    }
+    // Mid-phrase (beat 2.0, idx 2) must be louder than phrase start (beat 0.0, idx 0) and end (beat 3.0, idx 3).
+    assert.ok(
+      arcOnPlan.events[2].gain > arcOnPlan.events[0].gain &&
+        arcOnPlan.events[2].gain > arcOnPlan.events[3].gain,
+      'expected arc peak at mid-phrase (beat 2.0)',
     );
 
     summary.matchedComparison = {
@@ -435,6 +564,10 @@ try {
       drySilentPct: dry.analysis.silentPct,
       exprSilentPct: expr.analysis.silentPct,
       pcmRmsDiff: Number(rmsDiff.toFixed(4)),
+      breathGapFrames: breathEnd - breathStart,
+      breathGapToBodyRatio: Number((gapRms / bodyRms).toFixed(4)),
+      vibRmsDiff: Number(vibRmsDiff.toFixed(4)),
+      vibPreDelayRmsDiff: Number(vibPreDelayRmsDiff.toFixed(6)),
     };
   }
 
@@ -442,13 +575,28 @@ try {
   {
     const groove = { swing: 0.1, humanize: 0.012, humanizeGain: 0.25 };
     const expr = { articulation: 'legato', phraseBeats: 4, breathMs: 80, arc: 0.25, vibratoCents: 18 };
+    const exprNoVib = { articulation: 'legato', phraseBeats: 4, breathMs: 80, arc: 0.25 };
     const srcA1 = buildPhraseSource({ title: 'SeedA', chId: 'voiceA', expression: expr, groove });
-    const srcB = buildPhraseSource({ title: 'SeedB', chId: 'acoustic_melody_29', expression: expr, groove });
+    const srcA1Events = buildPhraseSource({
+      title: 'SeedA',
+      chId: 'voiceA',
+      sampler: false,
+      expression: exprNoVib,
+      groove,
+    });
+    const srcBEvents = buildPhraseSource({
+      title: 'SeedB',
+      chId: 'acoustic_melody_29',
+      sampler: false,
+      expression: exprNoVib,
+      groove,
+    });
 
-    const pack1 = packSource('seed-a1', srcA1);
-    const pack2 = packSource('seed-a2', srcA1);
-    const packB = packSource('seed-b', srcB);
+    const pack1 = packSource('seed-a1', srcA1Events);
+    const pack2 = packSource('seed-a2', srcA1Events);
+    const packB = packSource('seed-b', srcBEvents);
     assert.equal(sha256File(pack1.outPath), sha256File(pack2.outPath), 'HMP2 pack must be deterministic');
+    assert.equal(pack1.plan.eventCount, 17, 'expected 17 events in non-sampler HMP2 plan');
     assert.ok(pack1.plan.events.every((e) => e.seed !== 0), 'event seeds must be non-zero');
     assert.deepEqual(
       pack1.plan.events.map((e) => e.seed),
@@ -462,6 +610,14 @@ try {
     const gainsDiffer = pack1.plan.events.some((e, i) => Math.abs(e.gain - packB.plan.events[i].gain) > 1e-6);
     assert.ok(seedsDiffer && framesDiffer && gainsDiffer, 'distinct channel IDs must yield distinct seeds and jitter');
 
+    // Sampler HMP2 pack (with vibrato) and rendered WAV must also be byte-identical.
+    const packSampler1 = packSource('seed-sampler-1', srcA1);
+    const packSampler2 = packSource('seed-sampler-2', srcA1);
+    assert.equal(
+      sha256File(packSampler1.outPath),
+      sha256File(packSampler2.outPath),
+      'sampler HMP2 pack must be deterministic',
+    );
     const render1 = renderAndAnalyze('seed-wav-1', srcA1);
     const render2 = renderAndAnalyze('seed-wav-2', srcA1);
     assert.equal(
@@ -584,12 +740,25 @@ try {
       'humanized beat-0 frames must stay in 0..12000 (0..250 ms)',
     );
 
-    // End-of-project truncation / dropping of notes humanized past durationSec.
-    const edgeNotes = [
-      ...Array.from({ length: 16 }, () => ({ beat: 3.9, dur: 0.5, note: 'c4', vel: 0.5 })),
+    // Notes at and past durationSec (beat 4.0 and 5.0) must always be dropped.
+    const boundaryNotes = [
       { beat: 4.0, dur: 0.5, note: 'c4', vel: 0.5 }, // exactly at durationSec
       { beat: 5.0, dur: 0.5, note: 'c4', vel: 0.5 }, // past durationSec
     ];
+    const boundaryPlan = packSource(
+      'timing-boundary',
+      buildPhraseSource({
+        title: 'Boundary',
+        chId: 'acoustic_melody_29',
+        sampler: false,
+        bars: 1,
+        notes: boundaryNotes,
+      }),
+    ).plan;
+    assert.equal(boundaryPlan.eventCount, 0, 'beat 4.0/5.0 notes must be dropped');
+
+    // End-of-project truncation / dropping of near-end notes humanized past durationSec.
+    const edgeNotes = Array.from({ length: 16 }, () => ({ beat: 3.9, dur: 0.5, note: 'c4', vel: 0.5 }));
     const edgePlan = packSource(
       'timing-edge',
       buildPhraseSource({
@@ -628,50 +797,62 @@ try {
     checkExpectFail(
       'bad-articulation',
       buildPhraseSource({ title: 'Bad', sampler: false, bars: 1, expression: { articulation: 'pizzicato' } }),
+      { message: 'invalid expression.articulation' },
     );
     checkExpectFail(
       'bad-phrase-beats-low',
       buildPhraseSource({ title: 'Bad', sampler: false, bars: 1, expression: { phraseBeats: 0 } }),
+      { message: 'expression.phraseBeats must be 1..128' },
     );
     checkExpectFail(
       'bad-phrase-beats-high',
       buildPhraseSource({ title: 'Bad', sampler: false, bars: 1, expression: { phraseBeats: 129 } }),
+      { message: 'expression.phraseBeats must be 1..128' },
     );
     checkExpectFail(
       'bad-breath-low',
       buildPhraseSource({ title: 'Bad', sampler: false, bars: 1, expression: { breathMs: -1 } }),
+      { message: 'expression.breathMs must be 0..500' },
     );
     checkExpectFail(
       'bad-breath-high',
       buildPhraseSource({ title: 'Bad', sampler: false, bars: 1, expression: { breathMs: 501 } }),
+      { message: 'expression.breathMs must be 0..500' },
     );
     checkExpectFail(
       'bad-arc-high',
       buildPhraseSource({ title: 'Bad', sampler: false, bars: 1, expression: { arc: 0.61 } }),
+      { message: 'expression.arc must be 0..0.6' },
     );
     checkExpectFail(
       'bad-vibrato-no-sampler',
       buildPhraseSource({ title: 'Bad', sampler: false, bars: 1, expression: { vibratoCents: 15 } }),
+      { message: 'vibrato requires sampled or SF2 audio' },
     );
     checkExpectFail(
       'bad-vibrato-cents',
       buildPhraseSource({ title: 'Bad', sampler: true, bars: 1, expression: { vibratoCents: 61 } }),
+      { message: 'expression.vibratoCents must be 0..60' },
     );
     checkExpectFail(
       'bad-vibrato-hz-low',
       buildPhraseSource({ title: 'Bad', sampler: true, bars: 1, expression: { vibratoCents: 10, vibratoHz: 1.9 } }),
+      { message: 'expression.vibratoHz must be 2..9' },
     );
     checkExpectFail(
       'bad-vibrato-hz-high',
       buildPhraseSource({ title: 'Bad', sampler: true, bars: 1, expression: { vibratoCents: 10, vibratoHz: 9.1 } }),
+      { message: 'expression.vibratoHz must be 2..9' },
     );
     checkExpectFail(
       'bad-vibrato-delay',
       buildPhraseSource({ title: 'Bad', sampler: true, bars: 1, expression: { vibratoCents: 10, vibratoDelayMs: 1001 } }),
+      { message: 'expression.vibratoDelayMs must be 0..1000' },
     );
     checkExpectFail(
       'bad-expr-key',
       buildPhraseSource({ title: 'Bad', sampler: false, bars: 1, expression: { unknownKey: 1 } }),
+      { message: 'unknown expression.unknownKey' },
     );
 
     summary.timingLimits = {
@@ -787,6 +968,7 @@ try {
         bars: 1,
         notes: [{ beat: 0, dur: 0.5, note: 'c4', vel: -0.1 }],
       }),
+      { message: 'vel must be a number in 0..1' },
     );
     checkExpectFail(
       'vel-over-one',
@@ -796,6 +978,7 @@ try {
         bars: 1,
         notes: [{ beat: 0, dur: 0.5, note: 'c4', vel: 1.1 }],
       }),
+      { message: 'vel must be a number in 0..1' },
     );
     checkExpectFail(
       'vel-clip-overflow',
@@ -805,6 +988,7 @@ proj.channel('lead', { synth: 'pluck', gainDb: -6 });
 proj.pattern('p', { bars: 1 }).notes('lead', [{ beat: 0, dur: 0.5, note: 'c4', vel: 1.0, accent: true }]);
 proj.clip('p', { bar: 0, gainDb: 1.0 });
 `,
+      { message: 'exceeds HMP2 gain range 0..1.25' },
     );
 
     summary.velocityBounds = {
