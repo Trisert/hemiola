@@ -50,15 +50,39 @@ function loadHostWasm(wasmPath) {
   return inst.exports;
 }
 
-function packHmp2({ frames, version = 1, flags = FLAG_FADE, channels, fx = {}, events = [], buses = [], routes = [] }) {
+function packHmp2({ frames, version = 1, flags = FLAG_FADE, channels, fx = {}, events = [], buses = [], routes = [], samplePlanes = null, pagedPlanes = null }) {
   const chCount = channels.length;
   const busCount = version === 2 ? buses.length : 0;
+  const hasSamplePlanes = (flags & 4) !== 0;
+  const hasPagedPlanes = (flags & 8) !== 0;
   const chOff = 32;
   const fxOff = chOff + chCount * 64;
   const evOff = fxOff + 64;
   const auOff = evOff + events.length * 32;
   const extOff = auOff;
-  const end = version === 2 ? extOff + (chCount + busCount) * 32 : auOff;
+  // Per engine/hmp2.blood:64-69, v2 ext section always precedes sample/paged planes.
+  const planesOff = version === 2 ? extOff + (chCount + busCount) * 32 : auOff;
+  const pages = Math.floor((frames + 4095) / 4096);
+  let planeTableBytes = 0;
+  const extraChunks = [];
+  if (hasSamplePlanes) {
+    planeTableBytes = chCount * 4;
+    for (let i = 0; i < chCount; i++) {
+      const plane = samplePlanes?.[i] ?? null;
+      if (plane) extraChunks.push(plane);
+    }
+  }
+  if (hasPagedPlanes) {
+    planeTableBytes = chCount * pages * 4;
+    for (let i = 0; i < chCount; i++) {
+      for (let pg = 0; pg < pages; pg++) {
+        const page = pagedPlanes?.[i]?.[pg] ?? null;
+        if (page) extraChunks.push(page);
+      }
+    }
+  }
+  let end = planesOff + planeTableBytes;
+  for (const chunk of extraChunks) end += chunk.length * 4;
   const total = Math.ceil(end / 8) * 8;
   const b = Buffer.alloc(total);
 
@@ -146,20 +170,81 @@ function packHmp2({ frames, version = 1, flags = FLAG_FADE, channels, fx = {}, e
       b.writeFloatLE(bus.drive ?? 0, p + 28);
     });
   }
+
+  let cursor = planesOff + planeTableBytes;
+  if (hasSamplePlanes) {
+    for (let i = 0; i < chCount; i++) {
+      const plane = samplePlanes?.[i] ?? null;
+      if (plane) {
+        if (plane.length !== frames) throw new Error(`sample plane ${i} length ${plane.length} != ${frames}`);
+        b.writeUInt32LE(cursor, planesOff + i * 4);
+        for (let s = 0; s < frames; s++) b.writeFloatLE(plane[s], cursor + s * 4);
+        cursor += frames * 4;
+      }
+    }
+  }
+  if (hasPagedPlanes) {
+    for (let i = 0; i < chCount; i++) {
+      for (let pg = 0; pg < pages; pg++) {
+        const page = pagedPlanes?.[i]?.[pg] ?? null;
+        if (page) {
+          if (page.length !== 4096) throw new Error(`paged plane ch=${i} page=${pg} length ${page.length} != 4096`);
+          b.writeUInt32LE(cursor, planesOff + (i * pages + pg) * 4);
+          for (let s = 0; s < 4096; s++) b.writeFloatLE(page[s], cursor + s * 4);
+          cursor += 4096 * 4;
+        }
+      }
+    }
+  }
   return b;
 }
 
 function inspectPlan(plan) {
+  const unsupportedReasons = [];
+  if (!plan || plan.length < 32) {
+    return {
+      supportedHeader: false, linearlySeparable: false,
+      unsupportedReasons: ['plan shorter than 32 bytes'],
+      activeChannels: [],
+    };
+  }
+  const magic = plan.readUInt32LE(0);
   const version = plan.readUInt16LE(4);
   const flags = plan.readUInt16LE(6);
+  const total = plan.readUInt32LE(8);
   const frames = plan.readUInt32LE(12);
+  const sr = plan.readUInt32LE(16);
   const channels = plan.readUInt16LE(20);
-  const buses = version === 2 ? plan.readUInt16LE(22) : 0;
+  const reserved = plan.readUInt16LE(22);
+  const buses = version === 2 ? reserved : 0;
   const ec = plan.readUInt32LE(24);
   const ac = plan.readUInt32LE(28);
   const chOff = 32;
   const evOff = chOff + channels * 64 + 64;
   const extOff = evOff + ec * 32 + ac * 16;
+  const extBytes = version === 2 ? (channels + buses) * 32 : 0;
+
+  let supportedHeader = true;
+  if (magic !== 0x32504d48) { supportedHeader = false; unsupportedReasons.push(`unsupported magic 0x${magic.toString(16)}`); }
+  if (version !== 1 && version !== 2) { supportedHeader = false; unsupportedReasons.push(`unsupported HMP2 version ${version}`); }
+  if (flags > 11) { supportedHeader = false; unsupportedReasons.push(`unsupported HMP2 flags ${flags}`); }
+  if (version === 1 && reserved !== 0) { supportedHeader = false; unsupportedReasons.push('non-zero reserved field in HMP2 v1'); }
+  if (channels < 1 || channels > 256 || buses > 128 || ec > 65536 || ac > 65536 || frames < 1 || frames > 43200000) {
+    supportedHeader = false; unsupportedReasons.push('header counts out of bounds');
+  }
+  if (sr !== SR) { supportedHeader = false; unsupportedReasons.push(`unsupported sample rate ${sr}`); }
+  if (total !== plan.length || extOff + extBytes > plan.length) {
+    supportedHeader = false; unsupportedReasons.push('truncated or length-mismatched plan');
+  }
+  if (!supportedHeader) {
+    return {
+      supportedHeader: false, version, flags, frames, channels, buses, ec,
+      hasSamplePlanes: (flags & 4) !== 0, hasPagedPlanes: (flags & 8) !== 0,
+      hasSidechain: false, hasBusNonlinear: false, voiceStealRisk: false,
+      activeChannels: [], unsupportedReasons, linearlySeparable: false,
+    };
+  }
+
   let hasSolo = false;
   let hasSidechain = false;
   for (let i = 0; i < channels; i++) {
@@ -172,19 +257,32 @@ function inspectPlan(plan) {
     const cf = plan.readUInt16LE(chOff + i * 64 + 2);
     if ((cf & 1) === 0 && (!hasSolo || (cf & 2) !== 0)) activeChannels.push(i);
   }
+  // Per engine/hmp2.blood:64-69, ext always precedes sample/paged planes (flags & 12),
+  // so inspect v2 bus nonlinearities regardless of flags & 4 or flags & 8.
   let hasBusNonlinear = false;
-  if (version === 2 && buses > 0 && (flags & 12) === 0) {
+  if (version === 2 && buses > 0) {
     for (let i = 0; i < buses; i++) {
       const p = extOff + (channels + i) * 32;
-      if ((plan.readUInt32LE(p + 4) & 1) !== 0 || plan.readFloatLE(p + 28) > 0) hasBusNonlinear = true;
+      const busFlags = plan.readUInt32LE(p + 4);
+      const busDrive = plan.readFloatLE(p + 28);
+      if ((busFlags & 1) !== 0 || busDrive > 0 || !Number.isFinite(busDrive)) {
+        hasBusNonlinear = true;
+      }
     }
   }
   const voiceStealRisk = ec > 1024;
+  if (hasSidechain) unsupportedReasons.push('sidechain ducking (cf & 64)');
+  if (hasBusNonlinear) unsupportedReasons.push('v2 bus nonlinearity (bus_flags & 1 or bus_drive > 0)');
+  if (voiceStealRisk) unsupportedReasons.push(`voice-steal risk (ec=${ec} > 1024)`);
   return {
+    supportedHeader: true,
     version, flags, frames, channels, buses, ec,
+    hasSamplePlanes: (flags & 4) !== 0,
+    hasPagedPlanes: (flags & 8) !== 0,
     bypassComp: (flags & FLAG_BYPASS_COMP) !== 0,
     endFade: (flags & FLAG_FADE) !== 0,
     hasSidechain, hasBusNonlinear, voiceStealRisk, activeChannels,
+    unsupportedReasons,
     linearlySeparable: !hasSidechain && !hasBusNonlinear && !voiceStealRisk,
   };
 }
@@ -228,11 +326,12 @@ function replayMaster(wasm, plan, premaster) {
 async function createPool(wasmPath, size) {
   const url = new URL('./worker.mjs', import.meta.url).href;
   const workers = [];
+  const workerMemoryBytes = new Map();
   for (let i = 0; i < size; i++) {
     const w = new Worker(url, { type: 'module' });
-    await new Promise((resolve, reject) => {
+    const readyData = await new Promise((resolve, reject) => {
       const onMsg = (ev) => {
-        if (ev.data.type === 'ready') { w.removeEventListener('message', onMsg); resolve(); }
+        if (ev.data.type === 'ready') { w.removeEventListener('message', onMsg); resolve(ev.data); }
         else if (ev.data.type === 'init-error') reject(new Error(ev.data.error));
       };
       w.addEventListener('message', onMsg);
@@ -240,23 +339,42 @@ async function createPool(wasmPath, size) {
       w.postMessage({ type: 'init', wasmPath });
     });
     workers.push(w);
+    workerMemoryBytes.set(w, readyData.wasmMemoryBytes ?? 0);
   }
   return {
     workers,
+    recordWorkerMemory(w, bytes) {
+      if (typeof bytes === 'number' && bytes > (workerMemoryBytes.get(w) ?? 0)) {
+        workerMemoryBytes.set(w, bytes);
+      }
+    },
+    totalWorkerWasmMemoryBytes() {
+      let sum = 0;
+      for (const b of workerMemoryBytes.values()) sum += b;
+      return sum;
+    },
     close() { for (const w of workers) w.terminate(); },
   };
 }
 
 // Deterministic sliding-window summation: dispatches channel k only when
 // (k - nextCommit) < maxInflight, keeping pending buffers strictly bounded.
-async function renderParallelStaged(hostWasm, pool, plan, maxInflight = pool.workers.length) {
+// Rejects unsupported or non-linearly-separable plans unless allowNonSeparable is true.
+async function renderParallelStaged(hostWasm, pool, plan, maxInflight = pool.workers.length, opts = {}) {
   const info = inspectPlan(plan);
+  if (!info.supportedHeader) {
+    throw new Error(`Unsupported HMP2 plan: ${info.unsupportedReasons.join('; ')}`);
+  }
+  if (!info.linearlySeparable && !opts.allowNonSeparable) {
+    throw new Error(`Unsupported non-separable plan for parallel staged render: ${info.unsupportedReasons.join('; ')}`);
+  }
   const frames = info.frames;
   const samples = frames * 2;
   const stems = info.activeChannels;
   const acc = new Float32Array(samples);
   const tStart = performance.now();
   let peakBufferedStems = 0;
+  let peakInflight = 0;
   let workerMsSum = 0;
   if (stems.length > 0) {
     const windowCap = Math.max(1, maxInflight);
@@ -280,12 +398,14 @@ async function renderParallelStaged(hostWasm, pool, plan, maxInflight = pool.wor
           const order = nextDispatch++;
           const stem = stems[order];
           inflight++;
+          peakInflight = Math.max(peakInflight, inflight);
           peakBufferedStems = Math.max(peakBufferedStems, inflight + pending.size);
           worker.onmessage = (ev) => {
             const d = ev.data;
             inflight--;
             idle.push(worker);
             if (d.type !== 'done') return fail(new Error(d.error || 'worker failed'));
+            pool.recordWorkerMemory(worker, d.wasmMemoryBytes);
             workerMsSum += d.ms;
             pending.set(d.order, d.premaster);
             peakBufferedStems = Math.max(peakBufferedStems, inflight + pending.size);
@@ -309,10 +429,30 @@ async function renderParallelStaged(hostWasm, pool, plan, maxInflight = pool.wor
   const pcm = replayMaster(hostWasm, plan, acc);
   const masterMs = performance.now() - tMaster;
   const totalMs = performance.now() - tStart;
+  const pendingStemBytes = peakBufferedStems * samples * 4;
+  const accumulatorBytes = acc.byteLength;
+  const workerSliceCopyBytes = peakInflight * samples * 4;
+  const inflightPlanCopyBytes = peakInflight * plan.byteLength;
+  const hostWasmMemoryBytes = hostWasm.memory.buffer.byteLength;
+  const workerWasmMemoryBytes = pool.totalWorkerWasmMemoryBytes();
+  const estimatedPeakBytes =
+    pendingStemBytes + accumulatorBytes + workerSliceCopyBytes +
+    inflightPlanCopyBytes + hostWasmMemoryBytes + workerWasmMemoryBytes;
   return {
     pcm, info, totalMs, masterMs, workerMsSum,
     peakBufferedStems,
-    peakPendingBytes: peakBufferedStems * samples * 4,
+    peakPendingBytes: pendingStemBytes,
+    memory: {
+      peakBufferedStems,
+      peakInflight,
+      pendingStemBytes,
+      accumulatorBytes,
+      workerSliceCopyBytes,
+      inflightPlanCopyBytes,
+      hostWasmMemoryBytes,
+      workerWasmMemoryBytes,
+      estimatedPeakBytes,
+    },
   };
 }
 
@@ -357,15 +497,23 @@ function readWavPcm16(file) {
 
 function makeFixture(frames, chCount, opts = {}) {
   const presets = [0, 9, 10, 13, 2, 4, 7, 11];
+  const silence = new Set(opts.silenceChannels ?? []);
   const channels = [];
   const events = [];
   for (let c = 0; c < chCount; c++) {
+    const baseCf = c === 0 ? 4 : 0;
+    const cf = opts.channelFlags?.[c] ?? (
+      baseCf |
+      (opts.muteLast && c === chCount - 1 ? 1 : 0) |
+      (opts.soloZero && c === 0 ? 2 : 0)
+    );
     channels.push({
       preset: presets[c % presets.length],
-      cf: opts.muteLast && c === chCount - 1 ? 1 : (opts.soloZero ? (c === 0 ? 2 : 0) : (c === 0 ? 4 : 0)),
+      cf,
       gain: 0.72, pan: chCount === 1 ? 0 : -0.6 + (1.2 * c) / (chCount - 1),
       cutoff: c === 0 ? 1800 : 0, rev: 0.22, delay: 0.16, chorus: 0.12,
     });
+    if (silence.has(c)) continue;
     const hits = Math.max(2, Math.floor((frames / SR) * 3));
     const step = Math.floor(frames / hits);
     for (let h = 0; h < hits; h++) {
@@ -379,13 +527,30 @@ function makeFixture(frames, chCount, opts = {}) {
   }
   return packHmp2({
     frames, flags: opts.flags ?? FLAG_FADE, channels, events,
-    fx: { masterGain: 1.3, threshold: -18, ratio: 4.5, ceiling: 0.94, revReturn: 0.28, delayReturn: 0.22, chorusReturn: 0.15 },
+    fx: {
+      masterGain: 1.3, threshold: -18, ratio: 4.5, ceiling: 0.94,
+      revReturn: 0.28, delayReturn: 0.22, chorusReturn: 0.15,
+      ...(opts.fx ?? {}),
+    },
   });
 }
 
 function median(arr) {
   const s = [...arr].sort((a, b) => a - b);
   return s[Math.floor(s.length / 2)];
+}
+
+async function expectRejects(fn, pattern, label) {
+  let rejected = false;
+  try {
+    await fn();
+  } catch (err) {
+    rejected = true;
+    if (pattern && !pattern.test(String(err?.message || err))) {
+      throw new Error(`${label}: unexpected rejection message: ${err?.message || err}`);
+    }
+  }
+  assert(rejected, `${label}: expected plan to be rejected`);
 }
 
 const report = {
@@ -397,17 +562,39 @@ const report = {
   checks: {},
   limitations: [
     'Sidechain ducking (cf & 64) reads key_prev from another channel; isolated stem renders see silence on the key.',
-    'HMP2 v2 bus drive/compressor (bus_drive > 0 or bus_flags & 1) are nonlinear across channels summed onto a bus.',
-    'Plans exceeding the 1024-voice global pool cap can steal across channels in serial mode only.',
+    'HMP2 v2 bus drive/compressor (bus_drive > 0 or bus_flags & 1) are nonlinear across channels summed onto a bus, including sample (flags & 4) and paged (flags & 8) plans.',
+    'Plans exceeding the 1024-voice global pool cap can steal across channels in serial mode only (conservatively gated at ec > 1024).',
+    'peakPendingBytes counts only coordinator inflight/pending stem buffers; total memory also includes the host accumulator (frames * 8 B), worker.mjs:46 .slice() copies (frames * 8 B per inflight worker), postMessage planBytes copies, and host + per-worker WASM linear memory (which grows on demand and does not shrink).',
     'render_staged(mode=2) re-validates the full plan and allocates mixer state; parallel overhead can exceed gains on short clips.',
-    'Legacy v1 mono render_events has no pre-master capture/replay ABI.',
+    'Legacy v1 mono render_events has no pre-master capture/replay ABI and is rejected by inspectPlan.',
   ],
 };
 
 let pool = null;
 try {
   const host = loadHostWasm(WASM_PATH);
-  pool = await createPool(WASM_PATH, Math.max(2, WORKERS));
+  const hostOnlyRssMB = +(process.memoryUsage().rss / 1048576).toFixed(2);
+
+  // If --bench is enabled, collect the serial baseline and RSS BEFORE creating workers.
+  let benchPlan = null;
+  let serBenchMs = [];
+  let serBenchRef = null;
+  let serialRssMB = null;
+  if (RUN_BENCH) {
+    const benchFrames = Math.round(BENCH_DURATION * SR);
+    benchPlan = makeFixture(benchFrames, BENCH_CHANNELS, { flags: FLAG_FADE });
+    serBenchRef = renderSerial(host, benchPlan, -1);
+    for (let r = 0; r < BENCH_RUNS; r++) {
+      const t0 = performance.now();
+      renderSerial(host, benchPlan, -1);
+      serBenchMs.push(performance.now() - t0);
+    }
+    serialRssMB = +(process.memoryUsage().rss / 1048576).toFixed(2);
+  }
+
+  pool = await createPool(WASM_PATH, WORKERS);
+  const afterPoolRssMB = +(process.memoryUsage().rss / 1048576).toFixed(2);
+  const ctrlWindow = Math.min(2, MAX_INFLIGHT);
 
   // 1. Separable v1 with active master comp, limiter, sends, and end fade.
   const sepPlan = makeFixture(SR, 4, { flags: FLAG_FADE });
@@ -431,15 +618,87 @@ try {
   const naiveDiff = comparePcm(serial, naive);
   assert(naiveDiff.maxAbs > 1e-2, `expected naive post-master sum to diverge, got ${naiveDiff.maxAbs}`);
 
-  // 2. Compressor bypass bit 1 preservation and mute/solo filtering.
-  const bypassPlan = makeFixture(24000, 3, { flags: FLAG_FADE | FLAG_BYPASS_COMP, muteLast: true });
-  const bpSerial = renderSerial(host, bypassPlan, -1);
-  const bpPar = await renderParallelStaged(host, pool, bypassPlan, MAX_INFLIGHT);
-  const bpDiff = comparePcm(bpSerial, bpPar.pcm);
-  assert(bpPar.info.bypassComp && bpPar.info.activeChannels.length === 2);
-  assert(bpDiff.maxAbs < 1e-4 && bpDiff.maxLsb <= 1, `bypass/mute drifted: ${JSON.stringify(bpDiff)}`);
+  // 2. Independent compressor bypass bit 1, mute, soloZero, and mute+solo checks.
+  const bpHeavyPlan = makeFixture(24000, 3, { flags: FLAG_FADE | FLAG_BYPASS_COMP, fx: { threshold: -30, ratio: 12.0 } });
+  const bpLightPlan = makeFixture(24000, 3, { flags: FLAG_FADE | FLAG_BYPASS_COMP, fx: { threshold: -1, ratio: 1.2 } });
+  const compHeavyPlan = makeFixture(24000, 3, { flags: FLAG_FADE, fx: { threshold: -30, ratio: 12.0 } });
+  const compLightPlan = makeFixture(24000, 3, { flags: FLAG_FADE, fx: { threshold: -1, ratio: 1.2 } });
 
-  // 3. Non-separable controls: sidechain ducking and v2 bus drive/comp.
+  const bpHeavySer = renderSerial(host, bpHeavyPlan, -1);
+  const bpHeavyPar = await renderParallelStaged(host, pool, bpHeavyPlan, MAX_INFLIGHT);
+  const bpLightSer = renderSerial(host, bpLightPlan, -1);
+  const bpLightPar = await renderParallelStaged(host, pool, bpLightPlan, MAX_INFLIGHT);
+  const compHeavyPar = await renderParallelStaged(host, pool, compHeavyPlan, MAX_INFLIGHT);
+  const compLightPar = await renderParallelStaged(host, pool, compLightPlan, MAX_INFLIGHT);
+
+  const bpHeavyDiff = comparePcm(bpHeavySer, bpHeavyPar.pcm);
+  const bpParamDiffPar = comparePcm(bpHeavyPar.pcm, bpLightPar.pcm);
+  const bpParamDiffSer = comparePcm(bpHeavySer, bpLightSer);
+  const compParamDiff = comparePcm(compHeavyPar.pcm, compLightPar.pcm);
+  const bpVsCompDiff = comparePcm(bpHeavyPar.pcm, compHeavyPar.pcm);
+
+  assert(bpHeavyPar.info.bypassComp && !compHeavyPar.info.bypassComp, 'bypass flag detection mismatch');
+  assert(bpHeavyDiff.maxAbs < 1e-4 && bpHeavyDiff.maxLsb <= 1, `bypass parallel vs serial drifted: ${JSON.stringify(bpHeavyDiff)}`);
+  assert.equal(bpParamDiffPar.maxAbs, 0, 'bypass bit 1 must make parallel output invariant to compressor threshold/ratio');
+  assert.equal(bpParamDiffSer.maxAbs, 0, 'bypass bit 1 must make serial output invariant to compressor threshold/ratio');
+  assert(compParamDiff.maxAbs > 1e-2, `expected active comp to react to threshold/ratio, got ${compParamDiff.maxAbs}`);
+  assert(bpVsCompDiff.maxAbs > 1e-2, `expected bypass vs active comp to diverge, got ${bpVsCompDiff.maxAbs}`);
+
+  // Mute (cf & 1) independently checked against silenced-channel baseline and unmuted render.
+  const unmutedPlan = makeFixture(24000, 3, { flags: FLAG_FADE });
+  const mutedPlan = makeFixture(24000, 3, { flags: FLAG_FADE, muteLast: true });
+  const silencedLastPlan = makeFixture(24000, 3, { flags: FLAG_FADE, silenceChannels: [2] });
+  const unmutedPar = await renderParallelStaged(host, pool, unmutedPlan, MAX_INFLIGHT);
+  const mutedSer = renderSerial(host, mutedPlan, -1);
+  const mutedPar = await renderParallelStaged(host, pool, mutedPlan, MAX_INFLIGHT);
+  const silencedLastPar = await renderParallelStaged(host, pool, silencedLastPlan, MAX_INFLIGHT);
+  const muteVsSer = comparePcm(mutedSer, mutedPar.pcm);
+  const muteVsSilenced = comparePcm(mutedPar.pcm, silencedLastPar.pcm);
+  const muteVsUnmuted = comparePcm(mutedPar.pcm, unmutedPar.pcm);
+  assert.deepEqual(mutedPar.info.activeChannels, [0, 1], 'muted channel must be excluded from activeChannels');
+  assert(muteVsSer.maxAbs < 1e-4 && muteVsSer.maxLsb <= 1, `mute parallel vs serial drifted: ${JSON.stringify(muteVsSer)}`);
+  assert.equal(muteVsSilenced.maxAbs, 0, 'muted channel must contribute exact zero');
+  assert(muteVsUnmuted.maxAbs > 1e-2, `expected muting ch2 to change output, got ${muteVsUnmuted.maxAbs}`);
+
+  // Solo (cf & 2 / soloZero) independently checked against silenced-others baseline and unmuted render.
+  const soloPlan = makeFixture(24000, 3, { flags: FLAG_FADE, soloZero: true });
+  const silencedOthersPlan = makeFixture(24000, 3, { flags: FLAG_FADE, silenceChannels: [1, 2] });
+  const soloSer = renderSerial(host, soloPlan, -1);
+  const soloPar = await renderParallelStaged(host, pool, soloPlan, MAX_INFLIGHT);
+  const silencedOthersPar = await renderParallelStaged(host, pool, silencedOthersPlan, MAX_INFLIGHT);
+  const soloVsSer = comparePcm(soloSer, soloPar.pcm);
+  const soloVsSilenced = comparePcm(soloPar.pcm, silencedOthersPar.pcm);
+  const soloVsUnmuted = comparePcm(soloPar.pcm, unmutedPar.pcm);
+  assert.deepEqual(soloPar.info.activeChannels, [0], 'soloZero must keep only channel 0 active');
+  assert(soloVsSer.maxAbs < 1e-4 && soloVsSer.maxLsb <= 1, `soloZero parallel vs serial drifted: ${JSON.stringify(soloVsSer)}`);
+  assert.equal(soloVsSilenced.maxAbs, 0, 'non-solo channels must contribute exact zero');
+  assert(soloVsUnmuted.maxAbs > 1e-2, `expected soloZero to change output, got ${soloVsUnmuted.maxAbs}`);
+
+  // Mute + solo on the same channel (cf = 1 | 2) must yield silence.
+  const muteSoloPlan = makeFixture(4096, 3, { flags: FLAG_FADE, channelFlags: [4 | 1 | 2, 0, 0] });
+  const muteSoloSer = renderSerial(host, muteSoloPlan, -1);
+  const muteSoloPar = await renderParallelStaged(host, pool, muteSoloPlan, MAX_INFLIGHT);
+  const muteSoloZero = comparePcm(muteSoloPar.pcm, new Float32Array(muteSoloPar.pcm.length));
+  const muteSoloVsSer = comparePcm(muteSoloSer, muteSoloPar.pcm);
+  assert.deepEqual(muteSoloPar.info.activeChannels, [], 'muted+soloed channel must leave no active channels');
+  assert.equal(muteSoloZero.maxAbs, 0, 'muted+soloed plan must be exact silence');
+  assert.equal(muteSoloVsSer.maxAbs, 0, 'muted+soloed parallel must match serial silence');
+
+  // 3. Gating and non-separable controls: invalid header, voice-steal risk, sidechain,
+  //    plain v2 bus nonlinear, sample-plane v2 bus nonlinear (flags & 4), paged v2 bus nonlinear (flags & 8).
+  const badMagicPlan = Buffer.alloc(64);
+  badMagicPlan.writeUInt32LE(0x31504d48, 0); // legacy/unsupported magic
+  const badMagicInfo = inspectPlan(badMagicPlan);
+  assert(!badMagicInfo.supportedHeader && !badMagicInfo.linearlySeparable, 'invalid magic must be unsupported');
+  await expectRejects(() => renderParallelStaged(host, pool, badMagicPlan, 1), /Unsupported HMP2 plan/, 'invalid magic');
+
+  const voiceStealEvents = [];
+  for (let i = 0; i < 1025; i++) voiceStealEvents.push({ start: i, length: 64, freq: 220, gain: 0.1, ch: i % 2, seed: i + 1 });
+  const voiceStealPlan = packHmp2({ frames: 4096, flags: FLAG_FADE, channels: [{ preset: 0 }, { preset: 0 }], events: voiceStealEvents });
+  const vsInfo = inspectPlan(voiceStealPlan);
+  assert(vsInfo.voiceStealRisk && !vsInfo.linearlySeparable, 'ec > 1024 must flag voiceStealRisk');
+  await expectRejects(() => renderParallelStaged(host, pool, voiceStealPlan, ctrlWindow), /voice-steal risk/, 'voice-steal gating');
+
   const scPlan = packHmp2({
     frames: 24000, flags: FLAG_FADE,
     channels: [
@@ -451,7 +710,8 @@ try {
       { start: 0, length: 20000, freq: 220, gain: 0.9, ch: 1 },
     ],
   });
-  const scPar = await renderParallelStaged(host, pool, scPlan, 2);
+  await expectRejects(() => renderParallelStaged(host, pool, scPlan, ctrlWindow), /sidechain/, 'sidechain gating');
+  const scPar = await renderParallelStaged(host, pool, scPlan, ctrlWindow, { allowNonSeparable: true });
   const scDiff = comparePcm(renderSerial(host, scPlan, -1), scPar.pcm);
   assert(!scPar.info.linearlySeparable && scPar.info.hasSidechain);
   assert(scDiff.maxAbs > 1e-2, 'expected sidechain control to diverge');
@@ -466,17 +726,81 @@ try {
       { start: 0, length: 16000, freq: 110, gain: 1.0, ch: 1 },
     ],
   });
-  const busPar = await renderParallelStaged(host, pool, busPlan, 2);
+  await expectRejects(() => renderParallelStaged(host, pool, busPlan, ctrlWindow), /bus nonlinearity/, 'v2 bus gating');
+  const busPar = await renderParallelStaged(host, pool, busPlan, ctrlWindow, { allowNonSeparable: true });
   const busDiff = comparePcm(renderSerial(host, busPlan, -1), busPar.pcm);
   assert(!busPar.info.linearlySeparable && busPar.info.hasBusNonlinear);
   assert(busDiff.maxAbs > 1e-2, 'expected v2 bus nonlinear control to diverge');
 
+  // Regression for finding #1: sample-plane (flags & 4) and paged (flags & 8) v2 plans
+  // with nonlinear buses MUST be detected because ext precedes planes (engine/hmp2.blood:64-69).
+  const makeTone = (len, freq, amp) => {
+    const a = new Float32Array(len);
+    for (let i = 0; i < len; i++) a[i] = Math.sin((2 * Math.PI * freq * i) / SR) * amp;
+    return a;
+  };
+  const sampleBusPlan = packHmp2({
+    version: 2, frames: 4096, flags: FLAG_FADE | 4,
+    channels: [{ preset: 0, gain: 0.9 }, { preset: 9, gain: 0.9 }],
+    buses: [{ flags: 1, gain: 1.0, thr: -22, rat: 8.0, drive: 0.8 }],
+    routes: [{ bus: 0 }, { bus: 0 }],
+    samplePlanes: [makeTone(4096, 220, 0.8), makeTone(4096, 110, 0.8)],
+  });
+  const sampleBusInfo = inspectPlan(sampleBusPlan);
+  assert(sampleBusInfo.supportedHeader && sampleBusInfo.hasSamplePlanes && sampleBusInfo.hasBusNonlinear && !sampleBusInfo.linearlySeparable,
+    'sample-plane v2 plan with nonlinear bus must NOT pass as linearlySeparable');
+  await expectRejects(() => renderParallelStaged(host, pool, sampleBusPlan, ctrlWindow), /bus nonlinearity/, 'sample-plane v2 bus gating');
+  const sampleBusPar = await renderParallelStaged(host, pool, sampleBusPlan, ctrlWindow, { allowNonSeparable: true });
+  const sampleBusDiff = comparePcm(renderSerial(host, sampleBusPlan, -1), sampleBusPar.pcm);
+  assert(sampleBusDiff.maxAbs > 1e-2, `expected sample-plane v2 bus nonlinear control to diverge, got ${sampleBusDiff.maxAbs}`);
+
+  const pagedBusPlan = packHmp2({
+    version: 2, frames: 4096, flags: FLAG_FADE | 8,
+    channels: [{ preset: 0, gain: 0.9 }, { preset: 9, gain: 0.9 }],
+    buses: [{ flags: 1, gain: 1.0, thr: -22, rat: 8.0, drive: 0.8 }],
+    routes: [{ bus: 0 }, { bus: 0 }],
+    pagedPlanes: [[makeTone(4096, 220, 0.8)], [makeTone(4096, 110, 0.8)]],
+  });
+  const pagedBusInfo = inspectPlan(pagedBusPlan);
+  assert(pagedBusInfo.supportedHeader && pagedBusInfo.hasPagedPlanes && pagedBusInfo.hasBusNonlinear && !pagedBusInfo.linearlySeparable,
+    'paged v2 plan with nonlinear bus must NOT pass as linearlySeparable');
+  await expectRejects(() => renderParallelStaged(host, pool, pagedBusPlan, ctrlWindow), /bus nonlinearity/, 'paged v2 bus gating');
+  let pagedBusWasm = null;
+  try {
+    const pagedBusSer = renderSerial(host, pagedBusPlan, -1);
+    const pagedBusPar = await renderParallelStaged(host, pool, pagedBusPlan, ctrlWindow, { allowNonSeparable: true });
+    const pagedBusDiff = comparePcm(pagedBusSer, pagedBusPar.pcm);
+    assert(pagedBusDiff.maxAbs > 1e-2, `expected paged v2 bus nonlinear control to diverge, got ${pagedBusDiff.maxAbs}`);
+    pagedBusWasm = { ...pagedBusDiff };
+  } catch (err) {
+    if (/returned 8\b/.test(String(err?.message || err))) {
+      pagedBusWasm = { skipped: true, reason: 'engine.wasm returned 8 (paged flag 8 requires newer DSP build)' };
+    } else {
+      throw err;
+    }
+  }
+
   report.checks = {
-    separable: { ...sepDiff, sha256: sha256(parA.pcm), deterministic: true, peakBufferedStems: parA.peakBufferedStems },
+    separable: {
+      ...sepDiff, sha256: sha256(parA.pcm), deterministic: true,
+      peakBufferedStems: parA.peakBufferedStems, memory: parA.memory,
+    },
     naivePostMaster: naiveDiff,
-    bypassAndMute: bpDiff,
+    bypassBit1: {
+      parallelVsSerial: bpHeavyDiff,
+      bypassParamInvariancePar: bpParamDiffPar,
+      bypassParamInvarianceSer: bpParamDiffSer,
+      activeCompParamContrast: compParamDiff,
+      bypassVsActiveComp: bpVsCompDiff,
+    },
+    mute: { activeChannels: mutedPar.info.activeChannels, vsSerial: muteVsSer, vsSilenced: muteVsSilenced, vsUnmuted: muteVsUnmuted },
+    soloZero: { activeChannels: soloPar.info.activeChannels, vsSerial: soloVsSer, vsSilenced: soloVsSilenced, vsUnmuted: soloVsUnmuted },
+    muteAndSolo: { activeChannels: muteSoloPar.info.activeChannels, vsZero: muteSoloZero, vsSerial: muteSoloVsSer },
+    gating: { invalidHeaderRejected: true, voiceStealRejected: true, sidechainRejected: true, busNonlinearRejected: true, samplePlaneBusRejected: true, pagedBusRejected: true },
     sidechainControl: { flagged: scPar.info.hasSidechain, ...scDiff },
     busNonlinearControl: { flagged: busPar.info.hasBusNonlinear, ...busDiff },
+    samplePlaneBusControl: { flagged: sampleBusInfo.hasBusNonlinear, hasSamplePlanes: sampleBusInfo.hasSamplePlanes, ...sampleBusDiff },
+    pagedBusControl: { flagged: pagedBusInfo.hasBusNonlinear, hasPagedPlanes: pagedBusInfo.hasPagedPlanes, wasm: pagedBusWasm },
   };
 
   // 4. Optional offline PCM comparison via real path (daw.js -> hem pack --strict -> hem render --strict).
@@ -498,50 +822,66 @@ p.clip('main',{bar:0})\n`);
     const rRes = spawnSync(HEM_BIN, ['render', src, '--strict', '-o', wavPath], { encoding: 'utf8', env });
     assert.equal(rRes.status, 0, rRes.stderr + rRes.stdout);
     const realPlan = fs.readFileSync(packedPath);
+    const realInfo = inspectPlan(realPlan);
     const nativePcm = readWavPcm16(wavPath);
-    const parReal = await renderParallelStaged(host, pool, realPlan, MAX_INFLIGHT);
     const serReal = renderSerial(host, realPlan, -1);
-    const nativeVsPar = comparePcm(nativePcm, parReal.pcm);
+    const nativeVsSer = comparePcm(nativePcm, serReal);
+    assert(nativeVsSer.maxLsb <= 2, `native vs serial PCM16 diff too large: ${JSON.stringify(nativeVsSer)}`);
+    assert(realInfo.linearlySeparable, `native offline fixture must be linearly separable, got: ${JSON.stringify(realInfo.unsupportedReasons)}`);
+    const parReal = await renderParallelStaged(host, pool, realPlan, MAX_INFLIGHT);
     const serVsPar = comparePcm(serReal, parReal.pcm);
-    if (parReal.info.linearlySeparable) {
-      assert(nativeVsPar.maxLsb <= 2, `native vs parallel PCM16 diff too large: ${JSON.stringify(nativeVsPar)}`);
-    }
-    report.checks.nativeOffline = { linearlySeparable: parReal.info.linearlySeparable, nativeVsPar, serVsPar };
+    const nativeVsPar = comparePcm(nativePcm, parReal.pcm);
+    assert(serVsPar.maxAbs < 1e-4 && serVsPar.maxLsb <= 1, `native serial vs parallel drifted: ${JSON.stringify(serVsPar)}`);
+    assert(nativeVsPar.maxLsb <= 2, `native vs parallel PCM16 diff too large: ${JSON.stringify(nativeVsPar)}`);
+    report.checks.nativeOffline = { linearlySeparable: realInfo.linearlySeparable, nativeVsSer, serVsPar, nativeVsPar, memory: parReal.memory };
   } else {
     report.checks.nativeOffline = { skipped: true, reason: 'set HEM_BIN to compare against offline hem render WAV' };
   }
 
   // 5. Opt-in timing benchmark (--bench or ISSUE25_BENCH=1).
   if (RUN_BENCH) {
-    const frames = Math.round(BENCH_DURATION * SR);
-    const bPlan = makeFixture(frames, BENCH_CHANNELS, { flags: FLAG_FADE });
-    renderSerial(host, bPlan, -1);
-    await renderParallelStaged(host, pool, bPlan, MAX_INFLIGHT);
-    const serMs = [];
+    const frames = benchPlan.readUInt32LE(12);
+    await renderParallelStaged(host, pool, benchPlan, MAX_INFLIGHT);
     const parMs = [];
+    const workerMsSums = [];
+    const masterMsList = [];
     let peakStems = 0;
+    let peakEstBytes = 0;
+    let peakRssMB = afterPoolRssMB;
     let lastPar = null;
     for (let r = 0; r < BENCH_RUNS; r++) {
-      const t0 = performance.now();
-      renderSerial(host, bPlan, -1);
-      serMs.push(performance.now() - t0);
-      const pr = await renderParallelStaged(host, pool, bPlan, MAX_INFLIGHT);
+      const pr = await renderParallelStaged(host, pool, benchPlan, MAX_INFLIGHT);
       parMs.push(pr.totalMs);
+      workerMsSums.push(pr.workerMsSum);
+      masterMsList.push(pr.masterMs);
       peakStems = Math.max(peakStems, pr.peakBufferedStems);
+      peakEstBytes = Math.max(peakEstBytes, pr.memory.estimatedPeakBytes);
+      peakRssMB = Math.max(peakRssMB, +(process.memoryUsage().rss / 1048576).toFixed(2));
       lastPar = pr;
     }
-    const serMed = median(serMs);
+    const benchDiff = comparePcm(serBenchRef, lastPar.pcm);
+    assert(lastPar.info.linearlySeparable, 'bench fixture must be linearly separable');
+    assert(peakStems <= MAX_INFLIGHT, 'bench bounded in-flight window exceeded');
+    assert(benchDiff.maxAbs < 1e-4 && benchDiff.maxLsb <= 1, `bench parallel vs serial drifted: ${JSON.stringify(benchDiff)}`);
+    const serMed = median(serBenchMs);
     const parMed = median(parMs);
-    const serRef = renderSerial(host, bPlan, -1);
     report.bench = {
       channels: BENCH_CHANNELS, durationSec: BENCH_DURATION, frames, runs: BENCH_RUNS,
       serialMedianMs: +serMed.toFixed(2),
       parallelMedianMs: +parMed.toFixed(2),
+      workerMsSumMedian: +median(workerMsSums).toFixed(2),
+      masterMsMedian: +median(masterMsList).toFixed(2),
       speedup: +(serMed / Math.max(0.01, parMed)).toFixed(3),
       peakBufferedStems: peakStems,
       peakPendingBytes: lastPar.peakPendingBytes,
-      rssMB: +(process.memoryUsage().rss / 1048576).toFixed(2),
-      diff: comparePcm(serRef, lastPar.pcm),
+      memory: { ...lastPar.memory, estimatedPeakBytesMax: peakEstBytes },
+      rssMB: {
+        hostOnly: hostOnlyRssMB,
+        serialBaseline: serialRssMB,
+        afterPoolInit: afterPoolRssMB,
+        parallelPeak: peakRssMB,
+      },
+      diff: benchDiff,
     };
   }
 

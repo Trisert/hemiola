@@ -21,7 +21,7 @@ self.onmessage = (event) => {
   if (msg.type === 'init') {
     try {
       wasm = loadWasm(msg.wasmPath);
-      self.postMessage({ type: 'ready' });
+      self.postMessage({ type: 'ready', wasmMemoryBytes: wasm.memory.buffer.byteLength });
     } catch (err) {
       self.postMessage({ type: 'init-error', error: String(err?.message || err) });
     }
@@ -43,12 +43,14 @@ self.onmessage = (event) => {
     const rc = wasm.render_staged(planPtr, plan.length, outPtr, outFloats, SR, stem, 1);
     if (rc !== 0) throw new Error(`render_staged(stem=${stem}, mode=1) returned ${rc}`);
     // Re-read wasm.memory.buffer after the call in case linear memory grew.
+    // Note: .slice() allocates a transient samples*4 byte copy to detach from WASM memory before transfer.
     const premaster = new Float32Array(wasm.memory.buffer, outPtr + samples * 4, samples).slice();
+    const wasmMemoryBytes = wasm.memory.buffer.byteLength;
     for (let i = 0; i < premaster.length; i++) {
       if (!Number.isFinite(premaster[i])) throw new Error(`non-finite sample at ${i} (stem=${stem})`);
     }
     const ms = performance.now() - t0;
-    self.postMessage({ type: 'done', id, order, stem, frames, ms, premaster }, [premaster.buffer]);
+    self.postMessage({ type: 'done', id, order, stem, frames, ms, wasmMemoryBytes, premaster }, [premaster.buffer]);
   } catch (err) {
     self.postMessage({ type: 'error', id, order, stem, error: String(err?.message || err) });
   } finally {
