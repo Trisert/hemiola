@@ -1,0 +1,683 @@
+// Reproducible evaluation harness for issue #10.
+// Compares shorter bass windows and predictive matching separately against real scripts/analyze-partials.mjs.
+// Also validates generated HSP1 files through the real HEM_BIN release binary when available.
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { analyzePcm, parseHsp, renderHsp48k, validateHsp } from './analyze-exp.mjs';
+import { buildFixtures, HOP, SR, writeWavStereo16 } from './fixtures.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO = resolve(HERE, '../..');
+const REAL_ANALYZER = join(REPO, 'scripts/analyze-partials.mjs');
+const HEM_BIN = process.env.HEM_BIN || join(REPO, 'rust/target/release/hem');
+
+const VARIANTS = [
+  { id: 'base', group: 'control', lowN: 4096, lowWidth: 2400, mode: 'baseline', label: '100 ms / baseline' },
+  // Sweep A: shorter bass windows only (baseline matching)
+  { id: 'win-1600', group: 'window', lowN: 4096, lowWidth: 1600, mode: 'baseline', label: '66.7 ms (1600/4096) / baseline' },
+  { id: 'win-1200', group: 'window', lowN: 4096, lowWidth: 1200, mode: 'baseline', label: '50.0 ms (1200/4096) / baseline' },
+  { id: 'win-960', group: 'window', lowN: 4096, lowWidth: 960, mode: 'baseline', label: '40.0 ms (960/4096) / baseline' },
+  { id: 'win-720', group: 'window', lowN: 4096, lowWidth: 720, mode: 'baseline', label: '30.0 ms (720/4096) / baseline' },
+  { id: 'win-1200-n2048', group: 'window', lowN: 2048, lowWidth: 1200, mode: 'baseline', label: '50.0 ms (1200/2048) / baseline' },
+  // Sweep B: predictive matching only (baseline 100 ms bass window)
+  { id: 'pred-vel', group: 'predictive', lowN: 4096, lowWidth: 2400, mode: 'pred-vel', label: '100 ms / damped vel' },
+  { id: 'pred-vel-ema', group: 'predictive', lowN: 4096, lowWidth: 2400, mode: 'pred-vel-ema', label: '100 ms / EMA vel' },
+  { id: 'pred-vel-inst', group: 'predictive', lowN: 4096, lowWidth: 2400, mode: 'pred-vel-inst', label: '100 ms / vel + inst slope' },
+  // Informational combined (kept separate from single-variable claims)
+  { id: 'win-1200+pred-vel', group: 'combined', lowN: 4096, lowWidth: 1200, mode: 'pred-vel', label: '50.0 ms / damped vel' },
+  { id: 'win-960+pred-vel', group: 'combined', lowN: 4096, lowWidth: 960, mode: 'pred-vel', label: '40.0 ms / damped vel' },
+  { id: 'win-1200+pred-vel-inst', group: 'combined', lowN: 4096, lowWidth: 1200, mode: 'pred-vel-inst', label: '50.0 ms / vel + inst slope' },
+  // Sweep C: adaptive monocomponent glide window + glide-only predictive matching
+  { id: 'adapt-960', group: 'adaptive', lowN: 4096, lowWidth: 2400, lowShortWidth: 960, adaptive: 'glide-win', mode: 'baseline', label: '100/40 ms adaptive / baseline' },
+  { id: 'adapt-720', group: 'adaptive', lowN: 4096, lowWidth: 2400, lowShortWidth: 720, adaptive: 'glide-win', mode: 'baseline', label: '100/30 ms adaptive / baseline' },
+  { id: 'adapt-720+pred', group: 'adaptive', lowN: 4096, lowWidth: 2400, lowShortWidth: 720, adaptive: 'glide-win+pred', mode: 'baseline', label: '100/30 ms adaptive / glide vel' },
+  { id: 'adapt-720+match', group: 'adaptive', lowN: 4096, lowWidth: 2400, lowShortWidth: 720, adaptive: 'glide-win+match', mode: 'baseline', label: '100/30 ms adaptive / glide match' },
+  { id: 'adapt-720+match+lead', group: 'adaptive', lowN: 4096, lowWidth: 2400, lowShortWidth: 720, adaptive: 'glide-win+match+lead', mode: 'baseline', label: '100/30 ms adaptive+edge / glide match' },
+  { id: 'adapt-960+match+lead', group: 'adaptive', lowN: 4096, lowWidth: 2400, lowShortWidth: 960, adaptive: 'glide-win+match+lead', mode: 'baseline', label: '100/40 ms adaptive+edge / glide match' },
+];
+
+const cents = (est, ref) => 1200 * Math.log2(est / ref);
+
+function rmsRange(x, lo, hi) {
+  const a = Math.max(0, lo);
+  const b = Math.min(x.length, hi);
+  if (b <= a) return 0;
+  let sum = 0;
+  for (let i = a; i < b; i++) sum += x[i] * x[i];
+  return Math.sqrt(sum / (b - a));
+}
+
+function peakRange(x, lo, hi) {
+  const a = Math.max(0, lo);
+  const b = Math.min(x.length, hi);
+  let p = 0;
+  for (let i = a; i < b; i++) {
+    const v = Math.abs(x[i]);
+    if (v > p) p = v;
+  }
+  return p;
+}
+
+function envelope(x, winSamples = 48) {
+  // 2 ms RMS envelope at 24 kHz (winSamples=48) or 48 kHz (winSamples=96), hop = 0.5 ms.
+  const step = Math.max(1, Math.floor(winSamples / 4));
+  const out = [];
+  for (let i = 0; i + winSamples <= x.length; i += step) {
+    out.push(rmsRange(x, i, i + winSamples));
+  }
+  return { env: out, step };
+}
+
+function median(arr) {
+  if (!arr.length) return null;
+  const s = [...arr].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) * 0.5;
+}
+
+function isNearOnset(t, onsets, before = 0.01, after = 0.02) {
+  return onsets.some((o) => t >= o - before && t <= o + after);
+}
+
+function analyzeBirthsAndChains(parsed, fixture) {
+  let birthsTotal = 0;
+  let birthsPostAttack = 0;
+  let birthsBassPostAttack = 0;
+  let activeHops = 0;
+  let stepFalseLinks = 0;
+
+  // Track chain lengths for dominant partial in expected band
+  let prevChainLen = [];
+  let maxChain = 0;
+  let prevRows = [];
+
+  for (let f = 0; f < parsed.count; f++) {
+    const t = f * HOP / SR;
+    const row = parsed.rows[f];
+    if (row.partials.length > 0) activeHops++;
+    const near = isNearOnset(t, fixture.onsets, 0.01, 0.02);
+    const chainLen = new Array(row.partials.length).fill(1);
+
+    for (let i = 0; i < row.partials.length; i++) {
+      const p = row.partials[i];
+      if (p.id === 255) {
+        birthsTotal++;
+        if (!near) {
+          birthsPostAttack++;
+          if (p.freq < 260) birthsBassPostAttack++;
+        }
+      } else {
+        chainLen[i] = (prevChainLen[p.id] || 0) + 1;
+        if (fixture.kind === 'step') {
+          const prevP = prevRows[p.id];
+          if (Math.abs(t - fixture.stepTime) <= 0.03 && prevP && Math.abs(p.freq - prevP.freq) > 15) {
+            stepFalseLinks++;
+          }
+        }
+      }
+      if (chainLen[i] > maxChain) maxChain = chainLen[i];
+    }
+    prevChainLen = chainLen;
+    prevRows = row.partials;
+  }
+
+  // Also count how many distinct chain IDs carry the kick fundamental per onset.
+  let kickFundamentalSwitches = 0;
+  if (fixture.kind === 'kick') {
+    let lastDom = null;
+    for (let f = 0; f < parsed.count; f++) {
+      const t = f * HOP / SR;
+      const ft = fixture.trueFreq(t);
+      const amp = fixture.trueAmp(t);
+      if (ft === null || amp < 0.04) {
+        lastDom = null;
+        continue;
+      }
+      const row = parsed.rows[f];
+      let bestIdx = -1;
+      let bestErr = 600; // cents
+      for (let i = 0; i < row.partials.length; i++) {
+        const p = row.partials[i];
+        const e = Math.abs(cents(p.freq, ft));
+        if (e < bestErr) {
+          bestErr = e;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx === -1) {
+        lastDom = null;
+      } else {
+        const linked = row.partials[bestIdx].id;
+        if (lastDom !== null && linked !== lastDom) kickFundamentalSwitches++;
+        lastDom = bestIdx;
+      }
+    }
+  }
+
+  return {
+    birthsTotal,
+    birthsPostAttack,
+    birthsBassPostAttack,
+    birthsPerActiveHop: activeHops ? birthsTotal / activeHops : 0,
+    maxChain,
+    kickFundamentalSwitches,
+    stepFalseLinks,
+  };
+}
+
+function measurePitch(parsed, fixture) {
+  const [tLo, tHi] = fixture.evalWindow;
+
+  if (fixture.kind === 'chord') {
+    const compErrs = fixture.trueFreqs.map(() => []);
+    let evalHops = 0;
+    let allDetected = 0;
+    let lowPairDetected = 0;
+    for (let f = 0; f < parsed.count; f++) {
+      const t = f * HOP / SR;
+      if (t < tLo || t > tHi) continue;
+      evalHops++;
+      const row = parsed.rows[f];
+      let hitMask = 0;
+      for (let c = 0; c < fixture.trueFreqs.length; c++) {
+        const tf = fixture.trueFreqs[c];
+        let best = Infinity;
+        for (const p of row.partials) {
+          const e = Math.abs(cents(p.freq, tf));
+          if (e < best) best = e;
+        }
+        if (best <= 100) {
+          compErrs[c].push(best);
+          hitMask |= 1 << c;
+        }
+      }
+      if (hitMask === (1 << fixture.trueFreqs.length) - 1) allDetected++;
+      if ((hitMask & 0b11) === 0b11) lowPairDetected++;
+    }
+    const allErrs = compErrs.flat();
+    return {
+      pitchMeanCents: allErrs.length ? allErrs.reduce((a, b) => a + b, 0) / allErrs.length : null,
+      pitchRmsCents: allErrs.length ? Math.sqrt(allErrs.reduce((a, b) => a + b * b, 0) / allErrs.length) : null,
+      pitchMaxCents: allErrs.length ? Math.max(...allErrs) : null,
+      chordDetectPct: evalHops ? (100 * allDetected) / evalHops : 0,
+      lowPairDetectPct: evalHops ? (100 * lowPairDetected) / evalHops : 0,
+    };
+  }
+
+  if (fixture.kind === 'step') {
+    const errs = [];
+    for (let f = 0; f < parsed.count; f++) {
+      const t = f * HOP / SR;
+      if (t >= 0.08 && t <= 0.32 || t >= 0.38 && t <= 0.62) {
+        const tf = t < fixture.stepTime ? fixture.fBefore : fixture.fAfter;
+        const row = parsed.rows[f];
+        let best = Infinity;
+        for (const p of row.partials) {
+          const e = Math.abs(cents(p.freq, tf));
+          if (e < best) best = e;
+        }
+        if (best < 400) errs.push(best);
+      }
+    }
+    return {
+      pitchMedCents: median(errs),
+      pitchRmsCents: errs.length ? Math.sqrt(errs.reduce((a, b) => a + b * b, 0) / errs.length) : null,
+      pitchMaxCents: errs.length ? Math.max(...errs) : null,
+    };
+  }
+
+  const targetFn = fixture.trueFreq || (() => fixture.trueFreqs[0]);
+  const errs = [];
+  let missingHops = 0;
+  let evalHops = 0;
+  for (let f = 0; f < parsed.count; f++) {
+    const t = f * HOP / SR;
+    if (t < tLo || t > tHi) continue;
+    const tf = targetFn(t);
+    if (tf === null) continue;
+    if (fixture.trueAmp && fixture.trueAmp(t) < 0.05) continue;
+    evalHops++;
+    const row = parsed.rows[f];
+    let best = Infinity;
+    for (const p of row.partials) {
+      if (fixture.glideBand && (p.freq < fixture.glideBand[0] || p.freq > fixture.glideBand[1])) continue;
+      const e = Math.abs(cents(p.freq, tf));
+      if (e < best) best = e;
+    }
+    if (best < 600) errs.push(best);
+    else missingHops++;
+  }
+
+  // Optimal integer-hop lag minimizing pitch RMS error on kicks
+  let glideBestLagMs = null;
+  if (fixture.kind === 'kick') {
+    let bestRms = Infinity;
+    for (let lag = -5; lag <= 5; lag++) {
+      let sse = 0, cnt = 0;
+      for (let f = 0; f < parsed.count; f++) {
+        const t = f * HOP / SR;
+        if (t < tLo || t > tHi) continue;
+        const tf = targetFn(t + lag * HOP / SR);
+        if (tf === null || (fixture.trueAmp && fixture.trueAmp(t + lag * HOP / SR) < 0.05)) continue;
+        const row = parsed.rows[f];
+        let best = Infinity;
+        for (const p of row.partials) {
+          if (p.freq < fixture.glideBand[0] || p.freq > fixture.glideBand[1]) continue;
+          const e = Math.abs(cents(p.freq, tf));
+          if (e < best) best = e;
+        }
+        if (best < 600) {
+          sse += best * best;
+          cnt++;
+        }
+      }
+      if (cnt > 5) {
+        const r = Math.sqrt(sse / cnt);
+        if (r < bestRms) {
+          bestRms = r;
+          glideBestLagMs = lag * 10;
+        }
+      }
+    }
+  }
+
+  return {
+    pitchMedCents: median(errs),
+    pitchRmsCents: errs.length ? Math.sqrt(errs.reduce((a, b) => a + b * b, 0) / errs.length) : null,
+    pitchMaxCents: errs.length ? Math.max(...errs) : null,
+    missingHops,
+    evalHops,
+    glideBestLagMs,
+  };
+}
+
+function measureTransient(hspBuf, fixture) {
+  const synth48 = renderHsp48k(hspBuf, { side: 0, width: 0.65, noise: 0.0 });
+  // Decimate 2:1 to 24 kHz for direct comparison against fixture.left (well below 12 kHz).
+  const synth24 = new Float32Array(fixture.frames);
+  for (let i = 0; i < fixture.frames; i++) synth24[i] = synth48[i * 2] || 0;
+  const ref24 = fixture.left;
+
+  const refRms = rmsRange(ref24, 0, fixture.frames);
+  const synRms = rmsRange(synth24, 0, fixture.frames);
+  const rmsRatio = refRms > 0 ? synRms / refRms : 0;
+
+  // Envelope metrics (2 ms RMS window, 0.5 ms step)
+  const { env: refEnv, step } = envelope(ref24, 48);
+  const { env: synEnv } = envelope(synth24, 48);
+
+  const onset = fixture.onsets[0];
+  let envSse = 0, envRefE = 0;
+  for (const o of fixture.onsets) {
+    const eLo = Math.max(0, Math.floor((o - 0.01) * SR / step));
+    const eHi = Math.min(refEnv.length, Math.ceil((o + 0.06) * SR / step));
+    for (let i = eLo; i < eHi; i++) {
+      const d = synEnv[i] - refEnv[i];
+      envSse += d * d;
+      envRefE += refEnv[i] * refEnv[i];
+    }
+  }
+  const envNrmseAttack = envRefE > 0 ? Math.sqrt(envSse / envRefE) : 0;
+
+  let preRingRatio = null;
+  let onsetShiftMs = null;
+  let peakCrestErrDb = null;
+
+  if (onset >= 0.03) {
+    const preLo = Math.round((onset - 0.03) * SR);
+    const preHi = Math.round((onset - 0.002) * SR);
+    const atkLo = Math.round(onset * SR);
+    const atkHi = Math.round((onset + 0.05) * SR);
+    const atkRms = rmsRange(ref24, atkLo, atkHi);
+    const preRms = rmsRange(synth24, preLo, preHi);
+    preRingRatio = atkRms > 0 ? preRms / atkRms : 0;
+
+    // -6 dB attack crossing in [onset - 0.04, onset + 0.04]
+    const searchLo = Math.max(0, Math.floor((onset - 0.04) * SR / step));
+    const searchHi = Math.min(refEnv.length, Math.ceil((onset + 0.04) * SR / step));
+    const crossTime = (env) => {
+      let mx = 0;
+      for (let i = searchLo; i < searchHi; i++) if (env[i] > mx) mx = env[i];
+      const th = mx * 0.5;
+      for (let i = searchLo; i < searchHi; i++) if (env[i] >= th) return (i * step + 24) / SR;
+      return null;
+    };
+    const rCross = crossTime(refEnv);
+    const sCross = crossTime(synEnv);
+    if (rCross !== null && sCross !== null) onsetShiftMs = (sCross - rCross) * 1000;
+
+    const rCrest = 20 * Math.log10((peakRange(ref24, atkLo, atkHi) + 1e-12) / (rmsRange(ref24, atkLo, atkHi) + 1e-12));
+    const sCrest = 20 * Math.log10((peakRange(synth24, atkLo, atkHi) + 1e-12) / (rmsRange(synth24, atkLo, atkHi) + 1e-12));
+    peakCrestErrDb = sCrest - rCrest;
+  }
+
+  return { rmsRatio, envNrmseAttack, preRingRatio, onsetShiftMs, peakCrestErrDb };
+}
+
+function readWavMono48k(path) {
+  const b = readFileSync(path);
+  let off = 12;
+  let channels = 0, sampleRate = 0, bits = 0;
+  while (off + 8 <= b.length) {
+    const id = b.subarray(off, off + 4).toString();
+    const size = b.readUInt32LE(off + 4);
+    off += 8;
+    if (id === 'fmt ') {
+      channels = b.readUInt16LE(off + 2);
+      sampleRate = b.readUInt32LE(off + 4);
+      bits = b.readUInt16LE(off + 14);
+    } else if (id === 'data') {
+      if (bits !== 16 || sampleRate !== 48000) throw Error(`unexpected WAV fmt: sr=${sampleRate} bits=${bits}`);
+      const samples = size / (2 * channels);
+      const out = new Float32Array(samples);
+      for (let i = 0; i < samples; i++) {
+        out[i] = b.readInt16LE(off + i * 2 * channels) / 32768;
+      }
+      return out;
+    }
+    off += size + (size & 1);
+  }
+  throw Error('missing data chunk');
+}
+
+function verifyWithHem(tmpRoot, hspFiles) {
+  if (!existsSync(HEM_BIN)) return { skipped: `HEM_BIN not found: ${HEM_BIN}` };
+  const sampleRoot = join(tmpRoot, 'samples');
+  const sock = join(tmpRoot, 'd.sock');
+  mkdirSync(sampleRoot, { recursive: true });
+  const results = [];
+
+  for (const item of hspFiles) {
+    const name = `${item.fixture.id}_${item.variant.id}.hsp`;
+    writeFileSync(join(sampleRoot, name), item.hsp);
+    const durSec = item.fixture.duration.toFixed(3);
+    const songPath = join(tmpRoot, `${item.fixture.id}_${item.variant.id}.js`);
+    const wavPath = join(tmpRoot, `${item.fixture.id}_${item.variant.id}.hem.wav`);
+    const song = `// @hemiola 2
+const p = daw.project({tempo:120,bars:2,durationSec:${durSec},master:{bypassComp:true}});
+p.channel('probe',{preset:'bell',pan:-1,sampler:{spectral:"${name}",side:'left',noise:0,width:0.65,tilt:0}});
+p.clip(p.pattern('test',{bars:2}).notes('probe',[{beat:0,dur:${durSec}*2,note:'c4',vel:1}]),{bar:0});
+`;
+    writeFileSync(songPath, song);
+    const r = spawnSync(
+      HEM_BIN,
+      ['render', songPath, '-o', wavPath, '--strict'],
+      {
+        env: {
+          ...process.env,
+          HEMIOLA_ROOT: REPO,
+          HEMIOLA_SAMPLES: sampleRoot,
+          SB_DAEMON_SOCK: sock,
+          TMPDIR: tmpRoot,
+        },
+        encoding: 'utf8',
+      },
+    );
+    if (r.status !== 0) {
+      throw Error(`${name}: ${r.error || r.stderr || r.stdout}`);
+    }
+    const wav = readWavMono48k(wavPath);
+    const mirror = renderHsp48k(item.hsp, { side: 0, width: 0.65, noise: 0.0 });
+    const n = Math.min(wav.length, mirror.length);
+    const refRms = rmsRange(item.fixture.left, 0, item.fixture.frames);
+    const wavRms = rmsRange(wav, 0, n);
+    const mirRms = rmsRange(mirror, 0, n);
+    const { env: envW } = envelope(wav.subarray(0, n), 96);
+    const { env: envM } = envelope(mirror.subarray(0, n), 96);
+    let sse = 0, refE = 0;
+    for (let i = 0; i < Math.min(envW.length, envM.length); i++) {
+      const d = envW[i] - envM[i];
+      sse += d * d;
+      refE += envM[i] * envM[i];
+    }
+    results.push({
+      fixture: item.fixture.id,
+      variant: item.variant.id,
+      ok: true,
+      frames: wav.length,
+      hemRms: wavRms,
+      mirrorRms: mirRms,
+      hemOverRefRms: refRms > 0 ? wavRms / refRms : 0,
+      hemVsMirrorEnvNrmse: refE > 0 ? Math.sqrt(sse / refE) : 0,
+    });
+  }
+  return { skipped: null, results };
+}
+
+function fmt(v, digits = 2) {
+  if (v === null || v === undefined || Number.isNaN(v)) return '—';
+  return v.toFixed(digits);
+}
+
+function pcm16InterleavedF32(left, right) {
+  const out = new Float32Array(left.length * 2);
+  for (let i = 0; i < left.length; i++) {
+    const l = Math.max(-1, Math.min(1, left[i]));
+    const r = Math.max(-1, Math.min(1, right[i]));
+    out[i * 2] = Math.round(l * 32767) / 32768;
+    out[i * 2 + 1] = Math.round(r * 32767) / 32768;
+  }
+  return out;
+}
+
+function main() {
+  const cacheBase = join(homedir(), '.cache');
+  mkdirSync(cacheBase, { recursive: true });
+  const tmpRoot = mkdtempSync(join(cacheBase, 'hem10.'));
+  try {
+    const fixtures = buildFixtures();
+    const decoded = new Map();
+
+    // Noise is disabled in both renderers. Only the eight residual bytes
+    // per hop vary with #9; compare every partial, link and header byte.
+    function partialBytes(hsp) {
+      const copy = Buffer.from(hsp);
+      for (let p = 12; p < copy.length; p += 9 + 5 * copy[p]) copy.fill(0, p+1, p+9);
+      return copy;
+    }
+    // (runs real analyze-partials.mjs + ffmpeg on every fixture once; no redundant ffmpeg decode).
+    let baselinePartialsByteIdentical = false;
+    if (!process.env.SKIP_GATE1) {
+      for (const fx of fixtures) {
+        const wavPath = join(tmpRoot, `${fx.id}.wav`);
+        const hspPath = join(tmpRoot, `${fx.id}.real.hsp`);
+        writeWavStereo16(wavPath, fx.left, fx.right);
+        const pcm = pcm16InterleavedF32(fx.left, fx.right);
+        decoded.set(fx.id, pcm);
+
+        const t0 = Date.now();
+        const r = spawnSync(process.execPath, [REAL_ANALYZER, wavPath, hspPath], { encoding: 'utf8' });
+        if (r.status !== 0) throw Error(`real analyze-partials.mjs failed on ${fx.id}: ${r.stderr || r.stdout}`);
+        const realBuf = readFileSync(hspPath);
+        validateHsp(realBuf);
+
+        const rep = analyzePcm(pcm, { lowN: 4096, lowWidth: 2400, mode: 'baseline' });
+        if (!partialBytes(rep.hsp).equals(partialBytes(realBuf))) {
+          throw Error(`baseline replica diverged from real analyze-partials.mjs on ${fx.id} (len ${rep.hsp.length} vs ${realBuf.length})`);
+        }
+        console.error(`[gate1] ${fx.id}: identical partials (${realBuf.length} B, ${Date.now() - t0} ms)`);
+      }
+      baselinePartialsByteIdentical = true;
+      console.log(`PASS: baseline partials match scripts/analyze-partials.mjs across all ${fixtures.length} fixtures.`);
+    } else {
+      for (const fx of fixtures) {
+        decoded.set(fx.id, pcm16InterleavedF32(fx.left, fx.right));
+      }
+      console.log('SKIP_GATE1=1: skipped subprocess comparison against real scripts/analyze-partials.mjs.');
+    }
+
+    const rows = [];
+    const hemTargets = [];
+    const hemPairs = process.env.HEM_CHECK_FULL
+      ? null
+      : new Set([
+          'kick_classic:base',
+          'kick_classic:win-1200',
+          'kick_classic:pred-vel',
+          'kick_classic:adapt-720+match',
+          'kick_classic:adapt-720+match+lead',
+          'tone_110:base',
+          'tone_110:adapt-720+match+lead',
+        ]);
+    const hemPickVariants = new Set(['base', 'win-1200', 'win-960', 'pred-vel', 'pred-vel-inst', 'win-1200+pred-vel', 'adapt-720+match', 'adapt-720+match+lead']);
+    const hemPickFixtures = new Set(['kick_classic', 'kick_fast', 'tone_110', 'tone_bass_chord', 'pair_55_73']);
+
+    for (const v of VARIANTS) {
+      for (const fx of fixtures) {
+        const { hsp, glideTriggers } = analyzePcm(decoded.get(fx.id), v);
+        validateHsp(hsp);
+        const parsed = parseHsp(hsp);
+        const births = analyzeBirthsAndChains(parsed, fx);
+        const pitch = measurePitch(parsed, fx);
+        const trans = measureTransient(hsp, fx);
+        rows.push({ variant: v.id, group: v.group, fixture: fx.id, kind: fx.kind, glideTriggers, ...births, ...pitch, ...trans });
+        const includeHem = hemPairs
+          ? hemPairs.has(`${fx.id}:${v.id}`)
+          : (hemPickVariants.has(v.id) && hemPickFixtures.has(fx.id));
+        if (includeHem) {
+          hemTargets.push({ variant: v, fixture: fx, hsp });
+        }
+      }
+    }
+
+    // Print concise comparison tables
+    const byGroup = ['control', 'window', 'predictive', 'combined', 'adaptive'];
+    const printKickSummary = () => {
+      console.log('\n=== Kicks (sum across kick_classic, kick_fast, kick_sub_long, kick_multi) ===');
+      console.log('variant                group      births  postAtk  bassPost  switches  rmsCent  lagMs  envNRMSE  preRing  onsetMs  crestErrDb');
+      for (const v of VARIANTS) {
+        const ks = rows.filter((r) => r.variant === v.id && r.kind === 'kick');
+        const sum = (k) => ks.reduce((a, b) => a + (b[k] || 0), 0);
+        const avg = (k) => ks.reduce((a, b) => a + (b[k] || 0), 0) / ks.length;
+        console.log(
+          `${v.id.padEnd(22)} ${v.group.padEnd(10)} ` +
+          `${String(sum('birthsTotal')).padStart(6)}  ` +
+          `${String(sum('birthsPostAttack')).padStart(7)}  ` +
+          `${String(sum('birthsBassPostAttack')).padStart(8)}  ` +
+          `${String(sum('kickFundamentalSwitches')).padStart(8)}  ` +
+          `${fmt(avg('pitchRmsCents'), 1).padStart(7)}  ` +
+          `${fmt(avg('glideBestLagMs'), 1).padStart(5)}  ` +
+          `${fmt(avg('envNrmseAttack'), 3).padStart(8)}  ` +
+          `${fmt(avg('preRingRatio'), 3).padStart(7)}  ` +
+          `${fmt(avg('onsetShiftMs'), 2).padStart(7)}  ` +
+          `${fmt(avg('peakCrestErrDb'), 2).padStart(10)}`,
+        );
+      }
+    };
+
+    const printPerKick = () => {
+      console.log('\n=== Per-kick post-attack bass births & attack envelope NRMSE ===');
+      console.log('fixture         variant                births  bassPost  switches  rmsCent  envNRMSE  preRing  onsetMs');
+      for (const fxId of ['kick_classic', 'kick_fast', 'kick_sub_long', 'kick_multi']) {
+        for (const v of VARIANTS) {
+          const r = rows.find((x) => x.fixture === fxId && x.variant === v.id);
+          console.log(
+            `${fxId.padEnd(15)} ${v.id.padEnd(22)} ` +
+            `${String(r.birthsTotal).padStart(6)}  ` +
+            `${String(r.birthsBassPostAttack).padStart(8)}  ` +
+            `${String(r.kickFundamentalSwitches).padStart(8)}  ` +
+            `${fmt(r.pitchRmsCents, 1).padStart(7)}  ` +
+            `${fmt(r.envNrmseAttack, 3).padStart(8)}  ` +
+            `${fmt(r.preRingRatio, 3).padStart(7)}  ` +
+            `${fmt(r.onsetShiftMs, 2).padStart(7)}`,
+          );
+        }
+      }
+    };
+
+    const printTones = () => {
+      console.log('\n=== Steady tones, bass chord (55+73.4+110+220 Hz) & discrete step control ===');
+      console.log('variant                t55_c  t110_c  t440_c  vib_c  t55_b  t110_b  chord%  pair55_73%  chord_c  stepFL  step_c');
+      for (const v of VARIANTS) {
+        const g = (id) => rows.find((r) => r.variant === v.id && r.fixture === id);
+        const t55 = g('tone_55'), t110 = g('tone_110'), t440 = g('tone_440'), vib = g('tone_vibrato');
+        const ch = g('tone_bass_chord'), st = g('step_bass');
+        console.log(
+          `${v.id.padEnd(22)} ` +
+          `${fmt(t55.pitchRmsCents, 2).padStart(5)}  ` +
+          `${fmt(t110.pitchRmsCents, 2).padStart(6)}  ` +
+          `${fmt(t440.pitchRmsCents, 2).padStart(6)}  ` +
+          `${fmt(vib.pitchRmsCents, 1).padStart(5)}  ` +
+          `${String(t55.birthsPostAttack).padStart(5)}  ` +
+          `${String(t110.birthsPostAttack).padStart(6)}  ` +
+          `${fmt(ch.chordDetectPct, 1).padStart(6)}  ` +
+          `${fmt(ch.lowPairDetectPct, 1).padStart(10)}  ` +
+          `${fmt(ch.pitchMeanCents, 2).padStart(7)}  ` +
+          `${String(st.stepFalseLinks).padStart(6)}  ` +
+          `${fmt(st.pitchRmsCents, 2).padStart(6)}`,
+        );
+      }
+    };
+
+    const printExtras = () => {
+      console.log('\n=== Extra controls: pair_55_73, kick_plus_bass, bass_glide_up (and adaptive trigger frames) ===');
+      console.log('variant                pair%  pair_c  mixB  mixBP  mix_c  mixEnv  upB  upBP  up_c  upEnv  trig(k/ch/p/mix/up/st)');
+      for (const v of VARIANTS) {
+        const g = (id) => rows.find((r) => r.variant === v.id && r.fixture === id);
+        const pr = g('pair_55_73'), mx = g('kick_plus_bass'), up = g('bass_glide_up');
+        const tr = [
+          g('kick_classic').glideTriggers,
+          g('tone_bass_chord').glideTriggers,
+          pr.glideTriggers,
+          mx.glideTriggers,
+          up.glideTriggers,
+          g('step_bass').glideTriggers,
+        ].join('/');
+        console.log(
+          `${v.id.padEnd(22)} ` +
+          `${fmt(pr.lowPairDetectPct, 1).padStart(5)}  ` +
+          `${fmt(pr.pitchMeanCents, 2).padStart(6)}  ` +
+          `${String(mx.birthsTotal).padStart(4)}  ` +
+          `${String(mx.birthsBassPostAttack).padStart(5)}  ` +
+          `${fmt(mx.pitchRmsCents, 1).padStart(5)}  ` +
+          `${fmt(mx.envNrmseAttack, 3).padStart(6)}  ` +
+          `${String(up.birthsTotal).padStart(3)}  ` +
+          `${String(up.birthsBassPostAttack).padStart(4)}  ` +
+          `${fmt(up.pitchRmsCents, 1).padStart(4)}  ` +
+          `${fmt(up.envNrmseAttack, 3).padStart(5)}  ` +
+          tr,
+        );
+      }
+    };
+
+    printKickSummary();
+    printPerKick();
+    printTones();
+    printExtras();
+
+    // End-to-end HEM_BIN verification
+    const hemCheck = process.env.SKIP_HEM ? { skipped: 'SKIP_HEM=1' } : verifyWithHem(tmpRoot, hemTargets);
+    console.log('\n=== Real HEM_BIN HSP1 render check ===');
+    if (hemCheck.skipped) {
+      console.log(`SKIPPED: ${hemCheck.skipped}`);
+    } else {
+      for (const res of hemCheck.results) {
+        if (!res.ok) {
+          console.log(`FAIL ${res.fixture} ${res.variant}: ${res.error}`);
+        } else {
+          console.log(
+            `OK   ${res.fixture.padEnd(13)} ${res.variant.padEnd(18)} frames=${res.frames} ` +
+            `hem/refRMS=${fmt(res.hemOverRefRms, 3)} hemVsMirrorEnvNRMSE=${fmt(res.hemVsMirrorEnvNrmse, 4)}`,
+          );
+        }
+      }
+    }
+
+    const outJson = {
+      generatedAt: new Date().toISOString(),
+      variants: VARIANTS,
+      baselinePartialsByteIdentical,
+      groups: byGroup,
+      rows,
+      hemCheck,
+    };
+    if (process.env.OUT_JSON) writeFileSync(process.env.OUT_JSON, JSON.stringify(outJson, null, 2) + '\n');
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+main();
