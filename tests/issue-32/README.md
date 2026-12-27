@@ -5,8 +5,6 @@ Verifies that Studio indicates mono browser preview and unsupported native DSP f
 ## Run (Bun only)
 
 ```sh
-PATH="$HOME/.cache/hem-bun150:$HOME/.local/bin:/usr/bin:/bin" \
-TMPDIR="$(mktemp -d ~/.cache/iv.XXXXXX)" \
 bun test tests/issue-32/preview-notice.test.mjs
 ```
 

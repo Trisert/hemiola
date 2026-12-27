@@ -535,12 +535,12 @@ function updatePreviewUI() {
     ? `${info.detailText}\nEngine fallback active: JS synth instead of Blood WASM.`
     : info.detailText;
   if (el.previewBadge) {
-    el.previewBadge.textContent = info.unsupported ? info.badgeText : (fallback ? 'MONO · JS' : info.badgeText);
+    el.previewBadge.textContent = info.badgeText + (fallback ? ' · JS' : '');
     el.previewBadge.className = 'chip preview-badge' + (warn ? ' warn' : '');
     el.previewBadge.title = detail;
   }
   if (el.previewChip) {
-    el.previewChip.textContent = !info.unsupported && fallback ? 'preview: mono · js' : info.chipText;
+    el.previewChip.textContent = info.chipText + (fallback ? ' · js' : '');
     el.previewChip.className = 'chip' + (warn ? ' warn' : '');
     el.previewChip.title = detail;
   }

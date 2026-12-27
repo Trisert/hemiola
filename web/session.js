@@ -27,6 +27,11 @@ export function previewNotice(ir, capabilities = null) {
     const sends = Array.isArray(ir.mixer?.sends) ? ir.mixer.sends : [];
     const automation = Array.isArray(ir.automation) ? ir.automation : [];
     const master = ir.mixer?.master;
+    const meter = ir.meta?.timeSig;
+    if (Array.isArray(meter) && (meter[0] !== 4 || meter[1] !== 4)) {
+      previewOnly.push('meter');
+      details.push(`time signature: ${meter.join('/')}`);
+    }
 
     const panned = [
       ...channels.filter((c) => isFiniteNum(c?.pan) && c.pan !== 0).map((c) => c.id),
@@ -87,8 +92,11 @@ export function previewNotice(ir, capabilities = null) {
           if (v !== null && v !== undefined && !BRIDGE_PARAMS.has(k)) extraParams.add(k);
         }
       }
-      const raw = (typeof c?.preset === 'string' && c.preset.trim())
-        || (typeof c?.synth === 'string' && c.synth.trim())
+      for (const key of Object.keys(c?.groove ?? {})) {
+        if (!['swing', 'humanize', 'humanizeGain'].includes(key)) extraParams.add(`groove.${key}`);
+      }
+      const raw = (typeof c?.synth === 'string' && c.synth.trim())
+        || (typeof c?.preset === 'string' && c.preset.trim())
         || '';
       if (raw && !BRIDGE_SYNTHS.has(raw.toLowerCase())) {
         mappedSynths.push(`${c.id} (${raw})`);

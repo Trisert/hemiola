@@ -115,6 +115,9 @@ try {
   if (!rerunStatus.startsWith('ok')) throw new Error('rerun failed: ' + rerunStatus);
 
   // Play and verify transport advances
+  if (!await evalJs(`document.querySelector('#previewBadge')?.innerText.includes('MONO')`)) {
+    throw new Error('Missing mono indication before playback');
+  }
   await evalJs(`document.getElementById('playBtn').click()`);
   await waitFor(() => evalJs(`window.__strudelBlood.state.playing === true`), 4000, 'playing');
   await sleep(1100);
