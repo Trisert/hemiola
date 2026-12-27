@@ -32,6 +32,8 @@ mkdir -p "$BASE_TMP"
 WORK="$(mktemp -d "$BASE_TMP/blood15.XXXXXX")"
 if [[ "${KEEP_TMP:-0}" != "1" ]]; then
     trap 'rm -rf "$WORK"' EXIT
+else
+    echo "Probe files: $WORK" >&2
 fi
 
 build_and_run() {
