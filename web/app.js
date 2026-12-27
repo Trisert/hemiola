@@ -21,7 +21,8 @@ const el = {
   chanVol: $('chanVol'), volReadout: $('volReadout'), fxTitle: $('fxTitle'), knobs: $('knobs'),
   projectTitleInput: $('projectTitleInput'), statEvents: $('statEvents'), statRender: $('statRender'),
   statPeak: $('statPeak'), statLength: $('statLength'), deleteChannelBtn: $('deleteChannelBtn'),
-  engineChip: $('engineChip'), runtimeChip: $('runtimeChip'), srVal: $('srVal'), statusInfo: $('statusInfo'),
+  engineChip: $('engineChip'), runtimeChip: $('runtimeChip'), previewChip: $('previewChip'),
+  previewBadge: $('previewBadge'), previewNotice: $('previewNotice'), srVal: $('srVal'), statusInfo: $('statusInfo'),
   toast: $('toast'),
 };
 
@@ -521,6 +522,36 @@ function updateChips() {
     el.runtimeChip.className = 'chip';
   }
   el.srVal.textContent = `${SR} Hz`;
+  updatePreviewUI();
+}
+
+function updatePreviewUI() {
+  const ir = sessionName ? revision?.ir || null : null;
+  const caps = sessionName ? revision?.capabilities || null : null;
+  const info = Live.previewNotice(ir, caps);
+  const fallback = state.wasmError || state.engineMode === 'js-fallback';
+  const warn = info.unsupported || !!fallback;
+  const detail = fallback
+    ? `${info.detailText}\nEngine fallback active: JS synth instead of Blood WASM.`
+    : info.detailText;
+  if (el.previewBadge) {
+    el.previewBadge.textContent = info.unsupported ? info.badgeText : (fallback ? 'MONO · JS' : info.badgeText);
+    el.previewBadge.className = 'chip preview-badge' + (warn ? ' warn' : '');
+    el.previewBadge.title = detail;
+  }
+  if (el.previewChip) {
+    el.previewChip.textContent = !info.unsupported && fallback ? 'preview: mono · js' : info.chipText;
+    el.previewChip.className = 'chip' + (warn ? ' warn' : '');
+    el.previewChip.title = detail;
+  }
+  if (el.previewNotice) {
+    el.previewNotice.hidden = !sessionName;
+    if (sessionName) {
+      el.previewNotice.textContent = detail;
+      el.previewNotice.className = 'preview-notice' + (warn ? ' warn' : '');
+      el.previewNotice.title = detail;
+    }
+  }
 }
 
 function exportWav() {
@@ -1045,7 +1076,7 @@ function renderMixer() {
   mWrap.appendChild(state.mixerMaster.el);
   const mFoot = document.createElement('div');
   mFoot.className = 'strip-foot';
-  mFoot.textContent = '48 kHz · wasm';
+  mFoot.textContent = `${SR / 1000} kHz · ${state.engineMode === 'js-fallback' ? 'js' : 'wasm'}`;
   master.append(mName, mSub, mDb, mWrap, mFoot);
   el.mixerStrips.appendChild(master);
 }
@@ -2117,6 +2148,7 @@ function installRevision(data) {
   $('revision').textContent = `rev ${data.rev}`;
   $('sessionDetails').textContent = data.ir ? JSON.stringify({
     mixer: data.ir.mixer, automation: data.ir.automation, playlist: data.ir.playlist,
+    ...(data.capabilities?.ignored?.length ? { ignored: data.capabilities.ignored } : {}),
   }, null, 2) : 'Legacy session · compiled events are shown as a read-only grid.';
   document.querySelector('.panel-actions .hint').textContent = data.ir ? 'select a clip · drag to move its repeats' : 'select a clip · click ruler to seek';
   document.querySelector('#rackView .view-foot').textContent = data.ir ? 'Edit steps and levels · Apply writes daw.edit operations to the shared script' : 'Read-only preview · edit the shared source in Script';
