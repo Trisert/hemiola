@@ -506,8 +506,10 @@ try {
   git(['init', '-b', 'main']);
   git(['remote', 'add', 'origin', OFFICIAL_ORIGIN]);
   fs.mkdirSync(path.join(fakeRepo, 'examples'), { recursive: true });
+  fs.mkdirSync(path.join(fakeRepo, 'rust'));
+  fs.writeFileSync(path.join(fakeRepo, 'rust/Cargo.toml'), '# disposable cargo stub fixture\n');
   fs.writeFileSync(path.join(fakeRepo, 'examples/v2-headless.js'), '// disposable fixture v1\n');
-  git(['add', 'examples/v2-headless.js']);
+  git(['add', 'examples/v2-headless.js', 'rust/Cargo.toml']);
   git(['commit', '-m', 'Initial disposable install']);
   const oldSha = git(['rev-parse', 'HEAD']).stdout.trim();
 
