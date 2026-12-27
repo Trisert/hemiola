@@ -101,7 +101,10 @@ jobs:
           bun tests/daemon-mcp.mjs
           bun tests/cli.mjs
           bun tests/issue-16/run.mjs
+          bun tests/issue-18/self-test.mjs
           bun tests/issue-19/run.mjs
+          bun tests/issue-21/run.mjs
+          bun spikes/issue-10/self-test.mjs
 
       - name: Package smoke archive
         run: |
