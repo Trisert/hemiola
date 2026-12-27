@@ -105,6 +105,8 @@ jobs:
           bun tests/issue-19/run.mjs
           bun tests/issue-21/run.mjs
           bun tests/issue-27/render-diagnostics.mjs
+          bun tests/issue-28/sfz-compare.mjs
+          bun tests/issue-29/articulation-humanize.mjs
           bun test tests/issue-32/preview-notice.test.mjs
           bun spikes/issue-10/self-test.mjs
 
