@@ -7,14 +7,16 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
-  existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
-  readFileSync,
   readSync,
+  rmdirSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,6 +27,10 @@ const MAX_SAMPLE_RATE = 384000;
 const DEFAULT_PREROLL_SEC = 5;
 const DEFAULT_MAX_LUFS_DIFF = 0.3;
 const DEFAULT_MAX_TRUE_PEAK_DB = -0.1;
+// `hem analyze` rounds integratedLoudnessLufs to 2 decimals; each reading has
+// up to ±0.005 LU rounding error, so pairwise spread may exceed reported diff by 0.01 LU.
+const LUFS_ROUNDING_HALF_STEP = 0.005;
+const LUFS_ROUNDING_MARGIN = 2 * LUFS_ROUNDING_HALF_STEP;
 const LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 export function parseArgs(argv) {
@@ -364,10 +370,160 @@ function round(val, digits = 4) {
   return Math.round(val * f) / f;
 }
 
+function pathExistsNoFollow(p) {
+  try {
+    lstatSync(p);
+    return true;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+function validateOutDir(outDir) {
+  let lst;
+  try {
+    lst = lstatSync(outDir);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return;
+    throw err;
+  }
+  if (lst.isSymbolicLink()) {
+    let st;
+    try {
+      st = statSync(outDir);
+    } catch {
+      throw new Error(`Output path is a dangling symlink: ${outDir}`);
+    }
+    if (!st.isDirectory()) {
+      throw new Error(`Output path exists and is not a directory: ${outDir}`);
+    }
+    return;
+  }
+  if (!lst.isDirectory()) {
+    throw new Error(`Output path exists and is not a directory: ${outDir}`);
+  }
+}
+
 function checkNoOverwrite(paths) {
   for (const p of paths) {
-    if (existsSync(p)) {
+    if (pathExistsNoFollow(p)) {
       throw new Error(`Refusing to overwrite existing path: ${p}`);
+    }
+  }
+}
+
+function validateOutputAnalysis(
+  analysis,
+  context,
+  maxTruePeakDb,
+  extraClippedCount = 0,
+  clipDetail = '',
+) {
+  if (!analysis || typeof analysis !== 'object') {
+    throw new Error(`${context}: missing analysis object from hem analyze`);
+  }
+  const { clippedSamples, truePeakDb, integratedLoudnessLufs } = analysis;
+  if (
+    typeof clippedSamples !== 'number' ||
+    !Number.isInteger(clippedSamples) ||
+    clippedSamples < 0
+  ) {
+    throw new Error(`${context}: missing or invalid clippedSamples (${String(clippedSamples)})`);
+  }
+  if (typeof truePeakDb !== 'number' || !Number.isFinite(truePeakDb)) {
+    throw new Error(`${context}: missing or invalid truePeakDb (${String(truePeakDb)})`);
+  }
+  if (
+    typeof integratedLoudnessLufs !== 'number' ||
+    !Number.isFinite(integratedLoudnessLufs)
+  ) {
+    throw new Error(
+      `${context}: no measurable integrated loudness (${String(integratedLoudnessLufs)})`,
+    );
+  }
+  if (clippedSamples > 0 || extraClippedCount > 0) {
+    const suffix = clipDetail ? ` ${clipDetail}` : '';
+    throw new Error(
+      `${context} clipped${suffix} (clippedSamples=${clippedSamples}, peakDb=${analysis.peakDb}, truePeakDb=${truePeakDb})`,
+    );
+  }
+  if (truePeakDb > maxTruePeakDb) {
+    throw new Error(
+      `${context} exceeds true-peak ceiling ${maxTruePeakDb} dBTP (truePeakDb=${truePeakDb}, clippedSamples=${clippedSamples})`,
+    );
+  }
+}
+
+export function publishNoClobber(outDir, files, hooks = {}) {
+  const resolvedOut = resolve(outDir);
+  validateOutDir(resolvedOut);
+  const targetPaths = files.map((f) => join(resolvedOut, f.fileName));
+  checkNoOverwrite(targetPaths);
+
+  const createdDirs = [];
+  let cur = resolvedOut;
+  while (true) {
+    try {
+      lstatSync(cur);
+      break;
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        createdDirs.push(cur);
+        const parent = dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  let publishStageDir = null;
+  const publishedPaths = [];
+  try {
+    if (createdDirs.length > 0) {
+      mkdirSync(resolvedOut, { recursive: true });
+    }
+    checkNoOverwrite(targetPaths);
+    publishStageDir = mkdtempSync(join(resolvedOut, '.hem-lv-publish-'));
+    const staged = [];
+    for (const file of files) {
+      const stagedPath = join(publishStageDir, file.fileName);
+      writeFileSync(stagedPath, file.buf, { flag: 'wx' });
+      staged.push({ stagedPath, targetPath: join(resolvedOut, file.fileName) });
+    }
+    for (let i = 0; i < staged.length; i += 1) {
+      const { stagedPath, targetPath } = staged[i];
+      if (hooks.onBeforeLink) hooks.onBeforeLink(targetPath, i);
+      // Hard-linking from a same-FS staging dir fails with EEXIST on any
+      // pre-existing path, including dangling symlinks.
+      linkSync(stagedPath, targetPath);
+      publishedPaths.push(targetPath);
+    }
+  } catch (err) {
+    for (let i = publishedPaths.length - 1; i >= 0; i -= 1) {
+      try {
+        unlinkSync(publishedPaths[i]);
+      } catch {
+        // Best-effort rollback of files published by this call.
+      }
+    }
+    if (publishStageDir) {
+      rmSync(publishStageDir, { recursive: true, force: true });
+      publishStageDir = null;
+    }
+    for (const dir of createdDirs) {
+      try {
+        rmdirSync(dir);
+      } catch {
+        // Best-effort rollback of empty directories created by this call.
+      }
+    }
+    throw err;
+  } finally {
+    if (publishStageDir) {
+      rmSync(publishStageDir, { recursive: true, force: true });
     }
   }
 }
@@ -377,9 +533,7 @@ export function buildListeningVariants(rawOpts) {
   const hemBin = opts.hemBin || process.env.HEM_BIN || 'hem';
   const outDir = resolve(opts.outDir);
 
-  if (existsSync(outDir) && !statSync(outDir).isDirectory()) {
-    throw new Error(`Output path exists and is not a directory: ${outDir}`);
-  }
+  validateOutDir(outDir);
 
   // Parse and validate every source header before doing any heavy work.
   const headers = opts.variants.map((v) => ({
@@ -449,6 +603,8 @@ export function buildListeningVariants(rawOpts) {
       writeFileSync(rawWavPath, encodePcm16Wav(rawSamples, sampleRate, channels));
       const rawAnalysis = runHemAnalyze(rawWavPath, hemBin);
       if (
+        !rawAnalysis ||
+        typeof rawAnalysis !== 'object' ||
         typeof rawAnalysis.integratedLoudnessLufs !== 'number' ||
         !Number.isFinite(rawAnalysis.integratedLoudnessLufs)
       ) {
@@ -477,25 +633,13 @@ export function buildListeningVariants(rawOpts) {
       writeFileSync(stagedWav, outBuf);
       const outputAnalysis = runHemAnalyze(stagedWav, hemBin);
 
-      if (outputAnalysis.clippedSamples > 0 || clippedByGain > 0) {
-        throw new Error(
-          `Variant "${item.label}" clipped after gain ${round(gainDb, 2)} dB (clippedSamples=${outputAnalysis.clippedSamples}, peakDb=${outputAnalysis.peakDb}, truePeakDb=${outputAnalysis.truePeakDb})`,
-        );
-      }
-      if (
-        typeof outputAnalysis.truePeakDb === 'number' &&
-        outputAnalysis.truePeakDb > opts.maxTruePeakDb
-      ) {
-        throw new Error(
-          `Variant "${item.label}" exceeds true-peak ceiling ${opts.maxTruePeakDb} dBTP (truePeakDb=${outputAnalysis.truePeakDb}, clippedSamples=${outputAnalysis.clippedSamples})`,
-        );
-      }
-      if (
-        typeof outputAnalysis.integratedLoudnessLufs !== 'number' ||
-        !Number.isFinite(outputAnalysis.integratedLoudnessLufs)
-      ) {
-        throw new Error(`Variant "${item.label}" output loudness became unmeasurable`);
-      }
+      validateOutputAnalysis(
+        outputAnalysis,
+        `Variant "${item.label}"`,
+        opts.maxTruePeakDb,
+        clippedByGain,
+        `after gain ${round(gainDb, 2)} dB`,
+      );
 
       let mono = null;
       if (emitMono) {
@@ -504,19 +648,11 @@ export function buildListeningVariants(rawOpts) {
         const stagedMono = join(stageDir, `${item.label}.mono.wav`);
         writeFileSync(stagedMono, monoBuf);
         const monoAnalysis = runHemAnalyze(stagedMono, hemBin);
-        if (monoAnalysis.clippedSamples > 0) {
-          throw new Error(
-            `Variant "${item.label}" mono fold-down clipped (clippedSamples=${monoAnalysis.clippedSamples})`,
-          );
-        }
-        if (
-          typeof monoAnalysis.truePeakDb === 'number' &&
-          monoAnalysis.truePeakDb > opts.maxTruePeakDb
-        ) {
-          throw new Error(
-            `Variant "${item.label}" mono fold-down exceeds true-peak ceiling ${opts.maxTruePeakDb} dBTP (truePeakDb=${monoAnalysis.truePeakDb})`,
-          );
-        }
+        validateOutputAnalysis(
+          monoAnalysis,
+          `Variant "${item.label}" mono fold-down`,
+          opts.maxTruePeakDb,
+        );
         mono = {
           fileName: `${item.label}.mono.wav`,
           buf: monoBuf,
@@ -542,15 +678,35 @@ export function buildListeningVariants(rawOpts) {
       });
     }
 
-    // Verify pairwise integrated loudness spread is strictly < maxLufsDiff.
+    // Verify pairwise integrated loudness spread is strictly < maxLufsDiff
+    // even under worst-case ±0.005 LU rounding per 2-decimal reading.
     const lufsValues = stagedOutputs.map((x) => x.outputAnalysis.integratedLoudnessLufs);
     const minOutLufs = Math.min(...lufsValues);
     const maxOutLufs = Math.max(...lufsValues);
-    const loudnessSpreadLu = round(maxOutLufs - minOutLufs, 4);
-    if (loudnessSpreadLu >= opts.maxLufsDiff) {
+    const rawSpreadLu = maxOutLufs - minOutLufs;
+    const loudnessSpreadLu = round(rawSpreadLu, 6);
+    const conservativeSpreadLu = round(rawSpreadLu + LUFS_ROUNDING_MARGIN, 6);
+    if (conservativeSpreadLu >= opts.maxLufsDiff) {
       throw new Error(
-        `Output loudness spread ${loudnessSpreadLu} LU is not < ${opts.maxLufsDiff} LU (${minOutLufs}..${maxOutLufs} LUFS)`,
+        `Output loudness spread ${loudnessSpreadLu} LU (conservative bound ${conservativeSpreadLu} LU with ±${LUFS_ROUNDING_HALF_STEP} LU rounding per reading) is not < ${opts.maxLufsDiff} LU (${minOutLufs}..${maxOutLufs} LUFS)`,
       );
+    }
+
+    // Verify mono fold-down loudness spread with the same conservative bound.
+    let monoLoudnessSpreadLu = null;
+    let monoConservativeSpreadLu = null;
+    if (emitMono) {
+      const monoLufsValues = stagedOutputs.map((x) => x.mono.analysis.integratedLoudnessLufs);
+      const minMonoLufs = Math.min(...monoLufsValues);
+      const maxMonoLufs = Math.max(...monoLufsValues);
+      const rawMonoSpreadLu = maxMonoLufs - minMonoLufs;
+      monoLoudnessSpreadLu = round(rawMonoSpreadLu, 6);
+      monoConservativeSpreadLu = round(rawMonoSpreadLu + LUFS_ROUNDING_MARGIN, 6);
+      if (monoConservativeSpreadLu >= opts.maxLufsDiff) {
+        throw new Error(
+          `Mono fold-down loudness spread ${monoLoudnessSpreadLu} LU (conservative bound ${monoConservativeSpreadLu} LU with ±${LUFS_ROUNDING_HALF_STEP} LU rounding per reading) is not < ${opts.maxLufsDiff} LU (${minMonoLufs}..${maxMonoLufs} LUFS)`,
+        );
+      }
     }
 
     // Verify sources were not modified.
@@ -560,16 +716,6 @@ export function buildListeningVariants(rawOpts) {
         throw new Error(`Source file changed during processing: ${item.sourcePath}`);
       }
     }
-
-    const monoLufsValues = emitMono
-      ? stagedOutputs
-          .map((x) => x.mono?.analysis.integratedLoudnessLufs)
-          .filter((v) => typeof v === 'number' && Number.isFinite(v))
-      : [];
-    const monoLoudnessSpreadLu =
-      monoLufsValues.length >= 2
-        ? round(Math.max(...monoLufsValues) - Math.min(...monoLufsValues), 4)
-        : null;
 
     const manifest = {
       schemaVersion: 1,
@@ -599,9 +745,12 @@ export function buildListeningVariants(rawOpts) {
         targetLufs: round(targetLufs, 2),
         mode: opts.targetLufs !== null ? 'explicit' : 'quietest-variant',
         maxLufsDiffLu: opts.maxLufsDiff,
+        roundingMarginLu: LUFS_ROUNDING_MARGIN,
         measuredSpreadLu: loudnessSpreadLu,
+        conservativeSpreadLu,
         maxTruePeakDb: opts.maxTruePeakDb,
         monoLoudnessSpreadLu,
+        monoConservativeSpreadLu,
       },
       variants: stagedOutputs.map((x) => ({
         label: x.label,
@@ -625,16 +774,19 @@ export function buildListeningVariants(rawOpts) {
       })),
     };
 
-    // Final overwrite check and exclusive writes (never truncate existing files).
-    mkdirSync(outDir, { recursive: true });
-    checkNoOverwrite(plannedTargets);
+    // Same-FS staging + exclusive hard links (no-clobber) with rollback on failure.
+    const publishFiles = [];
     for (const item of stagedOutputs) {
-      writeFileSync(join(outDir, item.fileName), item.buf, { flag: 'wx' });
+      publishFiles.push({ fileName: item.fileName, buf: item.buf });
       if (item.mono) {
-        writeFileSync(join(outDir, item.mono.fileName), item.mono.buf, { flag: 'wx' });
+        publishFiles.push({ fileName: item.mono.fileName, buf: item.mono.buf });
       }
     }
-    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { flag: 'wx' });
+    publishFiles.push({
+      fileName: 'manifest.json',
+      buf: `${JSON.stringify(manifest, null, 2)}\n`,
+    });
+    publishNoClobber(outDir, publishFiles);
 
     return { manifestPath, manifest };
   } finally {

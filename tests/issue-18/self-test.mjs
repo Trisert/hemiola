@@ -8,10 +8,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { encodePcm16Wav, parseWavHeader, runHemAnalyze } from './listening-variants.mjs';
+import { encodePcm16Wav, parseWavHeader, publishNoClobber, runHemAnalyze } from './listening-variants.mjs';
 
 const SR = 48000;
 const CLI_PATH = resolve(import.meta.dir, 'listening-variants.mjs');
@@ -73,11 +73,11 @@ function writeMonoSynth(filePath, { durationSec, amp, freq, markers = [] }) {
   return { frames, samples };
 }
 
-function runCli(args) {
+function runCli(args, envOverrides = {}) {
   try {
     const stdout = execFileSync(process.execPath, [CLI_PATH, ...args], {
       encoding: 'utf8',
-      env: process.env,
+      env: { ...process.env, ...envOverrides },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     return { status: 0, stdout, stderr: '' };
@@ -90,8 +90,8 @@ function runCli(args) {
   }
 }
 
-function expectFail(name, args, pattern) {
-  const res = runCli(args);
+function expectFail(name, args, pattern, envOverrides = {}) {
+  const res = runCli(args, envOverrides);
   assert.notEqual(res.status, 0, `${name}: expected failure, got exit 0`);
   assert.match(res.stderr, pattern, `${name}: unexpected stderr: ${res.stderr}`);
   console.log(`  PASS [fail] ${name}`);
@@ -158,6 +158,7 @@ try {
   // Verify output WAVs independently with hem analyze and sample-by-sample checks.
   const synthByLabel = { ref: synthA, cand_loud: synthB, cand_quiet: synthC };
   const measuredLufs = [];
+  const measuredMonoLufs = [];
   for (const v of manifest.variants) {
     const analysis = runHemAnalyze(v.outputPath, HEM_BIN);
     assert.equal(analysis.channels, 2);
@@ -196,8 +197,19 @@ try {
       assert.ok(Math.abs(out.samples[outFrame * 2] - prevL) > 1000, `${v.label} marker@${m.frame} L not localized`);
     }
 
-    // Mono fold-down check.
+    // Mono fold-down check (timing, clipping, true peak, loudness).
     assert.ok(v.monoPath && existsSync(v.monoPath), `${v.label}: missing mono fold-down`);
+    const monoAnalysis = runHemAnalyze(v.monoPath, HEM_BIN);
+    assert.equal(monoAnalysis.channels, 1);
+    assert.equal(monoAnalysis.sampleRate, SR);
+    assert.equal(monoAnalysis.frames, 8 * SR);
+    assert.equal(monoAnalysis.clippedSamples, 0);
+    assert.equal(typeof monoAnalysis.truePeakDb, 'number');
+    assert.ok(monoAnalysis.truePeakDb <= -0.1, `${v.label}: mono truePeakDb ${monoAnalysis.truePeakDb} > -0.1`);
+    assert.equal(typeof monoAnalysis.integratedLoudnessLufs, 'number');
+    assert.ok(Number.isFinite(monoAnalysis.integratedLoudnessLufs));
+    measuredMonoLufs.push(monoAnalysis.integratedLoudnessLufs);
+
     const mono = readPcm16(v.monoPath);
     assert.equal(mono.header.channels, 1);
     assert.equal(mono.header.frames, 8 * SR);
@@ -208,9 +220,18 @@ try {
     }
   }
   const actualSpread = Math.max(...measuredLufs) - Math.min(...measuredLufs);
-  assert.ok(actualSpread < 0.3, `independent hem analyze spread ${actualSpread.toFixed(3)} LU >= 0.3`);
+  assert.ok(actualSpread + 0.01 < 0.3, `independent hem analyze spread ${actualSpread.toFixed(3)} LU (+0.01 margin) >= 0.3`);
+  const actualMonoSpread = Math.max(...measuredMonoLufs) - Math.min(...measuredMonoLufs);
+  assert.ok(
+    actualMonoSpread + 0.01 < 0.3,
+    `independent mono spread ${actualMonoSpread.toFixed(3)} LU (+0.01 margin) >= 0.3`,
+  );
+  assert.equal(manifest.loudness.roundingMarginLu, 0.01);
+  assert.ok(manifest.loudness.conservativeSpreadLu < 0.3);
+  assert.equal(typeof manifest.loudness.monoLoudnessSpreadLu, 'number');
+  assert.ok(manifest.loudness.monoConservativeSpreadLu < 0.3);
   console.log(
-    `  PASS [ok] stereo + 5s real pre-roll + markers + mono fold-down (spread=${actualSpread.toFixed(2)} LU)`,
+    `  PASS [ok] stereo + 5s real pre-roll + markers + mono fold-down (spread=${actualSpread.toFixed(2)} LU, mono=${actualMonoSpread.toFixed(2)} LU)`,
   );
 
   // 2. Mono source support with --end.
@@ -420,6 +441,238 @@ try {
     ['--variant', `a=${srcA}`, '--variant', `b=${srcB}`, '--start', '5.5', '--end', '7.0', '--duration', '1.5', '--out', join(workDir, 'x')],
     /exactly one of --end/,
   );
+
+  // 13. Dangling symlink at second output leaves no extra files or staging dirs.
+  const outDangling = join(workDir, 'out-dangling');
+  mkdirSync(outDangling);
+  const danglingCand = join(outDangling, 'cand.wav');
+  symlinkSync(join(workDir, 'does-not-exist-target.wav'), danglingCand);
+  expectFail(
+    'dangling symlink at cand.wav',
+    [
+      '--variant', `ref=${srcA}`,
+      '--variant', `cand=${srcB}`,
+      '--start', '6.0',
+      '--duration', '2.0',
+      '--out', outDangling,
+    ],
+    /Refusing to overwrite existing path/,
+  );
+  assert.deepEqual(readdirSync(outDangling), ['cand.wav']);
+  assert.equal(lstatSync(danglingCand).isSymbolicLink(), true);
+
+  // Dangling symlink as outDir itself is rejected without creating anything.
+  const danglingOutDir = join(workDir, 'out-dangling-dir');
+  symlinkSync(join(workDir, 'does-not-exist-dir'), danglingOutDir);
+  expectFail(
+    'dangling symlink as outDir',
+    [
+      '--variant', `ref=${srcA}`,
+      '--variant', `cand=${srcB}`,
+      '--start', '6.0',
+      '--duration', '2.0',
+      '--out', danglingOutDir,
+    ],
+    /dangling symlink/,
+  );
+  assert.equal(lstatSync(danglingOutDir).isSymbolicLink(), true);
+  assert.equal(existsSync(join(workDir, 'does-not-exist-dir')), false);
+
+  // Mid-publish rollback (foreign dangling symlink race): removes first published
+  // file and staging dir while preserving the foreign dangling symlink.
+  const rollbackRaceOut = join(workDir, 'rollback-race');
+  assert.throws(
+    () =>
+      publishNoClobber(
+        rollbackRaceOut,
+        [
+          { fileName: 'ref.wav', buf: Buffer.from('ref') },
+          { fileName: 'cand.wav', buf: Buffer.from('cand') },
+          { fileName: 'manifest.json', buf: Buffer.from('{}') },
+        ],
+        {
+          onBeforeLink(targetPath, idx) {
+            if (idx === 1) symlinkSync(join(workDir, 'missing.wav'), targetPath);
+          },
+        },
+      ),
+    (err) => err && err.code === 'EEXIST',
+  );
+  assert.deepEqual(readdirSync(rollbackRaceOut), ['cand.wav']);
+  assert.equal(lstatSync(join(rollbackRaceOut, 'cand.wav')).isSymbolicLink(), true);
+
+  // Mid-publish rollback (internal error): removes first published file,
+  // staging dir, outDir, and newly created parent dir.
+  const rollbackRoot = join(workDir, 'rollback-root');
+  const rollbackOut = join(rollbackRoot, 'pack');
+  assert.throws(
+    () =>
+      publishNoClobber(
+        rollbackOut,
+        [
+          { fileName: 'ref.wav', buf: Buffer.from('ref') },
+          { fileName: 'cand.wav', buf: Buffer.from('cand') },
+        ],
+        {
+          onBeforeLink(_targetPath, idx) {
+            if (idx === 1) throw new Error('simulated link failure');
+          },
+        },
+      ),
+    /simulated link failure/,
+  );
+  assert.equal(existsSync(rollbackOut), false, 'rollback failed to remove outDir');
+  assert.equal(existsSync(rollbackRoot), false, 'rollback failed to remove created parent dir');
+  console.log('  PASS [ok] publishNoClobber rollback leaves zero owned files/dirs');
+
+  // 14. Out-of-phase stereo (L = -R) with --emit-mono cancels to silence -> reject.
+  const oopA = join(workDir, 'oop_a.wav');
+  const oopB = join(workDir, 'oop_b.wav');
+  for (const [p, amp, freq] of [[oopA, 0.25, 440], [oopB, 0.18, 520]]) {
+    const frames = 8 * SR;
+    const samples = new Int16Array(frames * 2);
+    for (let i = 0; i < frames; i += 1) {
+      const q = quantize(amp * Math.sin(2 * Math.PI * freq * (i / SR)));
+      samples[i * 2] = q;
+      samples[i * 2 + 1] = -q;
+    }
+    writeFileSync(p, encodePcm16Wav(samples, SR, 2));
+  }
+  const outOop = join(workDir, 'out-oop');
+  expectFail(
+    'out-of-phase L=-R mono silence',
+    [
+      '--variant', `ref=${oopA}`,
+      '--variant', `cand=${oopB}`,
+      '--start', '5.5',
+      '--duration', '2.0',
+      '--emit-mono',
+      '--out', outOop,
+    ],
+    /mono fold-down.*(invalid truePeakDb|no measurable integrated loudness)/,
+  );
+  assert.equal(existsSync(outOop), false, 'out-of-phase run created outDir');
+
+  // 15. Mock HEM_BIN tests: missing/null metrics and 2-decimal LUFS rounding boundary.
+  const mockScript = join(workDir, 'mock-hem.mjs');
+  writeFileSync(
+    mockScript,
+    `#!/usr/bin/env bun
+import { basename } from 'node:path';
+const file = process.argv[3] || '';
+const name = basename(file);
+const mode = process.env.MOCK_HEM_MODE || '';
+const isRaw = name.endsWith('.raw.wav');
+const isMono = name.endsWith('.mono.wav');
+const base = {
+  channels: isMono ? 1 : 2,
+  sampleRate: 48000,
+  frames: 384000,
+  clippedSamples: 0,
+  peakDb: -6.0,
+  truePeakDb: -5.8,
+  integratedLoudnessLufs: -20.0,
+};
+if (!isRaw && mode === 'null-both') {
+  base.clippedSamples = null;
+  base.truePeakDb = null;
+} else if (!isRaw && mode === 'null-clip') {
+  base.clippedSamples = null;
+} else if (!isRaw && mode === 'null-tp') {
+  base.truePeakDb = null;
+} else if (isMono && mode === 'mono-null-both') {
+  base.clippedSamples = null;
+  base.truePeakDb = null;
+} else if (isMono && mode === 'mono-null-lufs') {
+  base.integratedLoudnessLufs = null;
+} else if (!isRaw && !isMono && mode === 'spread-0305') {
+  // True -19.9951 and -20.3001 (spread 0.305 LU) round to -20.00 and -20.30.
+  base.integratedLoudnessLufs = name.startsWith('ref.') ? Math.round(-19.9951 * 100) / 100 : Math.round(-20.3001 * 100) / 100;
+} else if (!isRaw && !isMono && mode === 'spread-029') {
+  // Reported spread 0.29 LU + 0.01 rounding margin = 0.30 >= 0.30 -> must reject.
+  base.integratedLoudnessLufs = name.startsWith('ref.') ? -20.0 : -20.29;
+} else if (!isRaw && !isMono && mode === 'spread-028') {
+  // Reported spread 0.28 LU + 0.01 rounding margin = 0.29 < 0.30 -> must accept.
+  base.integratedLoudnessLufs = name.startsWith('ref.') ? -20.0 : -20.28;
+} else if (isMono && mode === 'mono-spread-029') {
+  base.integratedLoudnessLufs = name.startsWith('ref.') ? -20.0 : -20.29;
+}
+console.log(JSON.stringify(base));
+`,
+  );
+  const mockBin = join(workDir, 'mock-hem.sh');
+  const escapedExec = process.execPath.replaceAll("'", "'\\''");
+  const escapedScript = mockScript.replaceAll("'", "'\\''");
+  writeFileSync(mockBin, `#!/bin/sh\nexec '${escapedExec}' '${escapedScript}' "$@"\n`);
+  chmodSync(mockBin, 0o755);
+
+  const mockArgs = (out) => [
+    '--variant', `ref=${srcA}`,
+    '--variant', `cand=${srcB}`,
+    '--start', '6.0',
+    '--duration', '2.0',
+    '--out', out,
+  ];
+
+  const outMockNullBoth = join(workDir, 'out-mock-null-both');
+  expectFail(
+    'mock HEM_BIN clippedSamples:null truePeakDb:null',
+    mockArgs(outMockNullBoth),
+    /missing or invalid clippedSamples/,
+    { HEM_BIN: mockBin, MOCK_HEM_MODE: 'null-both' },
+  );
+  assert.equal(existsSync(outMockNullBoth), false);
+
+  expectFail(
+    'mock HEM_BIN clippedSamples:null',
+    mockArgs(join(workDir, 'out-mock-null-clip')),
+    /missing or invalid clippedSamples/,
+    { HEM_BIN: mockBin, MOCK_HEM_MODE: 'null-clip' },
+  );
+  expectFail(
+    'mock HEM_BIN truePeakDb:null',
+    mockArgs(join(workDir, 'out-mock-null-tp')),
+    /missing or invalid truePeakDb/,
+    { HEM_BIN: mockBin, MOCK_HEM_MODE: 'null-tp' },
+  );
+  expectFail(
+    'mock HEM_BIN mono null metrics',
+    [...mockArgs(join(workDir, 'out-mock-mono-null')), '--emit-mono'],
+    /mono fold-down: missing or invalid clippedSamples/,
+    { HEM_BIN: mockBin, MOCK_HEM_MODE: 'mono-null-both' },
+  );
+  expectFail(
+    'mock HEM_BIN mono null LUFS',
+    [...mockArgs(join(workDir, 'out-mock-mono-lufs')), '--emit-mono'],
+    /mono fold-down: no measurable integrated loudness/,
+    { HEM_BIN: mockBin, MOCK_HEM_MODE: 'mono-null-lufs' },
+  );
+  expectFail(
+    'mock HEM_BIN true spread 0.305 LU (rounded 0.30)',
+    mockArgs(join(workDir, 'out-mock-0305')),
+    /Output loudness spread 0\.3 LU \(conservative bound 0\.31 LU/,
+    { HEM_BIN: mockBin, MOCK_HEM_MODE: 'spread-0305' },
+  );
+  expectFail(
+    'mock HEM_BIN reported spread 0.29 LU (conservative 0.30 >= 0.30)',
+    mockArgs(join(workDir, 'out-mock-029')),
+    /Output loudness spread 0\.29 LU \(conservative bound 0\.3 LU/,
+    { HEM_BIN: mockBin, MOCK_HEM_MODE: 'spread-029' },
+  );
+  expectFail(
+    'mock HEM_BIN mono spread 0.29 LU (conservative 0.30 >= 0.30)',
+    [...mockArgs(join(workDir, 'out-mock-mono-029')), '--emit-mono'],
+    /Mono fold-down loudness spread 0\.29 LU \(conservative bound 0\.3 LU/,
+    { HEM_BIN: mockBin, MOCK_HEM_MODE: 'mono-spread-029' },
+  );
+
+  const outMock028 = join(workDir, 'out-mock-028');
+  const ok028 = runCli(mockArgs(outMock028), { HEM_BIN: mockBin, MOCK_HEM_MODE: 'spread-028' });
+  assert.equal(ok028.status, 0, `expected spread 0.28 LU (conservative 0.29 < 0.30) to pass: ${ok028.stderr}`);
+  const m028 = JSON.parse(readFileSync(join(outMock028, 'manifest.json'), 'utf8'));
+  assert.equal(m028.loudness.measuredSpreadLu, 0.28);
+  assert.equal(m028.loudness.conservativeSpreadLu, 0.29);
+  console.log('  PASS [ok] mock HEM_BIN reported spread 0.28 LU accepted (conservative 0.29 < 0.30 LU)');
 
   // Confirm source hashes remain untouched after all failure tests.
   assert.equal(sha256(srcA), preHashes.a, 'source A changed after failure tests');
