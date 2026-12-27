@@ -15,9 +15,9 @@ Exact paths tested:
 
 ### Documented behavioral differences / boundaries
 
-- **Velocity quantization** (`rust/src/render_plan/sampler.rs:394`): SFZ quantizes event velocity to MIDI steps `(vel * 127).round().max(1) / 127`, while explicit `zones` matches continuous `vel` in `[0, 1]`. The test checks exact equality on MIDI-quantized velocities and exercises the `63.6/127` gap where SFZ triggers `hivel=127` and continuous `zones` drops the note.
+- **Velocity quantization and `f32` narrowing** (`rust/src/render_plan.rs:782`, `rust/src/render_plan/sampler.rs:197`, `rust/src/render_plan/sampler.rs:394`): SFZ quantizes event velocity to MIDI steps `(vel * 127).round().max(1) / 127`, while explicit `zones` matches continuous `ev.gain` (narrowed to `f32` in `render_plan.rs:782`) against `f64` zone bounds. Because `f32(63/127) > f64(63/127)` and `f32(64/127) < f64(64/127)`, strict `f64` bounds drop exact `63/127` and `64/127` on `zones` while SFZ recovers them. (Note: `shared/daw.js` `.notes()` preserves full `f64`; only `.fromStrudel()` rounds to 6 decimals.) The test verifies `<= 1 LSB` parity on `f32`-matched bounds at `63/127`/`64/127`/`1.0` (RMS > 0 at frames 240 and 12240), interior parity on strict `f64` bounds (`62/127`, `65/127`, `1.0`), the strict `f64` boundary drop, and the `63.6/127` gap where SFZ triggers `hivel=127` and continuous `zones` drops the note.
 - **Loop opcodes** (`engine/acoustic.blood`, `rust/src/render_plan/sampler/acoustic.rs`): `hem_sfz` exports only `root`, `low`, `high`, `lovel`, `hivel`, `seq_length`, `seq_position`, `volumeDb`, and `samplePath`. Loop playback (`loop`, `loopStart`, `pingPong`) is verified on the `zones` production path, and SFZ with `loop_mode=loop_continuous` is asserted to match one-shot playback (no invented parity).
-- **`default_path` migration (#15)**: `kit/` and `kit\\` normalize consistently to `kit/hit.wav` across Blood 0.0.23 and 0.0.25; `../` is rejected. Separator-less prefixes (`kit`, `kit_`, `a\\b`) auto-insert `/` on 0.0.23 (`kit/hit.wav`) and concatenate literally on 0.0.25 (`kithit.wav`).
+- **`default_path` migration (#15)**: `kit/` and `kit\\` normalize consistently to `kit/hit.wav` across Blood 0.0.23 and 0.0.25; `../` is rejected with an SFZ/traversal validation error. Separator-less prefixes (`kit`, `kit_`, `a\\b`) auto-insert `/` on 0.0.23 (`kit/hit.wav`, asserted `maxLsb === 0`) and concatenate literally on 0.0.25 (`kithit.wav`, asserted missing-zone-file `RenderPlanError`).
 
 ## Running
 
@@ -30,7 +30,7 @@ bun tests/issue-28/sfz-compare.mjs
 rm -rf "$TMPDIR"
 ```
 
-Set `KEEP_TMP=1` to inspect generated synthetic WAVs, `.sfz` banks, `.js` song scripts, and rendered WAVs. If `HEM_BIN` is unset and `rust/target/release/hem` does not exist, direct WASM `hem_sfz` checks still run and CLI render checks are explicitly reported as skipped.
+Set `KEEP_TMP=1` to inspect generated synthetic WAVs, `.sfz` banks, `.js` song scripts, and rendered WAVs. If `HEM_BIN` is unset and `rust/target/release/hem` does not exist, direct WASM `hem_sfz` checks still run and the harness fails nonzero (`cli_hem_binary_present`) instead of silently skipping CLI checks. `readWavPcm16` enforces chunk bounds checks on both `fmt ` and `data` chunks.
 
 ## Notes
 
