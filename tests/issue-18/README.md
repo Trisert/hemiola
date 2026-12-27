@@ -21,9 +21,9 @@ HEM_BIN=/path/to/hem bun tests/issue-18/listening-variants.mjs \
 - `--out <dir>` (required): destination directory. Refuses to overwrite any existing output file or `manifest.json`.
 - `--preroll <sec>` (default `5`): real audio duration taken from `[start - preroll, start)` of each source. Fails if the source has insufficient preceding audio (never pads with silence).
 - `--target-lufs <lufs>` (default: quietest variant's measured LUFS): constant linear gain target. Default avoids boosting.
-- `--max-lufs-diff <lu>` (default `0.3`): maximum allowed pairwise integrated loudness spread (strictly `<` limit) verified via `hem analyze`.
+- `--max-lufs-diff <lu>` (default `0.3`): maximum allowed pairwise integrated loudness spread (conservative upper bound `measuredSpread + 0.01 LU < limit` to account for 2-decimal `hem analyze` rounding) enforced on outputs and mono fold-downs.
 - `--max-true-peak-db <dbtp>` (default `-0.1`): maximum allowed estimated true peak on every output WAV.
-- `--emit-mono`: for stereo inputs, also write synchronized mono fold-down WAVs (`<label>.mono.wav`) and check clipping and true peak.
+- `--emit-mono`: for stereo inputs, also write synchronized mono fold-down WAVs (`<label>.mono.wav`) and enforce clipping, true peak, measurable loudness, and loudness spread.
 - `--json`: print the manifest JSON to stdout.
 
 Environment variables:
@@ -33,9 +33,9 @@ Environment variables:
 ## Guarantees
 
 - **Synchronization**: extracts the exact same sample frame range `[startFrame - prerollFrames, endFrame)` from every source. Requires matching sample rates and channel counts.
-- **Loudness matching**: applies only a single constant linear gain multiplier per variant (no peak-only normalization, EQ, compression, or limiting) and verifies output integrated loudness spread `< maxLufsDiff` via `hem analyze`.
-- **Clipping & true peak**: rejects any output with `clippedSamples > 0` or estimated `truePeakDb > maxTruePeakDb`, even when sample clipping is zero.
-- **Source preservation & atomicity**: opens sources read-only, verifies SHA-256 hashes before and after processing, stages outputs in `TMPDIR`, and writes exclusively (`wx`) only after all checks pass.
+- **Loudness matching**: applies only a single constant linear gain multiplier per variant (no peak-only normalization, EQ, compression, or limiting) and verifies the conservative upper bound `measuredSpread + 0.01 LU < maxLufsDiff` via `hem analyze` (accounting for 2-decimal LUFS rounding) on both outputs and mono fold-downs.
+- **Clipping & true peak**: fails closed if `clippedSamples`, `truePeakDb`, or `integratedLoudnessLufs` is missing/null/non-numeric, and rejects any output or mono fold-down with `clippedSamples > 0` or estimated `truePeakDb > maxTruePeakDb`, even when sample clipping is zero.
+- **Source preservation & no-clobber publication**: opens sources read-only, verifies SHA-256 hashes before and after processing, checks targets with `lstat` (catching dangling symlinks), stages finalized files on the same filesystem inside the output directory, publishes via exclusive hard links (`linkSync`, never overwriting), and rolls back published files and newly created directories on failure.
 
 ## Self-Test
 
@@ -43,7 +43,7 @@ Environment variables:
 HEM_BIN=/path/to/hem TMPDIR="$(mktemp -d "$HOME/.cache/iv.XXXXXX")" bun tests/issue-18/self-test.mjs
 ```
 
-The self-test generates original synthetic stereo and mono WAVs with localized impulse markers, checks 0-sample marker timing, real 5s pre-roll fidelity, `< 0.3 LU` spread via `hem analyze`, mono fold-down, source immutability, no-overwrite behavior, clipping rejection, zero-clipping inter-sample true-peak rejection, and malformed/mismatched input handling.
+The self-test generates original synthetic stereo and mono WAVs with localized impulse markers, checks 0-sample marker timing, real 5s pre-roll fidelity, conservative `< 0.3 LU` spread via `hem analyze`, mono fold-down clipping/true-peak/loudness/spread, source immutability, no-clobber protection (including dangling symlinks and rollback), fail-closed handling of missing/null metrics, out-of-phase silent mono rejection, rounding boundary rejection, clipping rejection, zero-clipping inter-sample true-peak rejection, and malformed/mismatched input handling.
 
 ## Caveats
 
