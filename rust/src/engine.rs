@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::Instant;
 
 pub const ENGINE_SR: u32 = 48000;
+pub(crate) const MAX_PREMASTER_SAMPLES: usize = 16_777_216;
 
 const MAX_FRAMES: usize = 43_200_000;
 const MAX_EVENTS: usize = 65_536;
@@ -136,7 +137,7 @@ fn render_inner(packed:&[u8],frames:usize,stem:Option<i32>,mut cache:Option<&mut
     let mut key = None;
     if let Some(c) = cache.as_deref_mut() {
         c.reused = false;
-        if samples <= 16_777_216 && let Some(id) = stem {
+        if samples <= MAX_PREMASTER_SAMPLES && let Some(id) = stem {
             let start = 32 + 64 * u16::from_le_bytes([packed[20],packed[21]]) as usize + 48;
             if packed.len() < start+16 { return Err("truncated FX config".into()); }
             let mut h = blake3::Hasher::new();

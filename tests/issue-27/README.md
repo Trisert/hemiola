@@ -9,7 +9,7 @@ This standalone Bun (`.mjs`) test verifies compact, additive render diagnostics 
 
 ## Running
 
-Build `hem` first (this task does not run builds), then execute with Bun against an isolated temporary directory:
+Build `hem` first, then execute with Bun against an isolated temporary directory:
 
 ```sh
 export HEMIOLA_ROOT="$PWD"
@@ -27,4 +27,4 @@ cargo test --manifest-path rust/Cargo.toml --release --locked --lib -- --test-th
 ## Notes
 
 - Because `rust/src/mcp.rs` is outside this task's scope and `song_render` has `additionalProperties: false`, diagnostics are additive by default on `session.render` so legacy MCP `song_render` callers receive them without schema changes. Direct `session.render` callers may pass `"diagnostics": false` to omit `renderDiagnostics`.
-- For v2 renders exceeding the engine's premaster cache frame cap (`16_777_216` samples), `cache.premaster` reports `"miss"` rather than `"skipped"` (matching top-level `premasterReused`).
+- For v2 renders exceeding the premaster cache cap (`16_777_216` samples), `cache.premaster` reports `"skipped"`.

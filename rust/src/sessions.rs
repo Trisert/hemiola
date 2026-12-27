@@ -445,7 +445,7 @@ impl Store {
         let t0 = std::time::Instant::now();
         // Ensure cache exists.
         // A sample file can change without a new source revision.
-        crate::render_plan::sampler::reuse::ensure();
+        crate::render_plan::sampler::reuse::begin();
         let packed = self.sessions[name].ir.as_ref().map(crate::render_plan::pack_project).transpose()?;
         let key = packed.as_deref().map(blake3::hash);
         let cache_hit = key == self.sessions[name].pcm_key
@@ -558,7 +558,7 @@ impl Store {
                 "pcmBytes": pcm_bytes,
                 "pcmStoreBytes": pcm_store_bytes,
                 "pcmEvicted": evicted_entries,
-                "premaster": if !is_v2 || cache_hit {
+                "premaster": if !is_v2 || cache_hit || pcm_bytes / 4 > crate::engine::MAX_PREMASTER_SAMPLES {
                     "skipped"
                 } else if premaster_reused {
                     "hit"
