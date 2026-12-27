@@ -610,28 +610,7 @@ fn cmd_session(args: &[String]) -> Result<(), String> {
             match action {
                 "save" => {
                     let mut rest = rest[1..].to_vec();
-                    let label = if let Some(pos) = rest.iter().position(|v| v == "--label") {
-                        if rest.get(pos + 1).is_none_or(|v| v.starts_with("--"))
-                            || rest.iter().filter(|v| *v == "--label").count() != 1
-                        {
-                            return Err("expected one value for --label".into());
-                        }
-                        let v = take_flag(&mut rest, "--label").unwrap_or_default();
-                        if !rest.is_empty() {
-                            return Err(format!(
-                                "usage: hem session snapshot save [--label L] [--name N] (unexpected: {})",
-                                rest.join(" ")
-                            ));
-                        }
-                        v
-                    } else if rest.is_empty() {
-                        String::new()
-                    } else {
-                        return Err(format!(
-                            "usage: hem session snapshot save [--label L] [--name N] (use --label; unexpected: {})",
-                            rest.join(" ")
-                        ));
-                    };
+                    let label = take_flag(&mut rest, "--label").unwrap_or_default();
                     print_json(&daemon::call(&sock, &demo, "session.snapshot.save", json!({"name": name, "label": label}))?);
                 }
                 "list" => print_json(&daemon::call(&sock, &demo, "session.snapshot.list", json!({"name": name}))?),

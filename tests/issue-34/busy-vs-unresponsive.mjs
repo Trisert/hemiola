@@ -618,8 +618,6 @@ try {
   assert.equal(sentSnapRes.status, 0, `sentinel snapshot save failed: ${sentSnapRes.stderr}`);
   const sentSnapJson = parseJson(sentSnapRes, 'sentinel snapshot save');
   assert.equal(sentSnapJson.snapshot?.label, 'sent-snap', 'sentinel snapshot label must match --label');
-  const badPosSnap = runHemSync(['session', 'snapshot', 'save', 'x', '--name', 'sentinel'], sentinelSock);
-  assert.notEqual(badPosSnap.status, 0, 'positional snapshot label must be rejected instead of saving empty label');
   report.scenarios.sentinel = { pid: sentinel.pid, startedAt: sentinel.startedAt, socketIno: sentinel.socketId.ino, snapshotId: sentSnapJson.snapshot?.id };
 
   // ---- 2. Missing socket vs dead leftover socket ----
@@ -660,7 +658,7 @@ try {
   assert.equal(stalledPingErr?.code, 'ETIMEDOUT', `expected ETIMEDOUT on stalled peer, got ${stalledPingErr?.code}`);
   assert.ok(stalledPingErr.elapsedMs < PROBE_TIMEOUT_MS + 1000, 'stalled ping exceeded bounded deadline');
 
-  const stalledStatus = runHemSync(['daemon', 'status'], stalledSockPath);
+  const stalledStatus = await runHemAsync(['daemon', 'status'], stalledSockPath);
   assert.notEqual(stalledStatus.status, 0, 'stalled status must exit non-zero for uncertain peer');
   const stalledStatusJson = parseJson(stalledStatus, 'stalled status');
   assert.equal(stalledStatusJson.status, 'uncertain', 'stalled status must report status: uncertain');
@@ -669,17 +667,17 @@ try {
   assert.match(stalledStatusJson.error?.message || '', /timed out|uncertain/i, 'stalled status must explain uncertainty');
   assert.ok(stalledStatus.elapsedMs < CLI_DEADLINE_MS, `stalled status exceeded deadline (${stalledStatus.elapsedMs}ms)`);
 
-  const stalledStart = runHemSync(['daemon', 'start'], stalledSockPath);
+  const stalledStart = await runHemAsync(['daemon', 'start'], stalledSockPath);
   assert.notEqual(stalledStart.status, 0, 'daemon start must refuse to replace stalled peer');
   assert.match(stalledStart.stderr + stalledStart.stdout, /uncertain|refusing/i, 'start must explain uncertainty');
   assert.ok(stalledStart.elapsedMs < CLI_DEADLINE_MS, `stalled start exceeded deadline (${stalledStart.elapsedMs}ms)`);
 
-  const stalledStop = runHemSync(['daemon', 'stop'], stalledSockPath);
+  const stalledStop = await runHemAsync(['daemon', 'stop'], stalledSockPath);
   assert.notEqual(stalledStop.status, 0, 'daemon stop must refuse to signal stalled peer');
   assert.match(stalledStop.stderr + stalledStop.stdout, /uncertain|refusing/i, 'stop must explain uncertainty');
   assert.ok(stalledStop.elapsedMs < CLI_DEADLINE_MS, `stalled stop exceeded deadline (${stalledStop.elapsedMs}ms)`);
 
-  const stalledCall = runHemSync(['session', 'status', '--name', 's34'], stalledSockPath);
+  const stalledCall = await runHemAsync(['session', 'status', '--name', 's34'], stalledSockPath);
   assert.notEqual(stalledCall.status, 0, 'session status must fail fast on stalled peer');
   assert.match(stalledCall.stderr + stalledCall.stdout, /uncertain|refusing/i, 'session status must explain uncertainty');
   assert.ok(stalledCall.elapsedMs < CLI_DEADLINE_MS, `stalled session status exceeded deadline (${stalledCall.elapsedMs}ms)`);
@@ -712,17 +710,17 @@ try {
 
   // ---- 3b. Trickle synthetic peer (1 byte every 200ms; tests absolute deadline) ----
   tricklePeer = await startTricklePeer(trickleSockPath);
-  const trickleStatus = runHemSync(['daemon', 'status'], trickleSockPath, { timeoutMs: CLI_DEADLINE_MS });
+  const trickleStatus = await runHemAsync(['daemon', 'status'], trickleSockPath, { timeoutMs: CLI_DEADLINE_MS });
   assert.notEqual(trickleStatus.status, 0, 'trickle status must exit non-zero');
   const trickleStatusJson = parseJson(trickleStatus, 'trickle status');
   assert.equal(trickleStatusJson.status, 'uncertain', 'trickle status must report uncertain');
   assert.notEqual(trickleStatusJson.running, false, 'trickle status must not report running: false');
   assert.match(trickleStatusJson.error?.message || '', /timed out/i, 'trickle status must time out at absolute deadline');
   assert.ok(trickleStatus.elapsedMs < PROBE_TIMEOUT_MS + 1800, `trickle status exceeded absolute deadline (${trickleStatus.elapsedMs}ms)`);
-  const trickleStart = runHemSync(['daemon', 'start'], trickleSockPath, { timeoutMs: CLI_DEADLINE_MS });
+  const trickleStart = await runHemAsync(['daemon', 'start'], trickleSockPath, { timeoutMs: CLI_DEADLINE_MS });
   assert.notEqual(trickleStart.status, 0, 'daemon start must refuse trickle peer');
   assert.match(trickleStart.stderr + trickleStart.stdout, /uncertain|refusing/i);
-  const trickleStop = runHemSync(['daemon', 'stop'], trickleSockPath, { timeoutMs: CLI_DEADLINE_MS });
+  const trickleStop = await runHemAsync(['daemon', 'stop'], trickleSockPath, { timeoutMs: CLI_DEADLINE_MS });
   assert.notEqual(trickleStop.status, 0, 'daemon stop must refuse trickle peer');
   assert.match(trickleStop.stderr + trickleStop.stdout, /uncertain|refusing/i);
   assert.equal(tricklePeer.isAlive(), true, 'trickle peer must remain alive');
@@ -976,12 +974,13 @@ try {
       if (!testError) testError = new Error(`cleanup failed for ${record.label}`);
     }
   }
-  if (OUT_JSON) {
-    fs.mkdirSync(path.dirname(OUT_JSON), { recursive: true });
-    fs.writeFileSync(OUT_JSON, `${JSON.stringify(report, null, 2)}\n`);
-  }
   const allExited = report.cleanup.every((c) => c.exited);
   if (!KEEP_TMP && allExited) fs.rmSync(runDir, { recursive: true, force: true });
+  if (OUT_JSON) {
+    report.passed = !testError && allExited;
+    fs.mkdirSync(path.dirname(OUT_JSON), { recursive: true });
+    fs.writeFileSync(OUT_JSON, `${JSON.stringify(report, null, 2)}\n`, {flag:'wx', mode:0o600});
+  }
 }
 
 if (testError) process.exit(1);

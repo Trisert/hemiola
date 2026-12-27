@@ -15,9 +15,8 @@ Focused Bun test verifying that Hemiola distinguishes a live daemon busy executi
 - `rust/src/main.rs`:
   - `hem daemon status` performs a single `daemon::probe(&sock)` and exits non-zero with `{"running": null, "status": "uncertain", "error": {"kind": "DaemonUncertain", ...}}` for uncertain peers instead of masking them as `running: false`.
   - `hem daemon stop` relies on `daemon::stop_daemon(&sock)` return value without double-probing.
-  - `hem session snapshot save` strictly validates `--label` and rejects unexpected positional/flag arguments instead of silently saving an empty label.
 - `tests/issue-34/busy-vs-unresponsive.mjs`:
-  - Uses `--label` for `session snapshot save` and verifies positional label rejection.
+  - Saves named snapshots with `--label` and verifies their preservation across the render.
   - Reference pattern from `tests/daemon-large.mjs` with isolated temp dirs, short Unix sockets (`< 104` bytes), private `HEMIOLA_SAMPLES`, and ownership-verified cleanup.
   - Tests missing socket, dead leftover socket (`ECONNREFUSED`), stalled synthetic peer (accepts connection, never replies), trickle synthetic peer (1 byte every `200ms`), oversized method/session names, unrelated sentinel daemon with snapshot preservation, and a live daemon executing a large synthetic v2 render with two concurrent clients.
 

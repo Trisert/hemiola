@@ -53,6 +53,7 @@ struct WorkItem {
     method: String,
     params: Value,
     reply: mpsc::SyncSender<Value>,
+    stop_flushed: Option<mpsc::Receiver<()>>,
 }
 
 struct ConnGuard(Arc<AtomicUsize>);
@@ -439,11 +440,18 @@ fn handle_connection(
             continue;
         }
         let (reply_tx, reply_rx) = mpsc::sync_channel::<Value>(1);
+        let (ack, stop_flushed) = if method == "daemon.stop" {
+            let (tx, rx) = mpsc::sync_channel(1);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let item = WorkItem {
             id: id.clone(),
             method,
             params,
             reply: reply_tx,
+            stop_flushed,
         };
         let resp = match try_enqueue_request(shared, work_tx, item) {
             Ok(()) => match reply_rx.recv() {
@@ -465,6 +473,7 @@ fn handle_connection(
         }
         let _ = writer.flush();
         if resp.get("result").and_then(|r| r.get("stopping")).and_then(Value::as_bool) == Some(true) {
+            if let Some(tx) = ack { let _ = tx.send(()); }
             return;
         }
     }
@@ -593,6 +602,11 @@ pub fn serve_daemon(sock: &Path, demo_path: &Path) -> Result<(), String> {
             };
             let _ = item.reply.send(resp);
             if should_stop {
+                // The CLI process exits as soon as serve_daemon returns. A queued
+                // reply alone does not guarantee that the worker wrote it.
+                if let Some(rx) = item.stop_flushed {
+                    let _ = rx.recv_timeout(PROBE_TIMEOUT);
+                }
                 break;
             }
             continue;
@@ -1260,6 +1274,7 @@ mod tests {
                 method: method.into(),
                 params: json!({}),
                 reply: rtx,
+                stop_flushed: None,
             }
         };
 
