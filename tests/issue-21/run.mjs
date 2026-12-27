@@ -19,6 +19,7 @@ const CF_HP_ONLY = 16;
 const CF_HP = 20; // 4 | 16
 const CF_BP_ONLY = 32;
 const CF_BP = 36; // 4 | 32
+const CF_HP_BP_ONLY = 48; // 16 | 32
 const CF_BAD_HP_BP = 52; // 4 | 16 | 32
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -28,7 +29,27 @@ const HEM_BIN = process.env.HEM_BIN ? path.resolve(process.env.HEM_BIN) : null;
 
 const args = process.argv.slice(2);
 const jsonIdx = args.indexOf('--json');
-const jsonOut = jsonIdx >= 0 ? args[jsonIdx + 1] : null;
+let jsonOut = null;
+if (jsonIdx >= 0) {
+  const raw = args[jsonIdx + 1];
+  if (!raw || raw.startsWith('-')) {
+    console.error('Error: --json requires a valid output file path');
+    process.exit(1);
+  }
+  jsonOut = path.resolve(raw);
+}
+
+function writeJsonAtomic(filePath, data) {
+  const dir = path.dirname(filePath);
+  const tmpPath = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${Date.now()}.tmp`);
+  try {
+    fs.writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { fs.rmSync(tmpPath, { force: true }); } catch {}
+    throw err;
+  }
+}
 
 const round = (x, d = 6) => (Number.isFinite(x) ? Number(x.toFixed(d)) : x);
 const clamp = (x, lo, hi) => (Number.isNaN(x) ? lo : x < lo ? lo : x > hi ? hi : x);
@@ -48,19 +69,21 @@ function loadWasm(file) {
   return inst.exports;
 }
 
-function packHmp2({ frames, flags = FLAG_BYPASS_COMP, channels, automations = [], planes = null }) {
+function packHmp2({ frames, version = 1, flags = FLAG_BYPASS_COMP, channels, automations = [], planes = null }) {
+  assert.ok(version === 1 || version === 2, `unsupported HMP2 version: ${version}`);
   const C = channels.length;
   const A = automations.length;
   const hasPlanes = Array.isArray(planes) && planes.some(Boolean);
   const hdrFlags = hasPlanes ? (flags | FLAG_DENSE) : (flags & ~FLAG_DENSE);
-  const tableOff = 32 + C * 64 + 64 + A * 16;
+  const extBytes = version === 2 ? C * 32 : 0; // buses = 0
+  const tableOff = 32 + C * 64 + 64 + A * 16 + extBytes;
   const planeCount = hasPlanes ? planes.filter(Boolean).length : 0;
   const rawLen = hasPlanes ? tableOff + C * 4 + planeCount * frames * 4 : tableOff;
   const total = Math.ceil(rawLen / 8) * 8;
   const b = Buffer.alloc(total);
 
   b.write('HMP2', 0, 'ascii');
-  b.writeUInt16LE(1, 4);
+  b.writeUInt16LE(version, 4);
   b.writeUInt16LE(hdrFlags, 6);
   b.writeUInt32LE(total, 8);
   b.writeUInt32LE(frames, 12);
@@ -110,6 +133,21 @@ function packHmp2({ frames, flags = FLAG_BYPASS_COMP, channels, automations = []
     o += 16;
   }
 
+  if (version === 2) {
+    // Channel routing extensions (buses = 0): route = 0xffffffff, neutral gains/thresholds.
+    for (let i = 0; i < C; i++) {
+      b.writeUInt32LE(0xffffffff, o);
+      b.writeFloatLE(-1.0, o + 4);
+      b.writeFloatLE(-1.0, o + 8);
+      b.writeFloatLE(-1.0, o + 12);
+      b.writeFloatLE(-1.0, o + 16);
+      b.writeFloatLE(0.0, o + 20);
+      b.writeFloatLE(0.0, o + 24);
+      b.writeFloatLE(0.0, o + 28);
+      o += 32;
+    }
+  }
+
   if (hasPlanes) {
     let payloadOff = tableOff + C * 4;
     for (let i = 0; i < C; i++) {
@@ -155,7 +193,39 @@ function rightChannel(pcm) {
   return R;
 }
 
-// Reference model mirroring engine/mix.blood channel SVF (lines 259-290).
+// Exact mirror of engine/mix.blood mx_sin01, mx_cos01, mx_svf_g (lines 24-41, 97-103).
+const f32 = Math.fround;
+function mxSin01(phase) {
+  let p = f32(phase);
+  let k = 0;
+  while (p >= 1.0 && k < 8) { p = f32(p - 1.0); k++; }
+  while (p < 0.0 && k < 8) { p = f32(p + 1.0); k++; }
+  if (Number.isNaN(p) || p >= 1.0 || p < 0.0) p = 0.0;
+  let sign = 1.0;
+  if (p > 0.5) { sign = -1.0; p = f32(p - 0.5); }
+  if (p > 0.25) { p = f32(0.5 - p); }
+  const w = f32(p * f32(6.283185307179586));
+  const w2 = f32(w * w);
+  const s = f32(w * f32(1.0 - f32(w2 * f32(0.16666667 - f32(w2 * f32(0.008333333 - f32(w2 * f32(0.0001984127 - f32(w2 * 0.000002755732)))))))));
+  return f32(sign * s);
+}
+function mxCos01(phase) {
+  return mxSin01(f32(phase + 0.25));
+}
+function mxSvfG(cutoffHz) {
+  const fc = f32(clamp(cutoffHz, 20.0, 18000.0));
+  const p = f32(fc * f32(1.0 / 96000.0));
+  const s = mxSin01(p);
+  const c = mxCos01(p);
+  return c < 1.0e-5 ? 1.0 : f32(s / c);
+}
+// Approximates audio.fast_exp2 (external locked blood dep in engine/package.lock);
+// exact 1.0 at x === 0 (default bright=0.5 with cutoff>0).
+function fastExp2(x) {
+  return x === 0 ? 1.0 : f32(Math.pow(2.0, x));
+}
+
+// Reference model mirroring engine/mix.blood channel SVF (lines 254-291).
 function svfRef(input, { cf, cutoffAt, resAt, bright = 0.5, punch = 0.5 }) {
   const out = new Float32Array(input.length);
   let ic1 = 0;
@@ -167,33 +237,33 @@ function svfRef(input, { cf, cutoffAt, resAt, bright = 0.5, punch = 0.5 }) {
   let lastQ = -1;
 
   for (let i = 0; i < input.length; i++) {
-    let x = Number.isNaN(input[i]) ? 0 : clamp(input[i], -8, 8);
+    let x = Number.isNaN(input[i]) ? 0 : f32(clamp(input[i], -8, 8));
     if ((cf & 4) !== 0) {
-      const c = cutoffAt(i);
-      const r = resAt(i);
-      const baseFc = c > 0 ? c * Math.pow(2, (bright - 0.5) * 1.5) : 180 * Math.pow(2, bright * 6.3);
-      const fc = clamp(baseFc, 20, 18000);
-      const rNorm = r >= 0 ? clamp(r, 0, 1) : 0.18 + 0.14 * punch;
-      const q = clamp(0.5 + 7.5 * rNorm * rNorm, 0.5, 8.0);
+      const c = f32(cutoffAt(i));
+      const r = f32(resAt(i));
+      const baseFc = c > 0 ? f32(c * fastExp2(f32((bright - 0.5) * 1.5))) : f32(180 * fastExp2(f32(bright * 6.3)));
+      const fc = f32(clamp(baseFc, 20, 18000));
+      const rNorm = r >= 0 ? f32(clamp(r, 0, 1)) : f32(0.18 + 0.14 * punch);
+      const q = f32(clamp(f32(0.5 + f32(7.5 * f32(rNorm * rNorm))), 0.5, 8.0));
       if (Math.abs(fc - lastFc) > 0.5 || Math.abs(q - lastQ) > 0.002) {
-        const g = Math.tan((Math.PI * fc) / SR);
-        const k = 1 / q;
-        a1 = 1 / (1 + g * (g + k));
-        a2 = g * a1;
-        a3 = g * a2;
+        const g = mxSvfG(fc);
+        const k = f32(1 / q);
+        a1 = f32(1 / f32(1 + f32(g * f32(g + k))));
+        a2 = f32(g * a1);
+        a3 = f32(g * a2);
         lastFc = fc;
         lastQ = q;
       }
-      const v3 = x - ic2;
-      const v1 = a1 * ic1 + a2 * v3;
-      const v2 = ic2 + a2 * ic1 + a3 * v3;
-      const n1 = 2 * v1 - ic1;
-      const n2 = 2 * v2 - ic2;
-      ic1 = clamp(Math.abs(n1) < 1e-18 ? 0 : n1, -32, 32);
-      ic2 = clamp(Math.abs(n2) < 1e-18 ? 0 : n2, -32, 32);
-      x = (cf & 16) !== 0 ? x - v2 - v1 / q : (cf & 32) !== 0 ? v1 : v2;
+      const v3 = f32(x - ic2);
+      const v1 = f32(f32(a1 * ic1) + f32(a2 * v3));
+      const v2 = f32(f32(ic2 + f32(a2 * ic1)) + f32(a3 * v3));
+      const n1 = f32(f32(2 * v1) - ic1);
+      const n2 = f32(f32(2 * v2) - ic2);
+      ic1 = f32(clamp(Math.abs(n1) < 1e-18 ? 0 : n1, -32, 32));
+      ic2 = f32(clamp(Math.abs(n2) < 1e-18 ? 0 : n2, -32, 32));
+      x = (cf & 16) !== 0 ? f32(f32(x - v2) - f32(v1 / q)) : (cf & 32) !== 0 ? v1 : v2;
     }
-    out[i] = softLimit(x, CEILING);
+    out[i] = f32(softLimit(x, CEILING));
   }
   return out;
 }
@@ -458,14 +528,23 @@ check('validation_and_neutral_flag_compat', () => {
     assert.equal(maxDiff(r.pcm, bypass.pcm).max, 0, `cf=${cf} without bit2 must bypass filter`);
   }
 
-  // Combined HP+BP (4|16|32) and out-of-range parameters rejected with code 7.
-  assert.equal(renderWasm(wasm, packHmp2({ frames, channels: [{ flags: CF_BAD_HP_BP, cutoff: 1000, resonance: 0.5 }], planes: [sig] })).rc, 7);
+  // Combined HP+BP (48 = 16|32 and 52 = 4|16|32) and out-of-range parameters rejected with code 7.
+  for (const badCf of [CF_HP_BP_ONLY, CF_BAD_HP_BP]) {
+    assert.equal(renderWasm(wasm, packHmp2({ frames, channels: [{ flags: badCf, cutoff: 1000, resonance: 0.5 }], planes: [sig] })).rc, 7);
+  }
   for (const badCutoff of [-1, 10, 20001, NaN]) {
     assert.equal(renderWasm(wasm, packHmp2({ frames, channels: [{ flags: CF_LP, cutoff: badCutoff, resonance: 0.5 }], planes: [sig] })).rc, 7);
   }
   for (const badRes of [-0.5, 1.1, NaN]) {
     assert.equal(renderWasm(wasm, packHmp2({ frames, channels: [{ flags: CF_LP, cutoff: 1000, resonance: badRes }], planes: [sig] })).rc, 7);
   }
+  // Lane resonance=-1 is rejected with code 7 (only static channel row accepts -1 default).
+  assert.equal(renderWasm(wasm, packHmp2({
+    frames,
+    channels: [{ flags: CF_LP, cutoff: 1000, resonance: 0.5 }],
+    automations: [{ frame: 0, ramp: 0, value: -1.0, target: 0, param: 3, curve: 2 }],
+    planes: [sig],
+  })).rc, 7);
   // Exponential curve forbidden for resonance (param 3) and zero target with ramp>0 for cutoff (param 2).
   assert.equal(renderWasm(wasm, packHmp2({
     frames,
@@ -479,15 +558,18 @@ check('validation_and_neutral_flag_compat', () => {
     automations: [{ frame: 0, ramp: 32, value: 0.0, target: 0, param: 2, curve: 1 }],
     planes: [sig],
   })).rc, 7);
-  // Valid exp cutoff ramp accepted.
-  assert.equal(renderWasm(wasm, packHmp2({
-    frames,
-    channels: [{ flags: CF_LP, cutoff: 1000, resonance: 0.5 }],
-    automations: [{ frame: 0, ramp: 32, value: 4000, target: 0, param: 2, curve: 1 }],
-    planes: [sig],
-  })).rc, 0);
+  // Valid exp cutoff ramp accepted in both HMP2 v1 and v2.
+  for (const version of [1, 2]) {
+    assert.equal(renderWasm(wasm, packHmp2({
+      version,
+      frames,
+      channels: [{ flags: CF_LP, cutoff: 1000, resonance: 0.5 }],
+      automations: [{ frame: 0, ramp: 32, value: 4000, target: 0, param: 2, curve: 1 }],
+      planes: [sig],
+    })).rc, 0);
+  }
 
-  return { neutralBypassMaxErr: round(maxDiff(bypassL, sig.map((x) => softLimit(x))).max, 9), hpWithoutBit2Bypassed: true, bpWithoutBit2Bypassed: true, badFlag52Rc: 7 };
+  return { neutralBypassMaxErr: round(maxDiff(bypassL, sig.map((x) => softLimit(x))).max, 9), hpWithoutBit2Bypassed: true, bpWithoutBit2Bypassed: true, badFlag48Rc: 7, badFlag52Rc: 7, laneResNeg1Rc: 7 };
 });
 
 // 2. Mode discrimination, resonance scaling, oracle parity & documented parameter limits.
@@ -511,20 +593,23 @@ check('mode_discrimination_and_dsp_limits', () => {
   const lpHigh = dftMag(lp, 6000, 2400, 4800);
   const hpLow = dftMag(hp, 120, 2400, 4800);
   const hpHigh = dftMag(hp, 6000, 2400, 4800);
-  const bpLow = dftMag(bp, 120, 2400, 4800);
-  const bpHigh = dftMag(bp, 6000, 2400, 4800);
+  const bpUnlim = bp.map(unlimit);
+  const bpLow = dftMag(bpUnlim, 120, 2400, 4800);
+  const bpHigh = dftMag(bpUnlim, 6000, 2400, 4800);
 
   assert.ok(lpLow / lpHigh > 10, `LP failed to separate 120 vs 6000 Hz: ${lpLow}/${lpHigh}`);
   assert.ok(hpHigh / hpLow > 10, `HP failed to separate 6000 vs 120 Hz: ${hpHigh}/${hpLow}`);
 
   // BP resonance scaling at cutoff=1000 Hz (unnormalized v1 output scales with Q).
-  const bpQlow = measure(CF_BP, 1000, 0.0, probe1k); // Q = 0.5
-  const bpQhi = measure(CF_BP, 1000, 0.9, probe1k);  // Q = 6.575
+  const bpQ025 = measure(CF_BP, 1000, 0.25, probe1k); // matches res=0.25 used for bpLow/bpHigh
+  const bpQlow = measure(CF_BP, 1000, 0.0, probe1k);  // Q = 0.5
+  const bpQhi = measure(CF_BP, 1000, 0.9, probe1k);   // Q = 6.575
   const bpQmax = measure(CF_BP, 1000, 1.0, makeSine(frames, 1000, 0.25)); // Q = 8.0 -> saturates limiter
+  const mag025 = dftMag(bpQ025.map(unlimit), 1000, 2400, 4800);
   const magLow = dftMag(bpQlow.map(unlimit), 1000, 2400, 4800);
   const magHi = dftMag(bpQhi.map(unlimit), 1000, 2400, 4800);
   assert.ok(magHi / magLow > 8, `BP resonance Q scaling too weak: ${magHi}/${magLow}`);
-  assert.ok(bpLow < magLow && bpHigh < magLow, 'BP should attenuate out-of-band tones relative to 1 kHz');
+  assert.ok(mag025 / bpLow > 3 && mag025 / bpHigh > 3, `BP out-of-band attenuation too weak at res=0.25: 1k=${mag025}, 120=${bpLow}, 6k=${bpHigh}`);
 
   // Verify 18000 Hz internal clamp vs 20000 Hz HMP2 legal max.
   const lp18k = measure(CF_LP, 18000, 0.5, noise);
@@ -545,7 +630,7 @@ check('mode_discrimination_and_dsp_limits', () => {
   const defaultResDiff = maxDiff(lpResDef, lpRes025).max;
   assert.equal(defaultResDiff, 0, `resonance=-1 mismatch vs 0.25: ${defaultResDiff}`);
 
-  // Verify coefficient update deadband (|Δfc| <= 0.5 Hz does not recompute coefficients).
+  // Verify coefficient update deadbands (|Δfc| <= 0.5 Hz and |ΔQ| <= 0.002).
   const deadbandFrames = 2048;
   const deadbandNoise = makeNoise(deadbandFrames, 0.25, 0x55aa55aa);
   const dbRef = leftChannel(renderWasm(wasm, packHmp2({
@@ -553,22 +638,75 @@ check('mode_discrimination_and_dsp_limits', () => {
     channels: [{ flags: CF_LP, cutoff: 1000, resonance: 0.5 }],
     planes: [deadbandNoise],
   })).pcm);
-  const dbTiny = leftChannel(renderWasm(wasm, packHmp2({
+  const dbTinyFc = leftChannel(renderWasm(wasm, packHmp2({
     frames: deadbandFrames,
     channels: [{ flags: CF_LP, cutoff: 1000, resonance: 0.5 }],
     automations: [{ frame: 512, ramp: 0, value: 1000.4, target: 0, param: 2, curve: 2 }],
     planes: [deadbandNoise],
   })).pcm);
-  const dbTinyDiff = maxDiff(dbRef, dbTiny).max;
-  assert.equal(dbTinyDiff, 0, `expected 0.4 Hz step inside deadband to keep cached coeffs, got ${dbTinyDiff}`);
+  const dbTinyFcDiff = maxDiff(dbRef, dbTinyFc).max;
+  assert.equal(dbTinyFcDiff, 0, `expected 0.4 Hz step inside deadband to keep cached coeffs, got ${dbTinyFcDiff}`);
 
-  // JS SVF oracle parity across LP/BP/HP on broadband noise.
+  // Starting at res=0.5 (Q=2.375): res=0.5002 gives ΔQ≈0.00150 <= 0.002 (cached);
+  // res=0.5004 gives ΔQ≈0.00300 > 0.002 (updated).
+  const dbTinyQ = leftChannel(renderWasm(wasm, packHmp2({
+    frames: deadbandFrames,
+    channels: [{ flags: CF_LP, cutoff: 1000, resonance: 0.5 }],
+    automations: [{ frame: 512, ramp: 0, value: 0.5002, target: 0, param: 3, curve: 2 }],
+    planes: [deadbandNoise],
+  })).pcm);
+  const dbTinyQDiff = maxDiff(dbRef, dbTinyQ).max;
+  assert.equal(dbTinyQDiff, 0, `expected ΔQ≈0.0015 inside deadband to keep cached coeffs, got ${dbTinyQDiff}`);
+
+  const dbAboveQ = leftChannel(renderWasm(wasm, packHmp2({
+    frames: deadbandFrames,
+    channels: [{ flags: CF_LP, cutoff: 1000, resonance: 0.5 }],
+    automations: [{ frame: 512, ramp: 0, value: 0.5004, target: 0, param: 3, curve: 2 }],
+    planes: [deadbandNoise],
+  })).pcm);
+  const dbAboveQDiff = maxDiff(dbRef, dbAboveQ).max;
+  assert.ok(dbAboveQDiff > 1e-5, `expected ΔQ≈0.0030 above deadband to update coeffs, got ${dbAboveQDiff}`);
+
+  // HMP2 v2 exponential cutoff ramp exercises engine/lanes.blood:141 has_hmp2==false fallback path.
+  const v2Auto = [{ frame: 256, ramp: 128, value: 3200, target: 0, param: 2, curve: 1 }];
+  const v1Exp = renderWasm(wasm, packHmp2({
+    version: 1,
+    frames: deadbandFrames,
+    channels: [{ flags: CF_LP, cutoff: 200, resonance: 0.5 }],
+    automations: v2Auto,
+    planes: [deadbandNoise],
+  }));
+  const v2Exp = renderWasm(wasm, packHmp2({
+    version: 2,
+    frames: deadbandFrames,
+    channels: [{ flags: CF_LP, cutoff: 200, resonance: 0.5 }],
+    automations: v2Auto,
+    planes: [deadbandNoise],
+  }));
+  assert.equal(v1Exp.rc, 0);
+  assert.equal(v2Exp.rc, 0);
+  const v1ExpL = leftChannel(v1Exp.pcm);
+  const v2ExpL = leftChannel(v2Exp.pcm);
+  const v2RefL = svfRef(deadbandNoise, { cf: CF_LP, cutoffAt: evalLane(200, v2Auto), resAt: () => 0.5 });
+  const v2VsV1Diff = maxDiff(v2ExpL, v1ExpL).max;
+  const v2VsOracleDiff = maxDiff(v2ExpL, v2RefL).max;
+  assert.ok(v2VsV1Diff < 1e-4, `HMP2 v2 vs v1 exp ramp mismatch: ${v2VsV1Diff}`);
+  assert.ok(v2VsOracleDiff < 1e-4, `HMP2 v2 exp ramp vs oracle mismatch: ${v2VsOracleDiff}`);
+  const v2Static200 = leftChannel(renderWasm(wasm, packHmp2({
+    version: 2,
+    frames: deadbandFrames,
+    channels: [{ flags: CF_LP, cutoff: 200, resonance: 0.5 }],
+    planes: [deadbandNoise],
+  })).pcm);
+  assert.ok(maxDiff(v2ExpL, v2Static200, 256, 384).max > 0.01, 'HMP2 v2 exp ramp had no audible effect during ramp');
+
+  // JS SVF oracle parity across LP/BP/HP on broadband noise (tolerance < 1e-4).
   const oracleErrs = {};
   for (const m of MODES) {
     const actual = measure(m.cf, 1200, 0.7, noise);
     const ref = svfRef(noise, { cf: m.cf, cutoffAt: () => 1200, resAt: () => 0.7 });
     const d = maxDiff(actual, ref);
-    assert.ok(d.max < 5e-4, `${m.name} oracle error too large: ${d.max} at ${d.at}`);
+    assert.ok(d.max < 1e-4, `${m.name} oracle error too large: ${d.max} at ${d.at}`);
     oracleErrs[m.name] = round(d.max, 6);
   }
 
@@ -583,12 +721,17 @@ check('mode_discrimination_and_dsp_limits', () => {
     lpRatioDb: round(20 * Math.log10(lpLow / lpHigh), 2),
     hpRatioDb: round(20 * Math.log10(hpHigh / hpLow), 2),
     bp1kQ05ToQ6575GainRatio: round(magHi / magLow, 3),
+    bp025OutOfBandRatio: { low: round(mag025 / bpLow, 2), high: round(mag025 / bpHigh, 2) },
     bpQmaxPeakLimited: bpQmaxStats.peak,
     bpQmaxNearCeil: bpQmaxStats.nearCeil,
     clamp18kVs20kMaxDiff: clamp18kDiff,
     cutoffZeroFallbackMaxDiff: round(fallbackDiff, 6),
     defaultResVs025MaxDiff: defaultResDiff,
-    deadband04HzMaxDiff: dbTinyDiff,
+    deadband04HzMaxDiff: dbTinyFcDiff,
+    deadbandQ0015MaxDiff: dbTinyQDiff,
+    aboveDeadbandQ0030MaxDiff: round(dbAboveQDiff, 6),
+    hmp2V2ExpRampVsV1MaxDiff: round(v2VsV1Diff, 6),
+    hmp2V2ExpRampVsOracleMaxDiff: round(v2VsOracleDiff, 6),
     oracleMaxErr: oracleErrs,
   };
 });
@@ -680,7 +823,7 @@ check('rapid_automation_sweeps_and_discontinuities', () => {
       resAt: evalLane(0.2, refResAuto),
     });
     const oracleDiff = maxDiff(noiseL, refL);
-    assert.ok(oracleDiff.max < 5e-3, `${m.name}: rapid automation oracle diff ${oracleDiff.max} at ${oracleDiff.at}`);
+    assert.ok(oracleDiff.max < 1e-4, `${m.name}: rapid automation oracle diff ${oracleDiff.max} at ${oracleDiff.at}`);
 
     // Instantaneous alternating cutoff steps (20 <-> 18000 Hz every 16 frames) at res=1.0 on saw + DC.
     const stepCutAuto = makeZigzag(128, 64, 16, 18000, 20, 2, 2, 0);
@@ -714,6 +857,8 @@ check('rapid_automation_sweeps_and_discontinuities', () => {
     })).pcm);
     assertBoundedFinite(`${m.name}_dc_step`, dcStep);
     const dcStepStats = analyze(dcStep, 4090, 4400);
+    assert.ok(dcStepStats.maxStep > dcStaticStats.maxStep * 10 && dcStepStats.maxStep > 2e-4, `${m.name}: DC step jump too weak vs static (${dcStepStats.maxStep} vs ${dcStaticStats.maxStep})`);
+    assert.ok(dcStepStats.maxStepAt >= 4096, `${m.name}: DC step peak occurred before transition at ${dcStepStats.maxStepAt}`);
 
     // Exact silence stays exact 0.0 under wild step modulation.
     const silRes = renderWasm(wasm, packHmp2({
@@ -746,13 +891,14 @@ check('rapid_automation_sweeps_and_discontinuities', () => {
     const extL = leftChannel(extRes.pcm);
     const tailStats = analyze(extL, frames - 1024, frames);
     const burstStats = analyze(extL, 0, 2200);
-    assert.ok(tailStats.rms < burstStats.rms, `${m.name}: tail failed to decay after extreme burst`);
+    assert.ok(burstStats.rms > 0.1 && tailStats.rms < 0.01 * burstStats.rms, `${m.name}: tail failed to decay <1% after extreme burst (tail=${tailStats.rms}, burst=${burstStats.rms})`);
 
-    // Confirm rapid step automation creates larger discontinuity than static baseline where signal changes.
-    assert.ok(stepSawStats.maxStep > staticStats.maxStep, `${m.name}: expected rapid step maxStep > static`);
+    // Confirm rapid step automation creates larger discontinuity than static baseline.
+    // On sawtooth, LP/BP show >4x jump; HP static already carries the 220 Hz sawtooth wrap edge (~0.43).
+    assert.ok(stepSawStats.maxStep > staticStats.maxStep * (m.name === 'HP' ? 1.01 : 4.0) && stepSawStats.maxStep > 0.3, `${m.name}: expected rapid step maxStep significantly > static (${stepSawStats.maxStep} vs ${staticStats.maxStep})`);
     maxObservedStepOverall = Math.max(maxObservedStepOverall, stepSawStats.maxStep, dcStepStats.maxStep);
 
-    // Also measure rapid ramp duration sweep (1, 8, 32, 128, 480 frames) on 20->18000 Hz jump at frame 4096.
+    // Also measure rapid ramp duration sweep (0, 1, 8, 32, 128, 480 frames) on 20->18000 Hz jump at frame 4096.
     const rampSteps = {};
     for (const rampLen of [0, 1, 8, 32, 128, 480]) {
       const rPlan = packHmp2({
@@ -766,14 +912,18 @@ check('rapid_automation_sweeps_and_discontinuities', () => {
       assertBoundedFinite(`${m.name}_ramp_${rampLen}`, rOut.pcm);
       rampSteps[`ramp_${rampLen}`] = analyze(leftChannel(rOut.pcm), 4090, 4096 + Math.max(rampLen, 64)).maxStep;
     }
+    if (m.name !== 'HP') {
+      assert.ok(rampSteps.ramp_480 < rampSteps.ramp_0 * 0.3, `${m.name}: expected 480-frame ramp to reduce sawtooth step vs ramp=0 (${rampSteps.ramp_480} vs ${rampSteps.ramp_0})`);
+    }
 
     // Smooth 1 kHz resonant sine control: isolates filter-induced step transients
     // from input waveform edges (unlike a naive sawtooth wrap discontinuity).
-    const resStatic = analyze(leftChannel(renderWasm(wasm, packHmp2({
+    const resStaticL = leftChannel(renderWasm(wasm, packHmp2({
       frames,
       channels: [{ flags: m.cf, cutoff: 1000, resonance: 1.0 }],
       planes: [sine1k],
-    })).pcm), 4090, 4160);
+    })).pcm);
+    const resStatic = analyze(resStaticL, 4090, 4160);
     const resSlow = analyze(leftChannel(renderWasm(wasm, packHmp2({
       frames,
       channels: [{ flags: m.cf, cutoff: 1000, resonance: 1.0 }],
@@ -786,18 +936,20 @@ check('rapid_automation_sweeps_and_discontinuities', () => {
       automations: [{ frame: 4096, ramp: 0, value: 18000, target: 0, param: 2, curve: 2 }],
       planes: [sine1k],
     })).pcm), 4090, 4160);
-    const resStepCutDn = analyze(leftChannel(renderWasm(wasm, packHmp2({
+    const resStepCutDnL = leftChannel(renderWasm(wasm, packHmp2({
       frames,
       channels: [{ flags: m.cf, cutoff: 1000, resonance: 1.0 }],
       automations: [{ frame: 4096, ramp: 0, value: 20, target: 0, param: 2, curve: 2 }],
       planes: [sine1k],
-    })).pcm), 4090, 4160);
-    const resStepQDn = analyze(leftChannel(renderWasm(wasm, packHmp2({
+    })).pcm);
+    const resStepCutDn = analyze(resStepCutDnL, 4090, 4160);
+    const resStepQDnL = leftChannel(renderWasm(wasm, packHmp2({
       frames,
       channels: [{ flags: m.cf, cutoff: 1000, resonance: 1.0 }],
       automations: [{ frame: 4096, ramp: 0, value: 0.0, target: 0, param: 3, curve: 2 }],
       planes: [sine1k],
-    })).pcm), 4090, 4160);
+    })).pcm);
+    const resStepQDn = analyze(resStepQDnL, 4090, 4160);
     const resStepBoth = analyze(leftChannel(renderWasm(wasm, packHmp2({
       frames,
       channels: [{ flags: m.cf, cutoff: 1000, resonance: 1.0 }],
@@ -807,8 +959,30 @@ check('rapid_automation_sweeps_and_discontinuities', () => {
       ],
       planes: [sine1k],
     })).pcm), 4090, 4160);
-    assert.ok(resStepCutUp.maxStep > resStatic.maxStep, `${m.name}: resonant sine cutoff step should exceed static control`);
-    assert.ok(resStepBoth.maxStep > resSlow.maxStep, `${m.name}: resonant sine dual step should exceed slow ramp control`);
+
+    // Resonant sine ramp duration sweep (0, 32, 128, 480 frames) verifies monotonic smoothing without sawtooth wrap edge.
+    const resRampSteps = {};
+    for (const rampLen of [0, 32, 128, 480]) {
+      const rl = leftChannel(renderWasm(wasm, packHmp2({
+        frames,
+        channels: [{ flags: m.cf, cutoff: 1000, resonance: 1.0 }],
+        automations: [{ frame: 4096, ramp: rampLen, value: 18000, target: 0, param: 2, curve: rampLen === 0 ? 2 : 1 }],
+        planes: [sine1k],
+      })).pcm);
+      resRampSteps[`ramp_${rampLen}`] = analyze(rl, 4090, 4096 + Math.max(rampLen, 64)).maxStep;
+    }
+    assert.ok(resRampSteps.ramp_0 > resRampSteps.ramp_128 && resRampSteps.ramp_128 > resRampSteps.ramp_480, `${m.name}: resonant sine ramp maxStep not monotonically decreasing: ${JSON.stringify(resRampSteps)}`);
+    assert.ok(resRampSteps.ramp_480 < resStatic.maxStep * 2.0, `${m.name}: 480-frame sine ramp step too high (${resRampSteps.ramp_480} vs static ${resStatic.maxStep})`);
+
+    assert.ok(resStepCutUp.maxStep > resStatic.maxStep * 3.0, `${m.name}: resonant sine cutoff step should exceed 3x static (${resStepCutUp.maxStep} vs ${resStatic.maxStep})`);
+    assert.ok(resStepBoth.maxStep > resSlow.maxStep * 1.8, `${m.name}: resonant sine dual step should exceed 1.8x slow ramp (${resStepBoth.maxStep} vs ${resSlow.maxStep})`);
+    assert.ok(maxDiff(resStepCutDnL, resStaticL, 4096, 4160).max > 0.05, `${m.name}: resStepCutDn had negligible effect after frame 4096`);
+    assert.ok(maxDiff(resStepQDnL, resStaticL, 4096, 4160).max > 0.05, `${m.name}: resStepQDn had negligible effect after frame 4096`);
+    if (m.name === 'BP') {
+      assert.ok(resStepCutDn.maxStep < resStatic.maxStep * 0.5, `BP: expected downward cutoff step to attenuate sine step (${resStepCutDn.maxStep} vs ${resStatic.maxStep})`);
+    } else if (m.name === 'HP') {
+      assert.ok(resStepQDn.maxStep > resStatic.maxStep * 2.0, `HP: expected downward Q step to jump >2x static (${resStepQDn.maxStep} vs ${resStatic.maxStep})`);
+    }
 
     summary[m.name] = {
       staticMaxStep: staticStats.maxStep,
@@ -828,6 +1002,7 @@ check('rapid_automation_sweeps_and_discontinuities', () => {
       resonantSineControl: {
         staticMaxStep: resStatic.maxStep,
         slowRamp4800MaxStep: resSlow.maxStep,
+        rampSweepMaxStep: resRampSteps,
         stepCutUpMaxStep: resStepCutUp.maxStep,
         stepCutUpAt: resStepCutUp.maxStepAt,
         stepCutDnMaxStep: resStepCutDn.maxStep,
@@ -885,13 +1060,7 @@ p.channel('sig', ${JSON.stringify({
     })});
 p.pattern('pat', { bars: 1 }).notes('sig', [{ beat: 0, dur: 4, midi: 69, vel: 1 }]);
 p.clip('pat', { bar: 0 });
-${autoJs}
-const _orig = p.toIR;
-p.toIR = function () {
-  const ir = _orig();
-  ir.mixer.master.fade = false;
-  return ir;
-};`;
+${autoJs}`;
 
     // Neutral channel without filterMode/cutoff/resonance packs cf=0.
     const neutral = runScript('neutral', makeScript({}));
@@ -949,10 +1118,13 @@ p.automate('sig.resonance', [
     }
 
     // Confirm all three modes and neutral produce distinct audio.
+    const neutralL = leftChannel(neutralWasm.pcm);
     assert.ok(maxDiff(outputs.LP, outputs.BP).max > 0.1, 'LP and BP outputs must differ');
     assert.ok(maxDiff(outputs.LP, outputs.HP).max > 0.1, 'LP and HP outputs must differ');
     assert.ok(maxDiff(outputs.BP, outputs.HP).max > 0.1, 'BP and HP outputs must differ');
-    assert.ok(maxDiff(outputs.LP, leftChannel(neutralWasm.pcm)).max > 0.1, 'LP must differ from neutral bypass');
+    for (const m of MODES) {
+      assert.ok(maxDiff(outputs[m.name], neutralL).max > 0.1, `${m.name} must differ from neutral bypass`);
+    }
 
     return { neutralCf: 0, modes: results };
   } finally {
@@ -960,7 +1132,7 @@ p.automate('sig.resonance', [
   }
 });
 
-if (jsonOut) fs.writeFileSync(jsonOut, `${JSON.stringify(report, null, 2)}\n`);
+if (jsonOut) writeJsonAtomic(jsonOut, report);
 const total = Object.keys(report.checks).length;
 console.log(`${failed === 0 ? 'OK' : 'FAIL'} ${total - failed}/${total} checks passed using ${path.basename(WASM_PATH)}`);
 if (failed > 0) process.exit(1);
