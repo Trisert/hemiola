@@ -1,0 +1,100 @@
+{
+  "channels": 1,
+  "frames": 96000,
+  "packed": "33a89317cd29ba8932dc6555b8878eca34497c78c97ba0b5b788298838caf72f",
+  "pcm": "805865e4d1a33d31bd9d013bb9909d13dc9c01a2fe51b564ec05775568a709fe",
+  "sample_rate": 48000,
+  "song": {
+    "durationSec": 2,
+    "events": [
+      {
+        "dur": 0.25,
+        "freq": 261.6255653005986,
+        "gain": 0.35,
+        "start": 0,
+        "timbre": 0,
+        "track": "clamp_start"
+      },
+      {
+        "dur": 0.25,
+        "freq": 391.99543598174927,
+        "gain": 0.35,
+        "start": 0,
+        "timbre": 0,
+        "track": "clip_end"
+      },
+      {
+        "dur": 1,
+        "freq": 329.6275569128699,
+        "gain": 0.35,
+        "start": 0,
+        "timbre": 0,
+        "track": "dropped_end"
+      },
+      {
+        "dur": 0.000010000000000065512,
+        "freq": 523.2511306011972,
+        "gain": 0.4,
+        "start": 1,
+        "timbre": 1,
+        "track": "sub_frame"
+      },
+      {
+        "dur": 0.5,
+        "freq": 440,
+        "gain": 0.3,
+        "start": 1.5165442762740629,
+        "timbre": 1,
+        "track": "humanize_edge"
+      },
+      {
+        "dur": 0.25,
+        "freq": 261.6255653005986,
+        "gain": 0.35,
+        "start": 1.75,
+        "timbre": 0,
+        "track": "clamp_start"
+      },
+      {
+        "dur": 0.25,
+        "freq": 391.99543598174927,
+        "gain": 0.35,
+        "start": 1.75,
+        "timbre": 0,
+        "track": "clip_end"
+      }
+    ],
+    "tempo": 120,
+    "title": "Issue 40 Boundary"
+  },
+  "start_length_frames": [
+    [
+      0,
+      12000
+    ],
+    [
+      0,
+      12000
+    ],
+    [
+      0,
+      48000
+    ],
+    [
+      48000,
+      1
+    ],
+    [
+      72794,
+      24000
+    ],
+    [
+      84000,
+      12000
+    ],
+    [
+      84000,
+      12000
+    ]
+  ]
+}

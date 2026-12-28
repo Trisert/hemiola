@@ -1,0 +1,303 @@
+{
+  "channels": 1,
+  "frames": 96000,
+  "packed": "45e24f06b5a9dd2f19bd46fd8ad87c11f7670d7cff4416e9afb8db60966f15e6",
+  "pcm": "19bdfe0575da5c4af7321e244c056dea5074fa6c2c155dfaec034f6e53b00ae1",
+  "sample_rate": 48000,
+  "song": {
+    "durationSec": 2,
+    "events": [
+      {
+        "attack": 0.05,
+        "cutoff": 2400,
+        "decay": 0.4,
+        "delay": 0.25,
+        "delayFeedback": 0.3,
+        "delayMix": 0.2,
+        "dur": 2,
+        "freq": 130.8127826502993,
+        "gain": 0.18,
+        "release": 0.3,
+        "start": 0,
+        "sustain": 0.5,
+        "timbre": 0,
+        "track": "pad"
+      },
+      {
+        "attack": 0.05,
+        "cutoff": 2400,
+        "decay": 0.4,
+        "delay": 0.25,
+        "delayFeedback": 0.3,
+        "delayMix": 0.2,
+        "dur": 2,
+        "freq": 195.99771799087463,
+        "gain": 0.18,
+        "release": 0.3,
+        "start": 0,
+        "sustain": 0.5,
+        "timbre": 0,
+        "track": "pad"
+      },
+      {
+        "attack": 0.05,
+        "cutoff": 2400,
+        "decay": 0.4,
+        "delay": 0.25,
+        "delayFeedback": 0.3,
+        "delayMix": 0.2,
+        "dur": 2,
+        "freq": 233.08188075904496,
+        "gain": 0.18,
+        "release": 0.3,
+        "start": 0,
+        "sustain": 0.5,
+        "timbre": 0,
+        "track": "pad"
+      },
+      {
+        "attack": 0.05,
+        "cutoff": 2400,
+        "decay": 0.4,
+        "delay": 0.25,
+        "delayFeedback": 0.3,
+        "delayMix": 0.2,
+        "dur": 2,
+        "freq": 293.6647679174076,
+        "gain": 0.18,
+        "release": 0.3,
+        "start": 0,
+        "sustain": 0.5,
+        "timbre": 0,
+        "track": "pad"
+      },
+      {
+        "dur": 1,
+        "freq": 261.6255653005986,
+        "gain": 0.16,
+        "start": 0,
+        "timbre": 0,
+        "track": "keys"
+      },
+      {
+        "dur": 1,
+        "freq": 329.6275569128699,
+        "gain": 0.16,
+        "start": 0,
+        "timbre": 0,
+        "track": "keys"
+      },
+      {
+        "dur": 1,
+        "freq": 391.99543598174927,
+        "gain": 0.16,
+        "start": 0,
+        "timbre": 0,
+        "track": "keys"
+      },
+      {
+        "cutoff": 1400,
+        "dur": 0.5,
+        "freq": 65.40639132514966,
+        "gain": 0.48,
+        "start": 0,
+        "timbre": 1,
+        "track": "bass"
+      },
+      {
+        "dur": 0.5,
+        "freq": 0,
+        "gain": 0.72,
+        "start": 0,
+        "timbre": 2,
+        "track": "kick"
+      },
+      {
+        "dur": 0.5,
+        "freq": 0,
+        "gain": 0.24,
+        "start": 0,
+        "timbre": 3,
+        "track": "hat"
+      },
+      {
+        "dur": 0.5,
+        "freq": 0,
+        "gain": 0.4,
+        "start": 0.5,
+        "timbre": 2,
+        "track": "snare"
+      },
+      {
+        "dur": 0.5,
+        "freq": 0,
+        "gain": 0.24,
+        "start": 0.5,
+        "timbre": 3,
+        "track": "hat"
+      },
+      {
+        "dur": 1,
+        "freq": 293.6647679174076,
+        "gain": 0.16,
+        "start": 1,
+        "timbre": 0,
+        "track": "keys"
+      },
+      {
+        "dur": 1,
+        "freq": 349.2282314330039,
+        "gain": 0.16,
+        "start": 1,
+        "timbre": 0,
+        "track": "keys"
+      },
+      {
+        "dur": 1,
+        "freq": 440,
+        "gain": 0.16,
+        "start": 1,
+        "timbre": 0,
+        "track": "keys"
+      },
+      {
+        "cutoff": 1400,
+        "dur": 0.5,
+        "freq": 97.99885899543733,
+        "gain": 0.48,
+        "start": 1,
+        "timbre": 1,
+        "track": "bass"
+      },
+      {
+        "dur": 0.5,
+        "freq": 0,
+        "gain": 0.72,
+        "start": 1,
+        "timbre": 2,
+        "track": "kick"
+      },
+      {
+        "dur": 0.5,
+        "freq": 0,
+        "gain": 0.24,
+        "start": 1,
+        "timbre": 3,
+        "track": "hat"
+      },
+      {
+        "cutoff": 1400,
+        "dur": 0.5,
+        "freq": 77.78174593052023,
+        "gain": 0.48,
+        "start": 1.5,
+        "timbre": 1,
+        "track": "bass"
+      },
+      {
+        "dur": 0.5,
+        "freq": 0,
+        "gain": 0.4,
+        "start": 1.5,
+        "timbre": 2,
+        "track": "snare"
+      },
+      {
+        "dur": 0.5,
+        "freq": 0,
+        "gain": 0.24,
+        "start": 1.5,
+        "timbre": 3,
+        "track": "hat"
+      }
+    ],
+    "tempo": 120,
+    "title": "Issue 40 Polyphony"
+  },
+  "start_length_frames": [
+    [
+      0,
+      96000
+    ],
+    [
+      0,
+      96000
+    ],
+    [
+      0,
+      96000
+    ],
+    [
+      0,
+      96000
+    ],
+    [
+      0,
+      48000
+    ],
+    [
+      0,
+      48000
+    ],
+    [
+      0,
+      48000
+    ],
+    [
+      0,
+      24000
+    ],
+    [
+      0,
+      24000
+    ],
+    [
+      0,
+      24000
+    ],
+    [
+      24000,
+      24000
+    ],
+    [
+      24000,
+      24000
+    ],
+    [
+      48000,
+      48000
+    ],
+    [
+      48000,
+      48000
+    ],
+    [
+      48000,
+      48000
+    ],
+    [
+      48000,
+      24000
+    ],
+    [
+      48000,
+      24000
+    ],
+    [
+      48000,
+      24000
+    ],
+    [
+      72000,
+      24000
+    ],
+    [
+      72000,
+      24000
+    ],
+    [
+      72000,
+      24000
+    ]
+  ]
+}
