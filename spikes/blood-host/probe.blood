@@ -1,0 +1,32 @@
+namespace probe
+
+pub fn main() -> u8 {
+    provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, ps.StdSysOs, std.sys.Host } { run() }
+}
+
+fn run() -> u8 needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let path: str = std.sys.Env.arg(0u64) ?? ""
+    let source: str = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return 2u8,
+        std.Malformed { .. } => return 2u8,
+    }
+    let rt = ps.rt_new()
+    let lim = ps.diag_limits_default()
+    lim.has_timeout_ms = true
+    lim.timeout_ms = 8000u64
+    lim.max_source_bytes = 4000000u64
+    lim.has_max_output_bytes = true
+    lim.max_output_bytes = 4000000u64
+    if ps.rt_set_limits(mut rt, lim) is .Some(msg) {
+        std.sys.Stdio.eprintln(msg)
+        return 3u8
+    }
+    let result = ps.rt_eval(mut rt, source)
+    if !result.ok || result.truncated {
+        try { ps.rt_write_outcome_line(rt)? } catch { _ => return 4u8 }
+        return 5u8
+    }
+    let doc = try { std.json.Doc.parse(result.value_json)? } catch { _ => return 6u8 }
+    try { std.sys.Stdio.write_out(result.value_json)? } catch { _ => return 4u8 }
+    engine.play(doc.root())
+}

@@ -1,0 +1,60 @@
+namespace engine
+
+fn field(ev: std.json.DocNode, key: str, fallback: f64) -> f64 {
+    if ev.get(key) is .Some(v) { return v.as_f64() ?? fallback }
+    fallback
+}
+
+fn knob(mut bytes: [u8], at: u64, ev: std.json.DocNode, key: str, fallback: f64, lo: f64, hi: f64) {
+    let x = field(ev, key, fallback)
+    let y = if x < lo { lo } else if x > hi { hi } else { x }
+    ac_write_f32_le(mut bytes, at, y.to_f32())
+}
+
+// Trusted fixture runner, legacy 64-byte event ABI. Bound both work and memory.
+pub fn play(song: std.json.DocNode) -> u8 needs { std.sys.Fs } {
+    let seconds = field(song, "durationSec", 0.0f64)
+    if !(seconds > 0.0f64 && seconds <= 12.0f64) { return 7u8 }
+    let frames = (seconds * 48000.0f64 + 0.5f64).to_u64()
+    let events = song.get("events") ?? return 8u8
+    if !events.is_array() || events.len() > 1024u64 || frames == 0u64 { return 9u8 }
+    let bytes: Vec<u8> = Vec.filled(events.len() * 64u64, 0u8)
+    let iter = events.elems()
+    let at = 0u64
+    while iter.next(events) is .Some(ev) {
+        let start = field(ev, "start", -1.0f64)
+        let dur = field(ev, "dur", -1.0f64)
+        if !(start >= 0.0f64 && start <= seconds && dur > 0.0f64 && dur <= 12.0f64) { return 10u8 }
+        let len = (dur * 48000.0f64 + 0.5f64).to_u32()
+        ac_write_u32_le(mut bytes, at, (start * 48000.0f64 + 0.5f64).to_u32())
+        ac_write_u32_le(mut bytes, at + 4, if len == 0 { 1u32 } else { len })
+        ac_write_f32_le(mut bytes, at + 8, field(ev, "freq", 0.0f64).to_f32())
+        ac_write_f32_le(mut bytes, at + 12, field(ev, "gain", 0.0f64).to_f32())
+        ac_write_u32_le(mut bytes, at + 16, field(ev, "timbre", 0.0f64).to_u32() & 3u32)
+        knob(mut bytes, at + 24, ev, "attack", 0.0, 0.0, 5.0)
+        knob(mut bytes, at + 28, ev, "decay", 0.62, 0.01, 5.0)
+        knob(mut bytes, at + 32, ev, "sustain", 0.42, 0.0, 1.0)
+        knob(mut bytes, at + 36, ev, "release", 0.35, 0.01, 5.0)
+        knob(mut bytes, at + 40, ev, "cutoff", 0.0, 0.0, 20000.0)
+        knob(mut bytes, at + 44, ev, "delay", 0.0, 0.0, 2.0)
+        knob(mut bytes, at + 48, ev, "delayFeedback", 0.35, 0.0, 0.9)
+        knob(mut bytes, at + 52, ev, "delayMix", 0.3, 0.0, 1.0)
+        at += 64u64
+    }
+    let pcm: Vec<f32> = Vec.filled(frames, 0.0f32)
+    if render_events(bytes, mut pcm, 48000u32) != 0u32 { return 11u8 }
+    let raw: Vec<u8> = Vec.filled(frames * 4u64, 0u8)
+    let i = 0u64
+    while i < frames {
+        if !std.f32.is_finite(pcm[i]) { return 12u8 }
+        ac_write_f32_le(mut raw, i * 4u64, pcm[i])
+        i += 1u64
+    }
+    try {
+        std.sys.Fs.write("events.b3", std.hash.blake3(bytes))?
+        std.sys.Fs.write("mono.b3", std.hash.blake3(raw))?
+        std.sys.Fs.write("events.bin", bytes)?
+        std.sys.Fs.write("mono.f32le", raw)?
+    } catch { _ => return 13u8 }
+    0u8
+}

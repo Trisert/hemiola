@@ -1,0 +1,45 @@
+# Blood-only v1 host experiment (#47)
+
+This prototype builds upstream PsychoScript, a small legacy Song packer and
+Hemiola's existing DSP into one native program. Rust, Node and Bun are absent
+from the executable's runtime path. Node is only the comparison driver.
+Use trusted fixtures in disposable directories: the program writes fixed
+filenames in its working directory. Do not expose this as a service.
+
+## Linux build
+
+Use the Blood 0.0.23 compiler and its bundled store, Clang and LLD on PATH.
+`build.sh` reads pinned git objects without modifying either dependency.
+The build strips `@export` lines from staged DSP copies: the executable
+uses ordinary Blood calls, while production keeps its C ABI untouched.
+The PsychoScript pin is `aebf7d674d4c1467d543d125d1b00e3827797ac8`;
+audio, regex and verify come from the Blood tag in `engine/package.lock`.
+
+```sh
+export TMPDIR="$(mktemp -d "$HOME/.cache/hem47.XXXXXXXX")"
+git clone https://github.com/anomalyco/psychoscript.git "$TMPDIR/ps"
+git clone --depth 1 -b v0.0.23 https://github.com/anomalyco/blood.git "$TMPDIR/blood"
+bash spikes/blood-host/build.sh "$TMPDIR/ps" "$TMPDIR/blood" "$TMPDIR/build"
+node spikes/blood-host/verify.mjs "$TMPDIR/build/hem-blood"
+```
+
+For a single case, from the checkout root:
+
+```sh
+mkdir "$TMPDIR/one"
+cat rust/guest/strudel-guest.js tests/issue-40/fixtures/03-polyphony.js \
+    rust/src/converter.js > "$TMPDIR/one/song.js"
+(cd "$TMPDIR/one" && "$TMPDIR/build/hem-blood" song.js > song.json)
+```
+
+The runner consumes a complete PsychoScript program body. Check exit status
+before reading outputs. `events.bin` holds 64-byte little-endian v1 records;
+`mono.f32le` holds 48 kHz mono float samples. The `.b3` files contain binary
+BLAKE3 digests. The driver checks the full ordered Song and both digests
+against #40. Each run gets a new directory so stale outputs cannot pass.
+
+The experiment limits duration to 12 seconds and event count to 1024.
+It retains the 8000 ms VM limit. It does not implement full validation of
+untrusted input, ProjectIR v2 scripting, stereo HMP2 packing, samples,
+sessions, MCP, or production output management. The JS guest and converter
+are the original #40 inputs; the #38 optimization is a separate change.

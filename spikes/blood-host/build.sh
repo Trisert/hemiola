@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+ps=${1:?pass the upstream psychoscript checkout}
+deps=${2:?pass a Blood git repository containing v0.0.23}
+stage=${3:?pass a new output directory}
+pin=aebf7d674d4c1467d543d125d1b00e3827797ac8
+audio=f3fc22cb0beab5bef698feaf274a7d472deb61af
+[[ $(blood --version) == "blood 0.0.23 "* ]]
+grep -q "$audio" "$root/engine/package.lock"
+mkdir "$stage"
+git -C "$ps" archive "$pin:blood" psychoscript | tar xf - -C "$stage"
+git -C "$deps" archive "$audio" pkg/audio pkg/regex pkg/verify | tar xf - -C "$stage"
+mkdir "$stage/host"
+# Native calls inside this executable need plain functions, not C ABI roots.
+for src in "$root/engine/"*.blood; do
+    [[ ${src##*/} == package.blood ]] && continue
+    sed '/^@export(/d' "$src" > "$stage/host/${src##*/}"
+done
+cp "$root/spikes/blood-host/"*.blood "$stage/host/"
+cd "$stage"
+echo 'Workspace { members: ["psychoscript", "psychoscript/host", "host", "pkg/*"] }' > workspace.blood
+blood load --stage-only .
+blood check
+blood build probe.main -o hem-blood

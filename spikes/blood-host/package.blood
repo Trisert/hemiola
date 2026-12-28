@@ -1,0 +1,10 @@
+Package {
+    name: "probe"
+    entry: "probe.main"
+    deps: [
+        Dep { name: "psychoscript", caps: [] }
+        Dep { name: "psychoscript.host", caps: [.Fs, .Env, .Random, .Process, .Net] }
+        Dep { name: "audio", caps: [.Fs] }
+    ]
+    caps: [.Fs, .Env, .Stdio, .Clock, .Random, .Net, .Process]
+}
