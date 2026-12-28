@@ -2,7 +2,10 @@
 use psychoscript::{Diagnostic, Limits, Runtime};
 use serde_json::Value;
 
-pub const GUEST_LIB: &str = include_str!("../guest/strudel-guest.js");
+pub const GUEST_LIB: &str = concat!(
+    include_str!("../guest/strudel-guest.js"),
+    "\nconst __sb_builtinArc = Pattern.prototype.queryArc;\n"
+);
 pub const CONVERTER: &str = include_str!("converter.js");
 pub const DAW_GUEST: &str = include_str!("../guest/daw-guest.js");
 pub const DAW_LIB: &str = include_str!("../../shared/daw.js");
@@ -232,6 +235,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn custom_queries_keep_numeric_fractional_bounds() {
+        let src = r#"
+const title = 'custom'
+const tempo = 100
+const durationSec = 8
+const custom = (start, end) => {
+  if (start !== 0 || end !== 8 / 2.4) throw new Error('non-numeric endpoint')
+  return []
+}
+const altered = note('c4')
+altered.queryArc = custom
+const tracks = [{pat: {queryArc: custom}}, {pat: altered}]
+"#;
+        assert_eq!(compile_song(src).unwrap()["events"], serde_json::json!([]));
+    }
+
+    #[test]
+    #[ignore = "release only: original Fraction search exceeds the debug VM budget"]
+    fn fractional_boundary_parity() {
+        let original = CONVERTER.replace("__sb_endpoint(__sb_tr.pat)", "__sb_cycles");
+        assert_ne!(original, CONVERTER);
+        for duration in ["7.999999999999999", "8", "8.000000000000002"] {
+            let source = format!("const title='edge'; const tempo=100; const durationSec={duration}; const tracks=[{{pat:note('c4 d4 e4')}}];");
+            let reference = run_guest(&format!("{GUEST_LIB}\n"), &source, &original, false).unwrap();
+            let result = compile_song(&source).unwrap();
+            assert_eq!(reference, result);
+            assert_eq!(crate::engine::render_song(&reference).unwrap().pcm,
+                       crate::engine::render_song(&result).unwrap().pcm);
+        }
+    }
+
+    #[test]
     #[ignore = "opt-in timing comparison for the full demo and rollback control"]
     fn profile_rollback_guests() {
         use std::time::Instant;
@@ -246,7 +281,7 @@ mod tests {
         // Diagnostic for this fixed eight-second fixture only. Keep numeric
         // clipping unchanged and bypass only the float-to-fraction search.
         let exact = CONVERTER.replace(
-            "queryArc(0, __sb_cycles)",
+            "queryArc(0, __sb_endpoint(__sb_tr.pat))",
             "queryArc(0, Fraction(tempo === 100 ? '10/3' : '4'))",
         );
         assert_ne!(exact, CONVERTER);

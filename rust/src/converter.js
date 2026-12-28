@@ -9,6 +9,36 @@ if (!(__sb_tempo > 0)) { throw new Error('tempo must be > 0'); }
 if (!(__sb_duration > 0)) { throw new Error('durationSec must be > 0'); }
 const __sb_sec_per_cycle = (60 / __sb_tempo) * 4;
 const __sb_cycles = __sb_duration / __sb_sec_per_cycle;
+// Match the bundled Fraction parser's bounded mediant search. If every
+// remaining mediant is strictly on one side of x, its opposite bound wins.
+// Keep equality (including rounded equality) and general cases in Strudel.
+const __sb_fastEnd = (cycles) => {
+  if (!(cycles > 0 && cycles < 100000000) || cycles % 1 === 0) return cycles;
+  const scale = cycles < 1 ? 1 : 10 ** Math.floor(1 + Math.log10(cycles));
+  const x = cycles / scale;
+  let a = 0, b = 1, c = 1, d = 1;
+  const limit = 10000000;
+  for (let i = 0; i < 64 && b <= limit && d <= limit; i++) {
+    const m = (a + c) / (b + d);
+    if (x === m) break;
+    if (x > m) {
+      const k = Math.floor((limit - b) / d) + 1;
+      if (x > (a + k * c) / (b + k * d)) return Fraction((c * scale) + '/' + d);
+      a += c; b += d;
+    } else {
+      const k = Math.floor((limit - d) / b) + 1;
+      if (x < (c + k * a) / (d + k * b)) return Fraction((a * scale) + '/' + b);
+      c += a; d += b;
+    }
+  }
+  return cycles;
+};
+let __sb_end;
+const __sb_endpoint = (pat) => {
+  if (!(pat instanceof Pattern) || pat.queryArc !== __sb_builtinArc) return __sb_cycles;
+  if (__sb_end === undefined) __sb_end = __sb_fastEnd(__sb_cycles);
+  return __sb_end;
+};
 const __sb_events = [];
 const __sb_trackSeed = (text) => {
   let h = 1;
@@ -85,7 +115,7 @@ for (const __sb_tr of tracks) {
   const __sb_seed = __sb_trackSeed(__sb_name);
   let __sb_idx = 0;
   const __sb_pitched = __sb_timbre === 0 || __sb_timbre === 1;
-  const __sb_haps = __sb_tr.pat.queryArc(0, __sb_cycles);
+  const __sb_haps = __sb_tr.pat.queryArc(0, __sb_endpoint(__sb_tr.pat));
   for (const __sb_h of __sb_haps) {
     const __sb_span = __sb_h.whole || __sb_h.part;
     if (!__sb_span) continue;
