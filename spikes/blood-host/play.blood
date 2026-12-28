@@ -51,8 +51,10 @@ pub fn play(song: std.json.DocNode) -> u8 needs { std.sys.Fs } {
         i += 1u64
     }
     try {
-        std.sys.Fs.write("events.b3", std.hash.blake3(bytes))?
-        std.sys.Fs.write("mono.b3", std.hash.blake3(raw))?
+        let packed_hash = std.hash.blake3(bytes)
+        let pcm_hash = std.hash.blake3(raw)
+        std.sys.Fs.write("events.b3", std.slice.to_vec(packed_hash))?
+        std.sys.Fs.write("mono.b3", std.slice.to_vec(pcm_hash))?
         std.sys.Fs.write("events.bin", bytes)?
         std.sys.Fs.write("mono.f32le", raw)?
     } catch { _ => return 13u8 }

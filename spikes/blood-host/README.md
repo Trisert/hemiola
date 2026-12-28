@@ -27,8 +27,9 @@ For a single case, from the checkout root:
 
 ```sh
 mkdir "$TMPDIR/one"
-cat rust/guest/strudel-guest.js tests/issue-40/fixtures/03-polyphony.js \
-    rust/src/converter.js > "$TMPDIR/one/song.js"
+sed 's/for (i = 1, j = 1;i < descriptions.length;/i = 1; for (j = 1;i < descriptions.length;/' \
+    rust/guest/strudel-guest.js > "$TMPDIR/one/song.js"
+cat tests/issue-40/fixtures/03-polyphony.js rust/src/converter.js >> "$TMPDIR/one/song.js"
 (cd "$TMPDIR/one" && "$TMPDIR/build/hem-blood" song.js > song.json)
 ```
 
@@ -42,4 +43,6 @@ The experiment limits duration to 12 seconds and event count to 1024.
 It retains the 8000 ms VM limit. It does not implement full validation of
 untrusted input, ProjectIR v2 scripting, stereo HMP2 packing, samples,
 sessions, MCP, or production output management. The JS guest and converter
-are the original #40 inputs; the #38 optimization is a separate change.
+use the #40 baseline with one compatibility edit in memory: move `i = 1`
+before the `for` loop in Strudel's parser because the pinned VM rejects
+the comma initializer. User scripts are untouched. #38 is a separate change.

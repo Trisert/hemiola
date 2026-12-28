@@ -8,6 +8,11 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const text = path => readFileSync(join(root, path), 'utf8');
 const binary = resolve(process.argv[2]);
+// The pinned Blood parser rejects this comma expression in a for initializer.
+// Apply only to the bundled parser, never to the user's script.
+const guest = text('rust/guest/strudel-guest.js').replace(
+  'for (i = 1, j = 1;i < descriptions.length;',
+  'i = 1; for (j = 1;i < descriptions.length;');
 for (const [source, code] of [
   ['return {durationSec:13,events:[]}', 7],
   ['return {durationSec:1}', 8],
@@ -27,7 +32,7 @@ const cases = readdirSync(join(root, fixtures)).filter(x => x.endsWith('.js')).s
 if (cases.length !== 9) throw Error('expected nine reference scripts');
 for (const name of cases) {
   const dir = mkdtempSync(join(tmpdir(), 'hem47-'));
-  const source = [text('rust/guest/strudel-guest.js'), text(`${fixtures}/${name}`),
+  const source = [guest, text(`${fixtures}/${name}`),
     text('rust/src/converter.js')].join('\n');
   writeFileSync(join(dir, 'song.js'), source);
   const result = spawnSync(binary, ['song.js'], {
