@@ -13,4 +13,11 @@ rustc -O --edition 2024 -L dependency="$d" -L native="$LD_LIBRARY_PATH" \
   --extern blake3="$(ls "$d"/libblake3-*.rlib)" \
   "$here/bench.rs" -o "$dir/rust-bench"
 cc -O2 -Wall -Wextra -Werror "$here/measure.c" -o "$dir/measure"
+if [[ ${2:-} == matched ]]; then
+  rustc -O --edition 2024 -L dependency="$d" -L native="$LD_LIBRARY_PATH" \
+    --extern hemiola="$(ls "$d"/libhemiola-*.rlib)" \
+    --extern psychoscript="$(ls "$d"/libpsychoscript-*.rlib)" \
+    "$here/matched.rs" -o "$dir/matched"
+  exec node "$here/matched.mjs" "$dir/measure" "$dir/matched" "$(dirname "$host")"
+fi
 node "$here/bench.mjs" "$dir/measure" "$dir/rust-bench" "$host"

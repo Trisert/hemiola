@@ -125,6 +125,15 @@ project, 32 million playback iterations. The dense plane uses HMP2 flag 4.
 
 ## Benchmark
 
+For matched v2 script-to-WAV runs, use
+`bash spikes/blood-host/benchmark.sh "$TMPDIR/build/hem-blood" matched`.
+Both hosts load the same guest and script, run the VM, pack and render
+stereo, and write PCM16. Each case uses six alternating fresh pairs.
+Every WAV must match byte for byte. Columns: elapsed ms, CPU ms, peak
+RSS MiB (medians). The Rust adapter uses production IR validation and
+skips the browser bridge; Blood validates its supported subset. This
+measures the shared rendering task, excluding sessions and daemon startup.
+
 Run `bash spikes/blood-host/benchmark.sh "$TMPDIR/build/hem-blood"` on
 Linux. Use a fresh target and private temp directory. The test alternates
 order within pairs, runs one child at a time, and checks packed and PCM
