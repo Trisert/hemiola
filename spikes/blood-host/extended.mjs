@@ -33,7 +33,29 @@ const run = source => {
   writeFileSync(program,readFileSync(join(build,'daw.js'),'utf8')+'\n'+source+'\nreturn daw.toIR();');
   return spawnSync(exe,[program],{cwd,env,encoding:'utf8',timeout:30000});
 };
-for (const [source,version,flags] of [[readFileSync(fixture,'utf8'),2,1],[sampler,1,5]]) {
+const layers = sampler.replace(/zones:\[.*?\]/,`zones:[
+ {file:'probe.wav',low:0,high:69,minVelocity:0.6,roundRobin:7,volumeDb:-6},
+ {file:'probe.wav',low:0,high:69,minVelocity:0.6,roundRobin:7,reverse:true},
+ {file:'probe.wav',low:70,high:127,start:32,end:512,loop:true,loopStart:50,pingPong:true},
+ {file:'probe.wav',high:69,maxVelocity:0.59,root:66}
+]`).replace("beat:1,note:'c5'", "beat:0.25,note:'a4',dur:0.25},{beat:0.5,note:'a4',vel:0.3,dur:0.25},{beat:1,note:'c5'");
+writeFileSync(join(cwd,'kit.sfz'),`<group> seq_length=2
+<region> key=69 seq_position=2 volume=-7 sample=probe.wav
+<region> key=69 seq_position=1 volume=-3 sample=probe.wav
+<group> seq_length=1
+<region> key=72 lovel=100 sample=probe.wav
+`);
+const sfz = layers.replace(/zones:\[[\s\S]*?\]/,"sfz:'kit.sfz'");
+const impulse = Buffer.from(wav);
+impulse.writeUInt32LE(48000,24);
+impulse.writeUInt32LE(96000,28);
+impulse.fill(0,44);
+impulse.writeInt16LE(16000,44);
+impulse.writeInt16LE(-8192,644);
+writeFileSync(join(cwd,'impulse.wav'),impulse);
+const conv = sampler.replace("sampler:{","convolution:{ir:'impulse.wav',mix:0.4},sampler:{");
+const unique = new Set();
+for (const [source,version,flags] of [[readFileSync(fixture,'utf8'),2,1],[sampler,1,5],[layers,1,5],[sfz,1,5],[conv,1,5]]) {
   const actual = run(source);
   assert.equal(actual.status,0,actual.stderr);
   const ref = JSON.parse(execFileSync(oracle,[src],{cwd,env,encoding:'utf8'}));
@@ -43,8 +65,15 @@ for (const [source,version,flags] of [[readFileSync(fixture,'utf8'),2,1],[sample
   assert.equal(plan.readUInt16LE(6),flags);
   assert.equal(readFileSync(join(cwd,'plan.b3')).toString('hex'),ref.packed);
   assert.equal(readFileSync(join(cwd,'stereo.b3')).toString('hex'),ref.pcm);
+  assert.ok(!unique.has(ref.pcm));
+  unique.add(ref.pcm);
   console.log({version,flags,frames:ref.frames,pcm:ref.pcm});
 }
+assert.equal(run(sfz.replace('kit.sfz','../kit.sfz')).status,29);
+assert.equal(run(conv.replace('impulse.wav','probe.wav')).status,30);
+assert.equal(run(layers.replace('loopStart:50','loopStart:900')).status,29);
+assert.equal(run(layers.replace('high:69','high:69.5')).status,29);
+assert.equal(run(layers.replace('minVelocity:0.6',"minVelocity:'bad'")).status,29);
 assert.equal(run(sampler.replace('probe.wav','../probe.wav')).status,29);
 unlinkSync(sample);
 symlinkSync(src,sample);

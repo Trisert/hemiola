@@ -1,0 +1,52 @@
+namespace probe
+
+struct Change {
+    start: u64
+    end: u64
+    replacement: str
+}
+
+// Resolve against the original UTF-8 bytes, including overlapping matches.
+// Apply only after all edits pass validation and the output size is known.
+fn patch_source(src: str, edits: std.json.DocNode) -> Option<str> {
+    if !edits.is_array() || edits.len() == 0 || edits.len() > 16 { return .None }
+    let changes: Vec<Change> = Vec.new()
+    let it = edits.elems()
+    let removed = 0u64
+    let added = 0u64
+    while it.next(edits) is .Some(edit) {
+        if !edit.is_object() || edit.len() != 2 { return .None }
+        let a = edit.get("find") ?? return .None
+        let b = edit.get("replace") ?? return .None
+        let needle = a.as_str() ?? return .None
+        let replacement = b.as_str() ?? return .None
+        if needle.len() == 0 || needle == replacement { return .None }
+        let start = std.bytes.find(src,0u64,src.len(),needle)
+        if start >= src.len() || std.bytes.find(src,start+1,src.len(),needle) != src.len() { return .None }
+        let end = start + needle.len()
+        for i in 0u64..changes.len() {
+            if changes[i].start < end && start < changes[i].end { return .None }
+        }
+        removed += needle.len()
+        added += replacement.len()
+        changes.push(Change {start,end,replacement: replacement.clone()})
+    }
+    let size = src.len() - removed + added
+    if size == 0 || size > 1000000 { return .None }
+    let out = std.bytes.Bytes.with_capacity(size)
+    let cursor = 0u64
+    for pass in 0u64..changes.len() {
+        let best = changes.len()
+        for i in 0u64..changes.len() {
+            if changes[i].start >= cursor && (best == changes.len() || changes[i].start < changes[best].start) {
+                best = i
+            }
+        }
+        if best == changes.len() { return .None }
+        out.push_str_range(src,cursor,changes[best].start-cursor)
+        out.push_str(changes[best].replacement)
+        cursor = changes[best].end
+    }
+    out.push_str_range(src,cursor,src.len()-cursor)
+    try { .Some((move out).into_str()?) } catch { _ => .None }
+}

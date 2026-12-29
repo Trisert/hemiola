@@ -7,9 +7,9 @@ const median = data => {
   const a = [...data].sort((a,b)=>a-b);
   return (a[Math.floor((a.length-1)/2)]+a[Math.floor(a.length/2)])/2;
 };
-const ms = n => n.toFixed(1);
-const mib = n => (n/1024).toFixed(2);
-const ratio = (a,b) => (a/b).toFixed(2)+'×';
+const ms = n => n===null?'—':n.toFixed(1);
+const mib = n => n===null?'—':(n/1024).toFixed(2);
+const ratio = (a,b) => a===null||b===null?'—':(a/b).toFixed(2)+'×';
 const files = [...new Set(rows.map(r=>r.file))];
 assert.equal(files.length,4);
 console.log('| Input | Host | Cold ms | CPU ms | Peak RSS MiB | Warm ms | Batch peak MiB |');
@@ -24,16 +24,21 @@ for (const file of files) {
     assert.equal(cold.length,6);
     assert.equal(batches.length,2);
     for (const r of [...cold,...batches]) {
-      assert.equal(r.error,undefined);
-      assert.deepEqual(r.hashes,data[0].hashes);
+      if (r.error!==undefined) {
+        console.error(file,host,r.runs,r.pair,r.error);
+        process.exitCode = 1;
+        continue;
+      }
+      assert.deepEqual(r.hashes,data.find(x=>x.hashes).hashes);
       assert.ok(r.ms>0 && r.cpu_ms>0 && r.rss_kib>0);
       assert.equal(r.warm.length,r.runs-1);
     }
-    const elapsed = median(cold.map(r=>r.ms));
-    const cpu = median(cold.map(r=>r.cpu_ms));
-    const rss = median(cold.map(r=>r.rss_kib));
-    const warm = median(batches.flatMap(r=>r.warm));
-    const peak = median(batches.map(r=>r.rss_kib));
+    const complete = rows => rows.every(r=>r.error===undefined);
+    const elapsed = complete(cold)?median(cold.map(r=>r.ms)):null;
+    const cpu = complete(cold)?median(cold.map(r=>r.cpu_ms)):null;
+    const rss = complete(cold)?median(cold.map(r=>r.rss_kib)):null;
+    const warm = complete(batches)?median(batches.flatMap(r=>r.warm)):null;
+    const peak = complete(batches)?median(batches.map(r=>r.rss_kib)):null;
     values.push([elapsed,cpu,rss,warm]);
     console.log(`| ${basename(file)} | ${host} | ${ms(elapsed)} | ${ms(cpu)} | ${mib(rss)} | ${ms(warm)} | ${mib(peak)} |`);
   }

@@ -261,6 +261,11 @@ pub fn stereo(root: std.json.DocNode, mode: u8) -> u8 needs { std.sys.Fs } {
                 if frames * plane_count > 8000000 { return 29 }
                 plane = Vec.filled(frames,0.0f32)
                 count = sample_events(s,mut b,base,count,channel_index,mut plane,mut source_frames,mut visits) ?? return 29u8
+                if p.get("convolution") is .Some(conv) {
+                    if !convolve_plane(conv,mut plane) { return 30 }
+                }
+            } else if p.get("convolution") is .Some(_) {
+                return 30
             }
         }
         planes.push(move plane)

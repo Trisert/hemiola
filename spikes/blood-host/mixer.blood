@@ -109,7 +109,7 @@ fn pack_mix(mut b: [u8], ext: u64, fx: u64, channels: std.json.DocNode, buses: s
         let defaults: [f32;7] = [-1.0,-1.0,-1.0,-1.0,0.0,0.35,0.3]
         for j in 0u64..7u64 { ac_write_f32_le(mut b,off+4+j*4,defaults[j]) }
         if c.get("params") is .Some(p) {
-            if !shape(p, ["attack","decay","sustain","release","delay","delayFeedback","delayMix","cutoff","drive","resonance","brightness","space","punch","sampler"]) { return .None }
+            if !shape(p, ["attack","decay","sustain","release","delay","delayFeedback","delayMix","cutoff","drive","resonance","brightness","space","punch","sampler","convolution"]) { return .None }
             let names: [str;7] = ["attack","decay","sustain","release","delay","delayFeedback","delayMix"]
             let maxes: [f64;7] = [5.0,5.0,1.0,5.0,2.0,0.9,1.0]
             for j in 0u64..7u64 {
