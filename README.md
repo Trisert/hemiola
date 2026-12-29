@@ -1,15 +1,15 @@
 # Hemiola
 
-**Agent-first Strudel-style music engine on Blood + PsychoScript.**
+**Headless, agent-first music engine on Rust + ProjectIR + Blood DSP.**
 
-*Hemiola* is a musical term for a 3-against-2 cross-rhythm (and carries the *hemo-* blood root): a fitting name for a live-coding pattern engine written in PsychoScript and rendered by Blood's audio DSP, with an agent-friendly CLI, warm daemon, MCP server and browser workspace in the spirit of Baku.
+*Hemiola* is a musical term for a 3-against-2 cross-rhythm (and carries the *hemo-* blood root): a headless music engine built around `ProjectIR` and `nativePatternVersion: 1`, rendered by Blood's audio DSP at 48 kHz, with an agent-friendly CLI, warm daemon and MCP server.
 
 ## Set up your agent
 
 Paste this to your agent:
 
 ```text
-Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strudel-style music engine on PsychoScript + Blood:
+Read https://github.com/Trisert/hemiola and set up Hemiola, a headless agent-first music engine on Rust + ProjectIR + Blood DSP:
 1. Install it (native Rust host — no Node/npm needed at runtime). Prefer the prebuilt tarball
    from the latest GitHub release (https://github.com/Trisert/hemiola/releases/latest) matching
    your OS/arch: Linux x86_64 -> hemiola-linux-x86_64.tar.gz, Linux arm64 -> hemiola-linux-arm64.tar.gz,
@@ -19,50 +19,32 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, an agent-first Strud
    Only if there is no release or no matching asset for this platform, clone and build from source:
    git clone https://github.com/Trisert/hemiola.git && cd hemiola
    # install Rust 1.99.1 (rustup reads rust/rust-toolchain.toml) and Blood 0.0.23 on PATH
-   cd rust && cargo build --release && cd ..   # builds libhem_engine.so + rust/target/release/hem
+   cd rust && cargo build --release --locked && cd ..   # builds libhem_engine.so + rust/target/release/hem
    mkdir -p ~/.local/bin && ln -sf "$PWD/rust/target/release/hem" ~/.local/bin/hem
-2. Add the skill: copy skills/hemiola from the extracted release (or clone) into your agent's skills folder
-   (OpenCode: ~/.config/opencode/skills/hemiola) including its references/ folder. Check that "hemiola" is
-   listed in your available skills, otherwise refresh the skill list or ask the user to do so.
-   Read skills/hemiola/SKILL.md and its references.
-3. Connect it: use the hem CLI, or add the MCP server "hemiola" to ~/.config/opencode/opencode.json under
-   mcp.servers:
-   "hemiola": { "type": "local", "command": ["hem", "mcp"], "cwd": "~", "pool": true }
-   (or use the absolute path ["<repo>/rust/target/release/hem", "mcp"]).
-   Tools: hemiola_guide, session_list, song_status, song_source, song_reset, song_script, song_events,
-   song_render, song_snapshot_save/list/restore. Native MCP also provides `engine_info`,
-   `instrument_list`, `instrument_describe {name}`, `song_validate {source,strict?}` and
-   `song_analyze {path}` (mono/stereo PCM16 WAV). Check `engine_info.compatible` before
-   editing. If false, preserve session sources and snapshots before migrating, or launch
-   both client and daemon with a fresh `SB_DAEMON_SOCK`. Native MCP refuses incompatible renders.
-
-   Native v2 projects can use 16 base instruments and 96 variations by name.
-   For custom sounds, declare `instruments` on the project:
-
-   ```js
-   // @hemiola 2
-   const proj = daw.project({
-     title: 'Calibration', bars: 1, tempo: 120,
-     instruments: [{name: 'glass', base: 'frosted_glass_chime', params: {attack: 0.03}}]
-   })
-   proj.channel('keys', {preset: 'glass', brightness: 0.7})
-   ```
-
-   Channel settings override project presets, which inherit from a built-in name.
-   `va_pad` now selects the analog pad (ID 7); use `warm_pad` to retain the previous FM sound.
-   Browser preview still uses the legacy bridge. Use native rendering to check the sound.
-   A failed song_script rolls back: session state is unchanged.
-4. Check it (from the Hemiola root): hem doctor, then
-   hem events runtime/examples/demo-song.js --format summary,
-   hem render runtime/examples/demo-song.js -o out/demo.wav,
-   hem analyze out/demo.wav.
-5. Learn it from the tool: hem guide (topics: start, scripting, mini, patterns, cli, daemon, mcp,
-   troubleshooting, examples), hem --help, hem describe <command|topic>. Over MCP call
-   hemiola_guide {topic}. Also read skills/hemiola/SKILL.md and examples/*.js.
-6. Use Bun 1.5.0 for development scripts and browser builds.
+2. Add the skill (including its references/ folder, especially references/cookbook.md and references/update.md):
+   Copy (or symlink from a source clone) `skills/hemiola` into your agent's skills directory:
+   - Shared default: ~/.agents/skills/hemiola
+   - Pi:             ~/.pi/agent/skills/hemiola
+   - OpenCode:       ~/.config/opencode/skills/hemiola
+   - Claude Code:    ~/.claude/skills/hemiola
+   - Codex:          ~/.codex/skills/hemiola
+   Check that "hemiola" is listed in your available skills, otherwise refresh the skill list.
+   Read skills/hemiola/SKILL.md and skills/hemiola/references/cookbook.md.
+3. Connect it: use the hem CLI, or register the MCP server "hemiola" with command ["hem", "mcp"]
+   (or the absolute path ["<repo>/rust/target/release/hem", "mcp"]).
+   Tools: hemiola_guide, engine_info, instrument_list, instrument_describe, session_list,
+   song_status, song_source, song_reset, song_validate, song_script, song_inspect, song_patch,
+   song_events, song_render, song_analyze, song_snapshot_save/list/restore, engine_update_check, engine_update.
+   Check `engine_info.compatible` before editing. A failed song_script rolls back cleanly.
+4. Check it (from the Hemiola root):
+   hem doctor
+   hem check examples/v2-headless.js --strict
+   hem render examples/v2-headless.js -o out/demo.wav
+   hem analyze out/demo.wav --sections 5
+5. Learn it from the tool: hem guide [topic] (start, scripting, mini, patterns, cli, daemon, mcp,
+   troubleshooting, examples), hem <subcommand> --help, hem describe <command|topic>. Over MCP call
+   hemiola_guide {topic}. Start new songs from skills/hemiola/references/cookbook.md.
 ```
-
-![Hemiola UI](tests/screenshot.png)
 
 ## Update Hemiola
 
