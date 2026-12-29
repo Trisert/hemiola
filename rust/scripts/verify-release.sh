@@ -25,7 +25,7 @@ asset=$(find "$tmp" -mindepth 1 -maxdepth 1 -type d -name 'hemiola-*' -print -qu
 # library resolution from the packaged relative layout.
 cd "$tmp"
 hem="$asset/rust/target/release/hem"
-"$hem" events "$asset/runtime/examples/demo-song.js" --format summary
+"$hem" events "$asset/examples/v2-headless.js" --format summary
 
 if [[ "$(uname -s)" == Linux ]]; then
   ldd "$hem" | grep -F 'libhem_engine' >/dev/null
