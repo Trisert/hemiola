@@ -1,0 +1,230 @@
+namespace engine
+
+// Private fixture directory, flat regular files only. No path components,
+// symbolic links, network resources or bank references from guest scripts.
+fn local_asset(name: str, suffix: str, limit: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if name.len() < 5 || name.len() > 128 || !std.text.ends_with(name,suffix) { return .None }
+    for i in 0u64..name.len() {
+        let x = name.byte(i)
+        if !(x >= 48 && x <= 57 || x >= 65 && x <= 90 || x >= 97 && x <= 122 || x == 45 || x == 95 || i == name.len()-4 && x == 46) { return .None }
+    }
+    try {
+        let st = std.sys.Fs.lstat(name)?
+        if st.kind != std.sys.FileKind.File || st.len > limit { return .None }
+        let bytes = std.sys.Fs.read(name)?
+        if bytes.len() != st.len { return .None }
+        .Some(move bytes)
+    } catch { _ => .None }
+}
+
+struct Layer {
+    file: str
+    root: f64
+    low: f64
+    high: f64
+    level: f64
+    min_vel: f64
+    max_vel: f64
+    group: u64
+    reverse: bool = false
+    looped: bool = false
+    bounce: bool = false
+    start: u64 = 0
+    end: u64 = 0
+    loop_start: u64 = 0
+    asset: u64 = 0
+}
+
+fn read_layers(s: std.json.DocNode, mut layers: Vec<Layer>) -> bool needs { std.sys.Fs } {
+    if s.get("sfz") is .Some(path) {
+        if s.get("zones") is .Some(_) { return false }
+        let bytes = local_asset(path.as_str() ?? "",".sfz",262144) ?? return false
+        let text = try { std.text.from_utf8(bytes)? } catch { _ => return false }
+        let bank = audio.parse_sfz(text)
+        if bank.regions.len() == 0 || bank.regions.len() > 96 { return false }
+        // The existing importer orders regions by seq_position before round robin.
+        for pos in 1u32..97u32 {
+            for i in 0u64..bank.regions.len() {
+                let z = bank.regions[i]
+                if z.seq_position != pos { continue }
+                if z.sample_id >= bank.sample_paths.len() || z.seq_length < pos || z.seq_length > 96 ||
+                    z.lovel > z.hivel || z.hivel > 127 || z.lokey > z.hikey { return false }
+                layers.push(Layer {
+                    file: bank.sample_paths[z.sample_id].clone(), root: z.pitch_keycenter.to_f64(),
+                    low: z.lokey.to_f64(), high: z.hikey.to_f64(), level: z.volume.to_f64(),
+                    min_vel: z.lovel.to_f64()/127.0f64, max_vel: z.hivel.to_f64()/127.0f64,
+                    group: if z.seq_length > 1 { z.seq_length.to_u64() } else { 0u64 }
+                })
+            }
+        }
+        return layers.len() == bank.regions.len()
+    }
+    let zones = s.get("zones") ?? return false
+    if !zones.is_array() || zones.len() == 0 || zones.len() > 96 { return false }
+    let it = zones.elems()
+    while it.next(zones) is .Some(z) {
+        for key in ["root","volumeDb","low","high","minVelocity","maxVelocity"] {
+            if z.get(key) is .Some(value) {
+                let x = value.as_f64() ?? return false
+                if (key == "root" || key == "low" || key == "high") && std.f64.floor(x) != x { return false }
+            }
+        }
+        if !shape(z,["file","root","volumeDb","reverse","loop","low","high","minVelocity","maxVelocity","roundRobin","start","end","loopStart","pingPong"]) { return false }
+        let group = if z.get("roundRobin") is .Some(g) { g.as_u64() ?? return false } else { 0u64 }
+        let start = if z.get("start") is .Some(a) { a.as_u64() ?? return false } else { 0u64 }
+        let end = if z.get("end") is .Some(b) { b.as_u64() ?? return false } else { 0u64 }
+        if z.get("end") is .Some(_) && end == 0 { return false }
+        let lp = if z.get("loopStart") is .Some(l) { l.as_u64() ?? return false } else { 0u64 }
+        layers.push(Layer {
+            file: label(z,"file"), root: field(z,"root",60.0), level: field(z,"volumeDb",0.0),
+            low: field(z,"low",0.0), high: field(z,"high",127.0),
+            min_vel: field(z,"minVelocity",0.0), max_vel: field(z,"maxVelocity",1.0),
+            group,start,end,loop_start: lp,
+            reverse: if z.get("reverse") is .Some(v) { v.as_bool() ?? return false } else { false },
+            looped: if z.get("loop") is .Some(v) { v.as_bool() ?? return false } else { false },
+            bounce: if z.get("pingPong") is .Some(v) { v.as_bool() ?? return false } else { false }
+        })
+    }
+    true
+}
+
+fn pick_layer(layers: Vec<Layer>, freq: f64, gain: f64, sfz: bool, mut counters: [u64]) -> Option<u64> {
+    let key = std.f64.round(69.0f64 + 12.0f64 * std.f64.log2(freq/440.0f64))
+    if key < 0.0 || key > 127.0 { return .None }
+    let vel = if gain > 1.0 { 1.0f64 } else { gain }
+    if sfz {
+        vel = std.f64.round(vel*127.0f64)
+        if vel < 1.0 { vel = 1.0 }
+        vel /= 127.0f64
+    }
+    let hits: Vec<u64> = Vec.new()
+    for i in 0u64..layers.len() {
+        let l = layers[i]
+        if key < l.low || key > l.high { continue }
+        if sfz {
+            if vel < l.min_vel || vel > l.max_vel { continue }
+        } else if vel.to_f32() < l.min_vel.to_f32() || vel.to_f32() > l.max_vel.to_f32() { continue }
+        if hits.len() == 0 && l.group == 0 { return .Some(i) }
+        if hits.len() == 0 || layers[hits[0]].group == l.group { hits.push(i) }
+    }
+    if hits.len() == 0 { return .None }
+    let group = layers[hits[0]].group
+    let slot = 0u64
+    while slot < layers.len() && layers[slot].group != group { slot += 1 }
+    let index = slot*128 + key.to_u64()
+    let choice = hits[counters[index] % hits.len()]
+    counters[index] += 1
+    .Some(choice)
+}
+
+fn convolve_plane(c: std.json.DocNode, mut pcm: [f32]) -> bool needs { std.sys.Fs } {
+    if !shape(c,["ir","mix"]) { return false }
+    let mix = bounded(c,"mix",0.2,0.0,1.0) ?? return false
+    let bytes = local_asset(label(c,"ir"),".wav",1000000) ?? return false
+    let ir = try { audio.decode_wav_mono(bytes)? } catch { _ => return false }
+    if ir.sample_rate != 48000 || ir.bits_per_sample != 16 || ir.source_channels != 1 ||
+        ir.samples.len() == 0 || ir.samples.len() > 96000 || pcm.len()*((ir.samples.len()+1023)/1024) > 400000000 { return false }
+    let wet: Vec<f32> = Vec.filled(pcm.len(),0.0f32)
+    if hem_convolve(pcm,ir.samples,mut wet) != 0 { return false }
+    for i in 0u64..pcm.len() { pcm[i] += mix * (wet[i]-pcm[i]) }
+    true
+}
+
+fn sample_events(s: std.json.DocNode, mut b: [u8], base: u64, count: u64, ci: u64, mut pcm: [f32], mut sources: u64, mut visits: u64) -> Option<u64> needs { std.sys.Fs } {
+    if !shape(s,["zones","sfz","attack","release","gain","synthMix"]) { return .None }
+    let layers: Vec<Layer> = Vec.new()
+    if !read_layers(s,mut layers) { return .None }
+    let sfz = s.get("sfz") is .Some(_)
+    let counters: Vec<u64> = Vec.filled(layers.len()*128,0u64)
+    let assets: Vec<audio.WavClip> = Vec.new()
+    for i in 0u64..layers.len() {
+        let zone = layers[i]
+        if zone.root < 0.0 || zone.root > 127.0 || std.f64.floor(zone.root) != zone.root ||
+            zone.level < -144.0 || zone.level > 48.0 || zone.low < 0.0 || zone.high > 127.0 ||
+            zone.low > zone.high || zone.min_vel < 0.0 || zone.max_vel > 1.0 || zone.min_vel > zone.max_vel { return .None }
+        let ix = assets.len()
+        for k in 0u64..i {
+            if layers[k].file == zone.file { ix = layers[k].asset; break }
+        }
+        if ix == assets.len() {
+            let bytes = local_asset(zone.file,".wav",8000000) ?? return .None
+            let wav = try { audio.decode_wav_mono(bytes)? } catch { _ => return .None }
+            sources += wav.samples.len()
+            if sources > 8000000 || wav.sample_rate == 0 || wav.bits_per_sample != 16 || wav.source_channels != 1 { return .None }
+            assets.push(move wav)
+        }
+        let end = if zone.end == 0 { assets[ix].samples.len() } else { zone.end }
+        if end > assets[ix].samples.len() || zone.start >= end || zone.loop_start >= end-zone.start ||
+            (!zone.looped && (zone.bounce || zone.loop_start > 0)) ||
+            (zone.bounce && end-zone.start-zone.loop_start < 2) { return .None }
+        layers[i].asset = ix
+        layers[i].end = end
+    }
+    let attack = field(s,"attack",0.002)
+    let release = field(s,"release",0.012)
+    let volume = field(s,"gain",1.0)
+    let mix = field(s,"synthMix",0.0)
+    if attack < 0.0 || attack > 10.0 || release < 0.0 || release > 10.0 ||
+        volume < 0.0 || volume > 2.0 || mix < 0.0 || mix > 1.0 { return .None }
+    let atk = std.f64.round(attack * 48000.0f64).to_u64()
+    let rel = std.f64.round(release * 48000.0f64).to_u64()
+    let keep = 0u64
+    for j in 0u64..count {
+        let off = base + j*32
+        if h2_u16(b,off+16).to_u64() == ci {
+            let start = h2_u32(b,off).to_u64()
+            let gate = h2_u32(b,off+4).to_u64()
+            let freq = h2_f32(b,off+8).to_f64()
+            let gain = h2_f32(b,off+12).to_f64()
+            if freq <= 0.0 || start >= pcm.len() { return .None }
+            if pick_layer(layers,freq,gain,sfz,mut counters) is .Some(which) {
+            let zone = layers[which]
+            let wav = assets[zone.asset]
+            let root = zone.root
+            let level = zone.level
+            let rev = zone.reverse
+            let looped = zone.looped
+            let len = zone.end-zone.start
+            let step = (wav.sample_rate.to_f64()/48000.0f64) * (freq/440.0f64) * std.f64.pow(2.0f64,(69.0f64-root)/12.0f64)
+            let amp = gain * volume * db_amp(level)
+            let pos = 0.0f64
+            let t = 0u64
+            while t < gate+rel && start+t < pcm.len() {
+                if !looped && pos >= len.to_f64() { break }
+                visits += 1
+                if visits > 32000000 { return .None }
+                let phase = pos
+                let first = zone.loop_start.to_f64()
+                if zone.bounce && pos > (len-1).to_f64() {
+                    let span = (len-1-zone.loop_start).to_f64()
+                    let cycle = 2.0f64*span
+                    let rem = pos-first-std.f64.floor((pos-first)/cycle)*cycle
+                    phase = first+span-(rem-span).abs()
+                } else if pos >= len.to_f64() {
+                    let span = len.to_f64()-first
+                    phase = first+((pos-first)-std.f64.floor((pos-first)/span)*span)
+                }
+                let i = phase.to_u64()
+                if i >= len { return .None }
+                let frac = phase - i.to_f64()
+                let a = wav.samples[zone.start + (if rev { len-1-i } else { i })].to_f64()
+                let k = if i+1 == len { zone.loop_start } else { i+1 }
+                let z = if i+1 == len && !looped { 0.0f64 } else { wav.samples[zone.start + (if rev { len-1-k } else { k })].to_f64() }
+                let held = if t < gate { t } else { gate }
+                let env = if held < atk { held.to_f64()/atk.to_f64() } else { 1.0f64 }
+                if t >= gate { env *= 1.0f64 - (t-gate).to_f64()/rel.to_f64() }
+                pcm[start+t] += ((a+(z-a)*frac)*amp*env).to_f32()
+                pos += step
+                t += 1
+            }
+            }
+            if mix == 0.0 { continue }
+            ac_write_f32_le(mut b,off+12,(gain*mix).to_f32())
+        }
+        if keep != j {
+            for k in 0u64..32u64 { b[base+keep*32+k] = b[off+k] }
+        }
+        keep += 1
+    }
+    .Some(keep)
+}

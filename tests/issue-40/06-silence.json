@@ -1,0 +1,14 @@
+{
+  "channels": 1,
+  "frames": 48000,
+  "packed": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+  "pcm": "fab951d069991121abd5ad10c5a361171408f280a427e9a0d0e72aa66c51da6a",
+  "sample_rate": 48000,
+  "song": {
+    "durationSec": 1,
+    "events": [],
+    "tempo": 120,
+    "title": "Issue 40 Silence"
+  },
+  "start_length_frames": []
+}

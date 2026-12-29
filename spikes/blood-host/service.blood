@@ -1,0 +1,146 @@
+namespace probe
+
+// State is private to one local stdio connection. Never publish an edit
+// before the candidate has passed both VM execution and DSP preflight.
+struct Project {
+    name: str
+    revision: u64
+    source: str
+    json: str
+    snapshots: Vec<str>
+    labels: Vec<str>
+}
+
+fn digest(src: str) -> str {
+    let bytes = std.crypto.sha256(src)
+    std.enc.hex_str(bytes[0..6])
+}
+
+fn status(project: Project) -> mcp.Tool.Result {
+    let rev = project.revision
+    let hash = digest(project.source)
+    let name = std.json.encode(project.name)
+    let count = project.snapshots.len()
+    mcp.Tool.Result.text("{\"name\":${name},\"rev\":${rev},\"sourceHash\":\"${hash}\",\"snapshots\":${count}}")
+}
+
+fn handle(mut projects: Vec<Project>, op: str, raw: str) -> mcp.Tool.Result needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock, std.sys.Fs } {
+    let doc = try { std.json.Doc.parse(raw)? } catch { _ => return mcp.Tool.Result.error("invalid arguments") }
+    let args = doc.root()
+    if op == "session_list" {
+        let names: Vec<str> = Vec.new()
+        for j in 0u64..projects.len() { names.push(projects[j].name.clone()) }
+        return mcp.Tool.Result.text(std.json.encode(names))
+    }
+    let name = if args.get("session") is .Some(n) { n.as_str() ?? "" } else { "default" }
+    if name.len() == 0 || name.len() > 128 { return mcp.Tool.Result.error("invalid session") }
+    let i = 0u64
+    let used = 0u64
+    for j in 0u64..projects.len() {
+        let p = projects[j]
+        used += p.source.len() + p.json.len()
+        for k in 0u64..p.snapshots.len() { used += p.snapshots[k].len() }
+    }
+    while i < projects.len() && projects[i].name != name { i += 1 }
+    let fresh = i == projects.len()
+    if fresh && (op != "song_script" || i >= 64) { return mcp.Tool.Result.error("unknown session or session limit") }
+    let rev = if fresh { 0u64 } else { projects[i].revision }
+    if args.get("rev") is .Some(v) {
+        if (v.as_u64() ?? return mcp.Tool.Result.error("invalid rev")) != rev { return mcp.Tool.Result.error("stale revision") }
+    }
+    if args.get("sourceHash") is .Some(v) {
+        if fresh || (v.as_str() ?? "") != digest(projects[i].source) { return mcp.Tool.Result.error("stale sourceHash") }
+    }
+    if op == "song_script" || op == "song_snapshot_restore" || op == "song_patch" {
+        let source = ""
+        if op == "song_script" {
+            let s = args.get("source") ?? return mcp.Tool.Result.error("missing source")
+            source = s.as_str() ?? return mcp.Tool.Result.error("invalid source")
+        } else if op == "song_patch" {
+            if args.get("rev") is .None { return mcp.Tool.Result.error("rev required") }
+            let edits = args.get("edits") ?? return mcp.Tool.Result.error("edits required")
+            source = patch_source(projects[i].source,edits) ?? return mcp.Tool.Result.error("invalid, ambiguous or overlapping edits")
+        } else {
+            let id = args.get("id") ?? return mcp.Tool.Result.error("missing snapshot id")
+            let ix = std.num.parse_u64(id.as_str() ?? "") ?? 0u64
+            if ix < 1 || ix > projects[i].snapshots.len() { return mcp.Tool.Result.error("unknown snapshot") }
+            source = projects[i].snapshots[ix-1].clone()
+        }
+        let program = assemble(source) ?? return mcp.Tool.Result.error("invalid source or missing runtime files")
+        let result = evaluate(program)
+        if !result.ok || result.truncated { return mcp.Tool.Result.error("compile failed: ${result.error.message}") }
+        if !fresh { used -= projects[i].source.len() + projects[i].json.len() }
+        if used + source.len() + result.value_json.len() > 67108864 { return mcp.Tool.Result.error("project budget exceeded") }
+        let code = dispatch(result.value_json,0u8)
+        if code != 0 { return mcp.Tool.Result.error("render preflight failed: ${code}") }
+        if fresh {
+            projects.push(Project {name: name.clone(),revision: 0,source: "",json: "",snapshots: [],labels: []})
+        }
+        projects[i].source = source.clone()
+        projects[i].json = result.value_json.clone()
+        projects[i].revision = rev + 1
+        return status(projects[i])
+    }
+    if op == "song_snapshot_save" {
+        let title = if args.get("label") is .Some(t) { t.as_str() ?? return mcp.Tool.Result.error("invalid label") } else { "" }
+        if title.len() > 128 { return mcp.Tool.Result.error("label too long") }
+        if projects[i].snapshots.len() >= 16 || used + projects[i].source.len() > 67108864 {
+            return mcp.Tool.Result.error("snapshot limit")
+        }
+        let saved = projects[i].source.clone()
+        projects[i].snapshots.push(move saved)
+        projects[i].labels.push(title.clone())
+        let id = projects[i].snapshots.len()
+        return mcp.Tool.Result.text("{\"id\":\"${id}\"}")
+    }
+    if op == "song_snapshot_list" {
+        let out = std.bytes.Bytes.with_capacity(128)
+        out.push_str("[")
+        for j in 0u64..projects[i].labels.len() {
+            if j > 0 { out.push_str(",") }
+            let id = j+1
+            let title = std.json.encode(projects[i].labels[j])
+            out.push_str("{\"id\":\"${id}\",\"label\":${title}}")
+        }
+        out.push_str("]")
+        let text = try { (move out).into_str()? } catch { _ => return mcp.Tool.Result.error("encoding failed") }
+        return mcp.Tool.Result.text(move text)
+    }
+    if op == "song_status" { return status(projects[i]) }
+    if op == "song_source" { return mcp.Tool.Result.text(projects[i].source.clone()) }
+    if op == "song_render" {
+        if args.get("out") is .Some(_) { return mcp.Tool.Result.error("output is fixed to render.wav") }
+        let code = dispatch(projects[i].json,2u8)
+        if code != 0 { return mcp.Tool.Result.error("render failed: ${code}") }
+        return mcp.Tool.Result.text("render.wav")
+    }
+    mcp.Tool.Result.error("unsupported tool")
+}
+
+fn serve() -> u8 needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let tools: Vec<mcp.Tool> = Vec.new()
+        let names: [str;9] = ["song_script","song_source","song_status","song_snapshot_save","song_snapshot_restore","song_render","song_patch","session_list","song_snapshot_list"]
+        for i in 0u64..names.len() {
+            let schema = mcp.Schema.parse(r#"{"type":"object","properties":{"session":{"type":"string"},"source":{"type":"string"},"rev":{"type":"integer"},"sourceHash":{"type":"string"},"id":{"type":"string"},"label":{"type":"string"},"edits":{"type":"array","maxItems":16,"items":{"type":"object","properties":{"find":{"type":"string"},"replace":{"type":"string"}},"required":["find","replace"]}}}}"#)?
+            tools.push(mcp.Tool.new(names[i].clone(), "Local Blood project tool. Render writes render.wav.", move schema))
+        }
+        let catalog = mcp.Catalog.new(tools: move tools)?
+        let session = mcp.Session.new(mcp.Session.Config.new("hem-blood","0.1.0"), move catalog)?
+        let runner = mcp.stdio.Runner.new()
+        let projects: Vec<Project> = Vec.new()
+        while runner.next(mut session)? is .Some(event) {
+            match move event {
+                .CallTool(call) => {
+                    let result = handle(mut projects,call.name,call.arguments_raw)
+                    let _ = session.reply_tool(call.id, move result)
+                }
+                _ => ()
+            }
+        }
+        0
+    } catch {
+        mcp.Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 }
+        mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 }
+    }
+}
