@@ -26,6 +26,8 @@ for guest in daw strudel; do
 done
 cat "$root/shared/daw.js" >> daw.js
 echo 'const daw = createDaw();' >> daw.js
+cp "$root/shared/daw.js" daw-only.js
+printf '\nconst daw = createDaw();\n' >> daw-only.js
 cp "$root/rust/src/converter.js" .
 blood load --stage-only .
 blood check

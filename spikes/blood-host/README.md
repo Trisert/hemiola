@@ -89,15 +89,24 @@ node spikes/blood-host/service.mjs "$TMPDIR/build"
 
 ## CLI and local sessions
 
-Run one process per private working directory with `daw.js`, `strudel.js`
+Run one process per private working directory with `daw.js`, `daw-only.js`, `strudel.js`
 and `converter.js` from the build. Do not share that directory with other
 writers. `hem-blood render /absolute/path/to/project.js` assembles a v1 or
 v2 guest and publishes `render.wav` (PCM16) via a temporary file. The
 diagnostic mode instead accepts a preassembled program and emits raw data.
 
+For projects using only the DAW API, put `// @hemiola 2 daw-only` on
+the first line. This explicitly skips the compatibility bundle in CLI and
+MCP. Keep the ordinary header for projects using Strudel or music globals.
+Use `node spikes/blood-host/isolate.mjs "$TMPDIR/measure" "$TMPDIR/build"`
+to compare synthetic silence and the same stereo project with both guests.
+The three-pass medians are elapsed ms, CPU ms and peak RSS KiB.
+
 `hem-blood mcp` serves local stdio using Blood's MCP and JSON-RPC packages.
 It supports `song_script`, `song_status`, `song_source`, `song_snapshot_save`,
-`song_snapshot_restore` and `song_render`. These experimental responses
+`song_snapshot_restore`, `song_render`, `session_list`, `song_snapshot_list`
+and `song_patch`. Patches require `rev` and 1–16 unique, non-overlapping
+`find`/`replace` edits against the original source. These experimental responses
 differ from production. Use `session`, `rev`, `sourceHash` and string
 snapshot `id`. Script changes and restores validate before updating the
 revision. Snapshots store source in memory and restore by reevaluating it.
@@ -105,8 +114,10 @@ Assets can therefore change between save and restore. The session limit
 is 64 with up to 16 snapshots each and 64 MiB total source/JSON payload.
 Rendering uses a fixed `render.wav` in the server directory.
 
-The initial sampler supports a single mono PCM16 WAV zone per channel,
-root key, full-file loop, reverse, volume, attack, release and `synthMix`.
+The sampler accepts up to 96 mono PCM16 WAV zones per channel or a local
+SFZ mapped to key ranges, velocity, sequence position and volume. WAV zones
+support slices, loop offsets, ping-pong, reverse and per-key round robin.
+Channel convolution requires a mono PCM16 impulse at 48 kHz, at most 2 s.
 Only flat ASCII filenames in the private directory are accepted. Symlinks
 are rejected. Files must be immutable for the duration of a call. Limits:
 8 MB per file, 8 million decoded frames and 8 million plane frames per

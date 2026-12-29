@@ -38,7 +38,9 @@ fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
 fn assemble(source: str) -> Option<str> needs { std.sys.Fs } {
     if source.len() == 0 || source.len() > 1000000 { return .None }
     let v2 = std.text.starts_with(std.text.trim_start(source),"// @hemiola 2") || std.text.contains(source,"daw.project(")
-    let prefix = read_text(if v2 { "daw.js" } else { "strudel.js" }) ?? return .None
+    let direct = std.text.starts_with(std.text.trim_start(source),"// @hemiola 2 daw-only\n") ||
+        std.text.starts_with(std.text.trim_start(source),"// @hemiola 2 daw-only\r\n")
+    let prefix = read_text(if direct { "daw-only.js" } else if v2 { "daw.js" } else { "strudel.js" }) ?? return .None
     let suffix = if v2 { "return daw.toIR();" } else { read_text("converter.js") ?? return .None }
     .Some("${prefix}\n${source}\n${suffix}")
 }
