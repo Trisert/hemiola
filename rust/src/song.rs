@@ -2,7 +2,10 @@
 use psychoscript::{Diagnostic, Limits, Runtime};
 use serde_json::Value;
 
-pub const GUEST_LIB: &str = include_str!("../guest/strudel-guest.js");
+pub const GUEST_LIB: &str = concat!(
+    include_str!("../guest/strudel-guest.js"),
+    "\nconst __sb_builtinArc = Pattern.prototype.queryArc;\n"
+);
 pub const CONVERTER: &str = include_str!("converter.js");
 pub const DAW_GUEST: &str = include_str!("../guest/daw-guest.js");
 pub const DAW_LIB: &str = include_str!("../../shared/daw.js");
@@ -232,27 +235,100 @@ mod tests {
     use super::*;
 
     #[test]
+    fn custom_queries_keep_numeric_fractional_bounds() {
+        let src = r#"
+const title = 'custom'
+const tempo = 100
+const durationSec = 8
+const custom = (start, end) => {
+  if (start !== 0 || end !== 8 / 2.4) throw new Error('non-numeric endpoint')
+  return []
+}
+const altered = note('c4')
+altered.queryArc = custom
+const tracks = [{pat: {queryArc: custom}}, {pat: altered}]
+"#;
+        assert_eq!(compile_song(src).unwrap()["events"], serde_json::json!([]));
+    }
+
+    #[test]
+    #[ignore = "release only: original Fraction search exceeds the debug VM budget"]
+    fn fractional_boundary_parity() {
+        let original = CONVERTER.replace("__sb_endpoint(__sb_tr.pat)", "__sb_cycles");
+        assert_ne!(original, CONVERTER);
+        for duration in ["7.999999999999999", "8", "8.000000000000002"] {
+            let source = format!("const title='edge'; const tempo=100; const durationSec={duration}; const tracks=[{{pat:note('c4 d4 e4')}}];");
+            let reference = run_guest(&format!("{GUEST_LIB}\n"), &source, &original, false).unwrap();
+            let result = compile_song(&source).unwrap();
+            assert_eq!(reference, result);
+            assert_eq!(crate::engine::render_song(&reference).unwrap().pcm,
+                       crate::engine::render_song(&result).unwrap().pcm);
+        }
+    }
+
+    #[test]
     #[ignore = "opt-in timing comparison for the full demo and rollback control"]
     fn profile_rollback_guests() {
         use std::time::Instant;
+        // Linux reports running and runnable-but-waiting time in nanoseconds.
+        fn sched() -> Option<(u64, u64)> {
+            let text = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+            let mut fields = text.split_whitespace();
+            Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+        }
         let mut failed = false;
+        let demo = include_str!("../../runtime/examples/demo-song.js");
+        // Diagnostic for this fixed eight-second fixture only. Keep numeric
+        // clipping unchanged and bypass only the float-to-fraction search.
+        let exact = CONVERTER.replace(
+            "queryArc(0, __sb_endpoint(__sb_tr.pat))",
+            "queryArc(0, Fraction(tempo === 100 ? '10/3' : '4'))",
+        );
+        assert_ne!(exact, CONVERTER);
+        let mut baseline = std::collections::BTreeMap::new();
         for (name, source, events) in [
             ("control", include_str!("../../tests/issue-33/one-note.js"), 1),
-            ("demo", include_str!("../../runtime/examples/demo-song.js"), 124),
+            ("demo", demo, 124),
+            ("fraction", demo, 0),
+            ("exact", demo, 124),
         ] {
             for tempo in [120, 100] {
                 let src = source.replace("const tempo = 120", &format!("const tempo = {tempo}"));
-                let program = format!("{GUEST_LIB}\n{src}\n{CONVERTER}");
+                let converter = match name {
+                    "fraction" => "return Fraction(durationSec / ((60 / tempo) * 4)).toString();",
+                    "exact" => &exact,
+                    _ => CONVERTER,
+                };
+                let program = format!("{GUEST_LIB}\n{src}\n{converter}");
                 let runtime = Runtime::make().limits(guest_limits());
                 let start = Instant::now();
                 let compiled = runtime.compile(&program).unwrap_or_else(|_| panic!("compile {name}"));
                 let compile = start.elapsed();
+                let before = sched();
                 let start = Instant::now();
                 let outcome = runtime.execute(&compiled);
-                eprintln!("{name} tempo={tempo} compile={compile:?} execute={:?}", start.elapsed());
+                let elapsed = start.elapsed();
+                let cpu_wait_ms = before.zip(sched()).map(|((a, b), (c, d))| {
+                    (c.saturating_sub(a) / 1_000_000, d.saturating_sub(b) / 1_000_000)
+                });
+                eprintln!("{name} tempo={tempo} compile={compile:?} execute={elapsed:?} cpu_wait_ms={cpu_wait_ms:?}");
                 match outcome.json() {
+                    Ok(value) if name == "fraction" => eprintln!("cycles={value}"),
                     Ok(song) => {
                         assert_eq!(song["tempo"], tempo);
+                        let pcm = crate::engine::render_song(&song).unwrap().pcm;
+                        let mut hash = blake3::Hasher::new();
+                        for sample in pcm {
+                            hash.update(&sample.to_le_bytes());
+                        }
+                        let digest = hash.finalize();
+                        eprintln!("events={} pcm={digest}", song["events"].as_array().unwrap().len());
+                        if name == "demo" {
+                            baseline.insert(tempo, (song.clone(), digest));
+                        } else if name == "exact" && let Some((original, pcm)) = baseline.get(&tempo) {
+                            assert_eq!(&song, original);
+                            assert_eq!(&digest, pcm);
+                        }
                         if tempo == 120 { assert_eq!(song["events"].as_array().unwrap().len(), events); }
                     }
                     Err(d) => {
