@@ -53,57 +53,40 @@ hem daemon stop
 - `session render` caches PCM per revision except for sampled projects, which reload external files.
 - MCP stdio server: `hem mcp` — tools `hemiola_guide`, `session_list`, `song_status`, `song_source`, `song_reset`, `song_script`, `song_events`, `song_render`, `song_snapshot_save`, `song_snapshot_list`, `song_snapshot_restore`.
 
-## Legacy v1 song script contract
+## Project contract (start from `references/cookbook.md`)
 
-(v2 headless ProjectIR projects: see `references/project-ir.md` — `// @hemiola 2`, only `daw`/`strudel`/`music` globals, `hem plan`/`hem check`.)
-
-The script must define four top-level `const`s: `title`, `tempo`, `durationSec`, `tracks`.
+Always author songs with `daw.project(...)` (channels, patterns, playlist clips, automation). Never invent Strudel top-level helpers (`s`, `slowcat`, `sequence`, `stack`, `const tracks`).
 
 ```js
-const title = 'My Track'
-const tempo = 120
-const durationSec = 8
-
-const kick = s("bd ~ bd ~ bd ~ bd ~")
-const hat = s("hh hh ~ hh hh ~ hh hh")
-const bass = note("c2 c2 g2 c2 eb2 c2 f2 d2")
-const lead = note("c4 [e4 g4] c5 [g4 e4] c4 [e4 g4] [c5 e5] [d5 c5]").every(2, (x) => x.rev())
-
-const tracks = [
-  { name: 'kick', timbre: 2, gain: 0.95, pat: kick },
-  { name: 'hat', timbre: 3, gain: 0.35, pat: hat },
-  { name: 'bass', timbre: 1, gain: 0.55, pat: bass },
-  { name: 'lead', timbre: 0, gain: 0.38, pat: lead },
-]
+const proj = daw.project({ title: 'My Track', tempo: 120, bars: 8 })
+proj.send('hall', { type: 'reverb', decay: 2.4, wet: 0.25 })
+proj.channel('kick', { preset: 'kick', gainDb: -3 })
+proj.channel('bass', { preset: 'sub_bass', pan: -0.1, gainDb: -6 })
+proj.channel('lead', { preset: 'lead', pan: 0.25, gainDb: -6, sends: { hall: 0.35 } })
+proj.pattern('k', { bars: 1 }).steps('kick', 'x...x...x...x...')
+proj.clip('k', { bar: 0, repeat: 8 })
 ```
 
-- `timbre`: `0` FM/sine lead, `1` pluck/bass, `2` kick, `3` hat.
-- `gain`: linear per-track multiplier (0..~1.5); per-event `.gain()` also multiplies.
-- One Strudel cycle = **4 beats** → cycles queried = `durationSec * tempo / 240`.
-- Mini-notation: `~` rest, `[..]` submode, `*n` repeat, `(p,s)` euclid, etc.
-- Core combinators: `s`, `note`, `gain`, `sequence`, `slowcat`, `fastcat`, `stack`, `.fast`, `.slow`, `.every`, `.rev`, `.euclid`, `sine`, etc.
-- Groove options per track: `swing` (0..0.5), `humanize` (seconds), `humanizeGain` (fraction) — deterministic; use `.gain("0.9 0.5 ...")` for accents. See `examples/groove.js`.
-- Rest tokens `-`, `~` and empty strings produce no event.
-- Repo examples: `examples/minimal.js`, `examples/ambient.js`, `examples/breakbeat.js`, `examples/groove.js`, `runtime/examples/demo-song.js`.
+- Start from [references/cookbook.md](references/cookbook.md) for copy-ready orchestral, native AST (`pattern.native(expr)`), and electronic templates.
+- Keep `steps` string length equal to `bars * 16`, and note beats local (`0 <= beat < bars * 4`).
+- Spread channels L/R (`pan` in `-1..1`) so `stereoCorrelation` stays musical (avoid mono-center mixes near `0.98`).
+- Use `proj.automate(...)` for smooth crescendos/filters across sections.
+- Repo example: `examples/v2-headless.js`.
 
 ## Workflow
 
-1. Read `hem guide start` and scaffold or edit a project script (`hem scaffold` or `examples/v2-headless.js`).
-2. `hem check project.js --strict` → inspect `errors` and `warnings` (unused patterns, notes with `beat >= bars * 4`, HMP2 gain range `0..1.25`).
-3. `hem render project.js -o out/song.wav` → inspect JSON report (`ok`, `events`, `frames`, `peakDb`, `rmsDb`, `renderMs`, `warnings`).
-4. `hem analyze out/song.wav` → gated loudness, true peak, crest, clipping, correlation.
-5. Iterate in small changes (one layer/pattern at a time), snapshotting takes in daemon mode (`song_snapshot_save` / `restore`).
-6. Change one cause at a time; compare stats before/after and keep the better take.
+1. Read [references/cookbook.md](references/cookbook.md) and choose the closest template (or `hem scaffold`).
+2. `song_validate {source, strict:true}` (MCP) or `hem check project.js --strict` (CLI) → fix both `errors` and `warnings` (unused patterns, notes with `beat >= bars * 4`, expanded HMP2 gain `0..1.25`).
+3. `song_script` + `song_render` (MCP) or `hem render project.js -o out/song.wav` (CLI).
+4. `hem analyze out/song.wav --sections 4` → inspect loudness, true peak, clipping, stereo correlation, and per-section RMS arc.
+5. Iterate one layer/change at a time, snapshotting takes (`song_snapshot_save` / `restore`).
 
 ## Pitfalls
 
-- `timbre` selects the instrument; drums ignore `freq`. `note()` values must be valid numbers or note names (`c4`, `eb2`, `f#3`).
-- `durationSec` clips events; bars longer than duration are cut at export.
-- PsychoScript is a strict JS subset: no `eval`/`new Function`, no `import`/`export`, no `new` on plain functions, no host timers; write plain JS with top-level `const` and return values via the song contract.
-- Scripts are recompiled whole on every Run — no REPL cell semantics.
-- Keep arrangements alive: contrast sections, add fills/stops, use accents + swing/humanize on drums/plucks, and give chord symbols the exact notes you play (see `references/patterns.md`).
-- Engine sample rate is fixed at **48000 Hz**; `audio.SR` voices require it.
-- Legacy v1 uses four voices. Native v2 projects support PCM16 WAV sampling and mixer effects on DSP 2.3.
+- PsychoScript is a strict JS subset: no `eval`/`new Function`, no `import`/`export`, no `new` on plain functions, no host timers; scripts are recompiled whole on every run.
+- Engine sample rate is fixed at **48000 Hz**.
+- Keep expanded event gain `vel * 10^(clipGainDb/20) * (accent ? 1.25 : 1) <= 1.25`.
+- Never use `s()`, `note()`, `slowcat()`, `sequence()`, `stack()`, `timbre: 0..3`, or `const tracks = [...]` — those do not exist in this engine.
 - Dependencies: native host needs Rust 1.99.1 + Blood 0.0.23 at build time (no Node/npm at runtime).
 
 More detail: [references/scripting.md](references/scripting.md) · [references/patterns.md](references/patterns.md) · [references/daemon-mcp.md](references/daemon-mcp.md) · [references/project-ir.md](references/project-ir.md)
