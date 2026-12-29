@@ -396,9 +396,103 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn wav_sections(path: &Path, count: usize) -> Result<Value, String> {
+    let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err("expected PCM16 WAV".into());
+    }
+    let mut pos = 12usize;
+    let mut sr = 0u32;
+    let mut ch = 0u16;
+    let mut bps = 0u16;
+    let mut data_range: Option<(usize, usize)> = None;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let sz = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let start = pos + 8;
+        let end = start.saturating_add(sz).min(bytes.len());
+        if id == b"fmt " && sz >= 16 && start + 16 <= bytes.len() {
+            ch = u16::from_le_bytes(bytes[start + 2..start + 4].try_into().unwrap());
+            sr = u32::from_le_bytes(bytes[start + 4..start + 8].try_into().unwrap());
+            bps = u16::from_le_bytes(bytes[start + 14..start + 16].try_into().unwrap());
+        } else if id == b"data" {
+            data_range = Some((start, end));
+        }
+        pos = start.saturating_add(sz + (sz & 1));
+    }
+    let (d0, d1) = data_range.ok_or("WAV missing data chunk")?;
+    if sr == 0 || ch == 0 || bps != 16 {
+        return Err("sections require PCM16 WAV with valid sample rate and channels".into());
+    }
+    let frame_bytes = (ch as usize) * 2;
+    let total_frames = (d1 - d0) / frame_bytes;
+    let mut out = Vec::with_capacity(count);
+    for s in 0..count {
+        let f0 = total_frames * s / count;
+        let f1 = if s + 1 == count { total_frames } else { total_frames * (s + 1) / count };
+        let mut sum_sq = 0.0f64;
+        let mut peak = 0.0f64;
+        let mut silent = 0usize;
+        let mut n_samples = 0usize;
+        for f in f0..f1 {
+            let base = d0 + f * frame_bytes;
+            let mut frame_abs = 0.0f64;
+            for c in 0..(ch as usize) {
+                let off = base + c * 2;
+                let smp = i16::from_le_bytes([bytes[off], bytes[off + 1]]) as f64 / 32768.0;
+                let a = smp.abs();
+                if a > peak { peak = a; }
+                if a > frame_abs { frame_abs = a; }
+                sum_sq += smp * smp;
+                n_samples += 1;
+            }
+            if frame_abs < 1e-4 { silent += 1; }
+        }
+        let rms = if n_samples > 0 { (sum_sq / n_samples as f64).sqrt() } else { 0.0 };
+        let peak_db = if peak > 0.0 { Some(engine::round2(20.0 * peak.log10())) } else { None };
+        let rms_db = if rms > 0.0 { Some(engine::round2(20.0 * rms.log10())) } else { None };
+        let frames_len = f1.saturating_sub(f0);
+        let silent_pct = if frames_len > 0 { engine::round2(silent as f64 * 100.0 / frames_len as f64) } else { 0.0 };
+        out.push(json!({
+            "index": s,
+            "startSec": engine::round2(f0 as f64 / sr as f64),
+            "endSec": engine::round2(f1 as f64 / sr as f64),
+            "peakDb": peak_db,
+            "rmsDb": rms_db,
+            "silentPct": silent_pct,
+        }));
+    }
+    Ok(Value::Array(out))
+}
+
 fn cmd_analyze(args: &[String]) -> Result<(), String> {
-    let file = args.first().ok_or("usage: hem analyze <file.wav>")?;
-    let v = analyze::analyze_wav(Path::new(file))?;
+    let mut file: Option<String> = None;
+    let mut sections: Option<usize> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--sections" => {
+                i += 1;
+                let n: usize = args
+                    .get(i)
+                    .ok_or("usage: hem analyze <file.wav> [--sections N]")?
+                    .parse()
+                    .ok()
+                    .filter(|n: &usize| (1..=64).contains(n))
+                    .ok_or("--sections requires an integer in 1..=64")?;
+                sections = Some(n);
+            }
+            other if file.is_none() => file = Some(other.to_string()),
+            other => return Err(format!("unknown argument: {other}")),
+        }
+        i += 1;
+    }
+    let path_str = file.ok_or("usage: hem analyze <file.wav> [--sections N]")?;
+    let path = Path::new(&path_str);
+    let mut v = analyze::analyze_wav(path)?;
+    if let Some(n) = sections {
+        v["sections"] = wav_sections(path, n)?;
+    }
     print_json(&v);
     Ok(())
 }
@@ -620,6 +714,12 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("help");
     let rest = if args.len() > 1 { &args[1..] } else { &[] };
+    if matches!(cmd, "events" | "pack" | "plan" | "check" | "render" | "analyze" | "scaffold" | "daemon" | "session" | "mcp" | "doctor" | "version" | "update")
+        && rest.iter().any(|a| a == "--help" || a == "-h")
+    {
+        println!("{}", guide::guide_for(Some(cmd)));
+        return Ok(());
+    }
     match cmd {
         "version" | "--version" | "-V" => {
             print_json(&hemiola::agent::info());

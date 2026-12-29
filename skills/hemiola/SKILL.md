@@ -11,7 +11,7 @@ When asked “Aggiorna Hemiola” or “update Hemiola”, follow [the update pr
 
 Hemiola is a headless **ProjectIR + nativePatternVersion: 1** music engine on Rust, rendered by **Blood** (`pkg/audio` + acoustic samples, HMP2 v1/v2) at 48 kHz. There is no browser frontend or legacy v1 Strudel engine in the active host.
 
-**Learn it from the tool first:** `hem guide` (topics: `start`, `scripting`, `mini`, `patterns`, `cli`, `daemon`, `mcp`, `troubleshooting`, `examples`) and `hem describe <command|topic>`. Over MCP call `hemiola_guide {topic}`. Read `references/project-ir.md`, `references/daemon-mcp.md`, and `docs/native-patterns.md` when going deeper.
+**Learn it from the tool first:** `hem guide` (topics: `start`, `scripting`, `mini`, `patterns`, `cli`, `daemon`, `mcp`, `troubleshooting`, `examples`) and `hem describe <command|topic>`. Over MCP call `hemiola_guide {topic}`. Start from [references/cookbook.md](references/cookbook.md) for copy-ready orchestral, native AST and electronic templates; read `references/project-ir.md`, `references/daemon-mcp.md`, and `docs/native-patterns.md` when going deeper.
 
 **Start from a scaffold, compile to check events, then render and analyze.** Never guess event counts or audio levels: return real numbers.
 
