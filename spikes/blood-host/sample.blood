@@ -1,0 +1,82 @@
+namespace engine
+
+// Private fixture directory, flat regular files only. No path components,
+// symbolic links, network resources or bank references from guest scripts.
+fn local_sample(name: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if name.len() < 5 || name.len() > 128 || !std.text.ends_with(name,".wav") { return .None }
+    for i in 0u64..name.len() {
+        let x = name.byte(i)
+        if !(x >= 48 && x <= 57 || x >= 65 && x <= 90 || x >= 97 && x <= 122 || x == 45 || x == 95 || i == name.len()-4 && x == 46) { return .None }
+    }
+    try {
+        let st = std.sys.Fs.lstat(name)?
+        if st.kind != std.sys.FileKind.File || st.len > 8000000 { return .None }
+        let bytes = std.sys.Fs.read(name)?
+        if bytes.len() != st.len { return .None }
+        .Some(move bytes)
+    } catch { _ => .None }
+}
+
+fn sample_events(s: std.json.DocNode, mut b: [u8], base: u64, count: u64, ci: u64, mut pcm: [f32], mut sources: u64, mut visits: u64) -> Option<u64> needs { std.sys.Fs } {
+    if !shape(s,["zones","attack","release","gain","synthMix"]) { return .None }
+    let zones = s.get("zones") ?? return .None
+    if !zones.is_array() || zones.len() != 1 { return .None }
+    let zone = zones.at(0) ?? return .None
+    if !shape(zone,["file","root","volumeDb","reverse","loop"]) { return .None }
+    let root = field(zone,"root",60.0)
+    let level = field(zone,"volumeDb",0.0)
+    let attack = field(s,"attack",0.002)
+    let release = field(s,"release",0.012)
+    let volume = field(s,"gain",1.0)
+    let mix = field(s,"synthMix",0.0)
+    if root < 0.0 || root > 127.0 || std.f64.floor(root) != root || level < -144.0 || level > 48.0 ||
+        attack < 0.0 || attack > 10.0 || release < 0.0 || release > 10.0 ||
+        volume < 0.0 || volume > 2.0 || mix < 0.0 || mix > 1.0 { return .None }
+    let rev = if zone.get("reverse") is .Some(v) { v.as_bool() ?? return .None } else { false }
+    let looped = if zone.get("loop") is .Some(v) { v.as_bool() ?? return .None } else { false }
+    let bytes = local_sample(label(zone,"file")) ?? return .None
+    let wav = try { audio.decode_wav_mono(bytes)? } catch { _ => return .None }
+    let len = wav.samples.len()
+    sources += len
+    if sources > 8000000 || len == 0 || wav.sample_rate == 0 || wav.bits_per_sample != 16 || wav.source_channels != 1 { return .None }
+    let atk = std.f64.round(attack * 48000.0f64).to_u64()
+    let rel = std.f64.round(release * 48000.0f64).to_u64()
+    let keep = 0u64
+    for j in 0u64..count {
+        let off = base + j*32
+        if h2_u16(b,off+16).to_u64() == ci {
+            let start = h2_u32(b,off).to_u64()
+            let gate = h2_u32(b,off+4).to_u64()
+            let freq = h2_f32(b,off+8).to_f64()
+            let gain = h2_f32(b,off+12).to_f64()
+            if freq <= 0.0 || start >= pcm.len() { return .None }
+            let step = (wav.sample_rate.to_f64()/48000.0f64) * (freq/440.0f64) * std.f64.pow(2.0f64,(69.0f64-root)/12.0f64)
+            let amp = gain * volume * db_amp(level)
+            let pos = 0.0f64
+            let t = 0u64
+            while t < gate+rel && start+t < pcm.len() {
+                if !looped && pos >= len.to_f64() { break }
+                visits += 1
+                if visits > 32000000 { return .None }
+                let i = pos.to_u64() % len
+                let frac = pos - std.f64.floor(pos)
+                let a = wav.samples[if rev { len-1-i } else { i }].to_f64()
+                let k = (i+1) % len
+                let z = if k == 0 && !looped { 0.0f64 } else { wav.samples[if rev { len-1-k } else { k }].to_f64() }
+                let held = if t < gate { t } else { gate }
+                let env = if held < atk { held.to_f64()/atk.to_f64() } else { 1.0f64 }
+                if t >= gate { env *= 1.0f64 - (t-gate).to_f64()/rel.to_f64() }
+                pcm[start+t] += ((a+(z-a)*frac)*amp*env).to_f32()
+                pos += step
+                t += 1
+            }
+            if mix == 0.0 { continue }
+            ac_write_f32_le(mut b,off+12,(gain*mix).to_f32())
+        }
+        if keep != j {
+            for k in 0u64..32u64 { b[base+keep*32+k] = b[off+k] }
+        }
+        keep += 1
+    }
+    .Some(keep)
+}

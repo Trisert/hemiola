@@ -1,0 +1,212 @@
+namespace engine
+
+fn label(n: std.json.DocNode, key: str) -> str {
+    let node = n.get(key) ?? return ""
+    node.as_str() ?? ""
+}
+
+fn bounded(n: std.json.DocNode, key: str, def: f64, lo: f64, hi: f64) -> Option<f32> {
+    if n.get(key) is .Some(v) {
+        let x = v.as_f64() ?? return .None
+        if x < lo || x > hi { return .None }
+        return .Some(x.to_f32())
+    }
+    .Some(def.to_f32())
+}
+
+fn pack_mix(mut b: [u8], ext: u64, fx: u64, channels: std.json.DocNode, buses: std.json.DocNode, sends: std.json.DocNode, tempo: f64) -> Option<u64> {
+    let extended = buses.len() > 0
+    let send_ids: Vec<str> = Vec.filled(3, "")
+    for i in 0u64..sends.len() {
+        let s = sends.at(i) ?? return .None
+        if !shape(s, ["id","type","params"]) { return .None }
+        let p = s.get("params") ?? return .None
+        let kind = label(s,"type")
+        let id = label(s,"id")
+        if id == "" || id == send_ids[0] || id == send_ids[1] || id == send_ids[2] { return .None }
+        let slot = 0u64
+        if kind == "reverb" {
+            if !shape(p, ["decay","damp","predelayMs","return"]) { return .None }
+            ac_write_f32_le(mut b,fx,bounded(p,"decay",2.0,0.2,8.0) ?? return .None)
+            ac_write_f32_le(mut b,fx+4,bounded(p,"damp",0.4,0.0,1.0) ?? return .None)
+            ac_write_f32_le(mut b,fx+8,bounded(p,"predelayMs",0.0,0.0,150.0) ?? return .None)
+            ac_write_f32_le(mut b,fx+12,bounded(p,"return",1.0,0.0,1.5) ?? return .None)
+        } else if kind == "delay" {
+            slot = 1
+            if !shape(p, ["timeMs","timeBeats","feedback","cutoff","return"]) { return .None }
+            let ms = field(p,"timeMs",375.0)
+            if p.get("timeBeats") is .Some(t) {
+                if p.get("timeMs") is .Some(_) { return .None }
+                ms = (t.as_f64() ?? return .None) * 60000.0f64 / tempo
+            }
+            if ms < 20.0 || ms > 1300.0 { return .None }
+            ac_write_f32_le(mut b,fx+16,ms.to_f32())
+            ac_write_f32_le(mut b,fx+20,bounded(p,"feedback",0.35,0.0,0.82) ?? return .None)
+            ac_write_f32_le(mut b,fx+24,bounded(p,"return",1.0,0.0,1.5) ?? return .None)
+            let cut = bounded(p,"cutoff",0.0,20.0,20000.0) ?? return .None
+            if cut > 0.0 { extended = true }
+            ac_write_f32_le(mut b,fx+28,cut)
+        } else if kind == "chorus" {
+            slot = 2
+            if !shape(p, ["rate","depth","mix","return"]) { return .None }
+            ac_write_f32_le(mut b,fx+32,bounded(p,"rate",0.5,0.05,8.0) ?? return .None)
+            ac_write_f32_le(mut b,fx+36,bounded(p,"depth",0.5,0.0,2.0) ?? return .None)
+            ac_write_f32_le(mut b,fx+40,bounded(p,"mix",1.0,0.0,1.0) ?? return .None)
+            ac_write_f32_le(mut b,fx+44,bounded(p,"return",1.0,0.0,1.5) ?? return .None)
+        } else { return .None }
+        if send_ids[slot] != "" { return .None }
+        send_ids[slot] = id.clone()
+    }
+    let bus_base = ext + channels.len() * 32
+    for i in 0u64..buses.len() {
+        let bus = buses.at(i) ?? return .None
+        if !shape(bus, ["id","gainDb","pan","insert"]) || label(bus,"id") == "" { return .None }
+        for j in 0u64..i {
+            let prev = buses.at(j) ?? return .None
+            if label(bus,"id") == label(prev,"id") { return .None }
+        }
+        let off = bus_base + i * 32
+        ac_write_u32_le(mut b,off,0xffffffffu32)
+        let db = field(bus,"gainDb",0.0)
+        if db < -96.0 || db > 12.0 { return .None }
+        ac_write_f32_le(mut b,off+8,db_amp(db).to_f32())
+        ac_write_f32_le(mut b,off+12,bounded(bus,"pan",0.0,-1.0,1.0) ?? return .None)
+        ac_write_f32_le(mut b,off+20,1.0)
+        if bus.get("insert") is .Some(ins) {
+            if !shape(ins, ["comp","cutoff","drive"]) { return .None }
+            if ins.get("comp") is .Some(comp) {
+                if !shape(comp, ["ratio","threshDb"]) { return .None }
+                ac_write_u32_le(mut b,off+4,1u32)
+                ac_write_f32_le(mut b,off+16,bounded(comp,"threshDb",-12.0,-60.0,0.0) ?? return .None)
+                ac_write_f32_le(mut b,off+20,bounded(comp,"ratio",3.0,1.0,20.0) ?? return .None)
+            }
+            ac_write_f32_le(mut b,off+24,bounded(ins,"cutoff",0.0,20.0,20000.0) ?? return .None)
+            ac_write_f32_le(mut b,off+28,bounded(ins,"drive",0.0,0.0,1.0) ?? return .None)
+        }
+    }
+    for i in 0u64..channels.len() {
+        let c = channels.at(i) ?? return .None
+        let off = ext + i * 32
+        let ch = 32u64 + i * 64
+        let bus_id = 0xffffffffu32
+        if c.get("bus") is .Some(name) {
+            for j in 0u64..buses.len() {
+                let bus = buses.at(j) ?? return .None
+                if label(bus,"id") == (name.as_str() ?? "") { bus_id = j.to_u32() }
+            }
+            if bus_id == 0xffffffffu32 { return .None }
+        }
+        ac_write_u32_le(mut b,off,bus_id)
+        let levels = c.get("sends") ?? return .None
+        let it = levels.fields()
+        while it.next(levels) is .Some(f) {
+            let id = f.key_str()
+            let j = 0u64
+            while j < 3 && send_ids[j] != id { j += 1 }
+            if j == 3 || id == "" { return .None }
+            ac_write_f32_le(mut b,ch+36+j*4,bounded(levels,id,0.0,0.0,1.0) ?? return .None)
+        }
+        let defaults: [f32;7] = [-1.0,-1.0,-1.0,-1.0,0.0,0.35,0.3]
+        for j in 0u64..7u64 { ac_write_f32_le(mut b,off+4+j*4,defaults[j]) }
+        if c.get("params") is .Some(p) {
+            if !shape(p, ["attack","decay","sustain","release","delay","delayFeedback","delayMix","cutoff","drive","resonance","brightness","space","punch","sampler"]) { return .None }
+            let names: [str;7] = ["attack","decay","sustain","release","delay","delayFeedback","delayMix"]
+            let maxes: [f64;7] = [5.0,5.0,1.0,5.0,2.0,0.9,1.0]
+            for j in 0u64..7u64 {
+                if p.get(names[j]) is .Some(_) {
+                    extended = true
+                    ac_write_f32_le(mut b,off+4+j*4,bounded(p,names[j],0.0,0.0,maxes[j]) ?? return .None)
+                }
+            }
+            let cutoff = bounded(p,"cutoff",0.0,20.0,20000.0) ?? return .None
+            let resonance = bounded(p,"resonance",-1.0,0.0,1.0) ?? return .None
+            let drive = bounded(p,"drive",0.0,0.0,1.0) ?? return .None
+            if cutoff > 0.0 || resonance >= 0.0 { b[ch+2] = b[ch+2] | 4u8 }
+            if drive > 0.0 { b[ch+2] = b[ch+2] | 8u8 }
+            ac_write_f32_le(mut b,ch+12,bounded(p,"brightness",0.5,0.0,1.0) ?? return .None)
+            ac_write_f32_le(mut b,ch+16,bounded(p,"space",0.5,0.0,1.0) ?? return .None)
+            ac_write_f32_le(mut b,ch+20,bounded(p,"punch",0.5,0.0,1.0) ?? return .None)
+            ac_write_f32_le(mut b,ch+24,drive)
+            ac_write_f32_le(mut b,ch+28,cutoff)
+            ac_write_f32_le(mut b,ch+32,resonance)
+        }
+    }
+    if !extended { return .Some(ext) }
+    b[4] = 2u8
+    b[22] = buses.len().to_u8()
+    .Some(bus_base + buses.len() * 32)
+}
+
+fn pack_lanes(mut b: [u8], at: u64, lanes: std.json.DocNode, ids: Vec<str>, spb: f64, frames: u64) -> Option<u64> {
+    let names: [str;11] = ["gain","pan","cutoff","resonance","brightness","space","punch","drive","send_reverb","send_delay","send_chorus"]
+    let n = 0u64
+    let matched = 0u64
+    let work = 0u64
+    for ci in 0u64..ids.len() {
+        let id = ids[ci]
+        for param in 0u64..11u64 {
+            let key = names[param]
+            let target = "${id}.${key}"
+            let seen = false
+            let scan = lanes.elems()
+            while scan.next(lanes) is .Some(lane) {
+                if label(lane,"target") != target { continue }
+                if seen || !shape(lane, ["target","points"]) { return .None }
+                seen = true
+                matched += 1
+                let points = lane.get("points") ?? return .None
+                if !points.is_array() || points.len() + work > 1024 { return .None }
+                work += points.len()
+                let use_db = false
+                let pre = points.elems()
+                while pre.next(points) is .Some(pt) {
+                    let v = field(pt,"val",0.0)
+                    if param == 0 && (v < 0.0 || v > 2.0) { use_db = true }
+                }
+                let flag = 34u64 + ci * 64
+                if param == 2 || param == 3 { b[flag] = b[flag] | 4u8 }
+                if param == 7 { b[flag] = b[flag] | 8u8 }
+                let prev = 0u64
+                let emitted = 0u64
+                let first = true
+                let it = points.elems()
+                while it.next(points) is .Some(pt) {
+                    if !shape(pt, ["bar","val","curve"]) { return .None }
+                    let bar = field(pt,"bar",-1.0)
+                    if bar < 0.0 || bar > 256.0 { return .None }
+                    let raw = (bar * 4.0f64 * spb * 48000.0f64 + 0.5f64).to_u64()
+                    if !first && raw <= prev { return .None }
+                    let curve = if pt.get("curve") is .Some(c) { c.as_str() ?? return .None } else { "linear" }
+                    let code = if curve == "linear" { 0u8 } else if curve == "exp" { 1u8 } else if curve == "step" { 2u8 } else { return .None }
+                    let v = pt.get("val") ?? return .None
+                    let val = v.as_f64() ?? return .None
+                    if use_db { val = db_amp(val) }
+                    let lo = if param == 1 { -1.0f64 } else if param == 2 { 20.0f64 } else { 0.0f64 }
+                    let hi = if param == 0 { 2.0f64 } else if param == 2 { 20000.0f64 } else { 1.0f64 }
+                    if val < lo || val > hi { return .None }
+                    let frame = raw
+                    let ramp = 0u64
+                    if !first && code != 2u8 {
+                        frame = if prev > emitted { prev } else { emitted + 1 }
+                        let stop = if raw < frames { raw } else { frames }
+                        if stop > frame { ramp = stop - frame }
+                    }
+                    if frame >= frames { continue }
+                    let pos = at + n * 16
+                    ac_write_u32_le(mut b,pos,frame.to_u32())
+                    ac_write_u32_le(mut b,pos+4,ramp.to_u32())
+                    ac_write_f32_le(mut b,pos+8,val.to_f32())
+                    b[pos+12] = ci.to_u8()
+                    b[pos+14] = param.to_u8()
+                    b[pos+15] = code
+                    n += 1
+                    prev = raw
+                    emitted = frame
+                    first = false
+                }
+            }
+        }
+    }
+    if matched != lanes.len() { return .None }
+    .Some(n)
+}

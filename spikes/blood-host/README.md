@@ -1,4 +1,4 @@
-# Blood-only v1 host experiment (#47)
+# Blood host experiment (#47–49)
 
 This prototype builds upstream PsychoScript, a small legacy Song packer and
 Hemiola's existing DSP into one native program. Rust, Node and Bun are absent
@@ -39,10 +39,8 @@ before reading outputs. `events.bin` holds 64-byte little-endian v1 records;
 BLAKE3 digests. The driver checks the full ordered Song and both digests
 against #40. Each run gets a new directory so stale outputs cannot pass.
 
-The experiment limits duration to 12 seconds and event count to 1024.
-It retains the 8000 ms VM limit. It does not implement full validation of
-untrusted input, samples,
-sessions, MCP, or production output management. The JS guest and converter
+The mono path limits duration to 12 seconds and event count to 1024.
+It retains the 8000 ms VM limit. The JS guest and converter
 use the #40 baseline with one compatibility edit in memory: move `i = 1`
 before the `for` loop in Strudel's parser because the pinned VM rejects
 the comma initializer. User scripts are untouched. #38 is a separate change.
@@ -56,12 +54,15 @@ beats into sample positions, packs HMP2 **layout version 1**, then calls
 `render_project` for the stereo master. The three version numbers refer
 to different interfaces.
 
-`stereo.js` is the supported example. Use ordered, unmuted clips in 4/4
-with no swing, at most 64 clips, 64 repeats per clip, 16 channels and
-1024 expanded notes. Use `bell`, `fm_lead`, `pluck`, `kick`, `snare` or
+`stereo.js` is the minimal example. Use ordered, unmuted clips in 4/4
+with at most 60 seconds, 64 clips, 64 repeats per clip, 16 channels and
+1024 expanded notes. Use `bell`, `fm_warm_pad`, `fm_lead`, `pluck`, `kick`, `snare` or
 `hat`, with channel gain and pan. The probe supports velocity, accents,
-transpose, master gain, ceiling and `bypassComp`. Automation, sends, buses,
-custom channel parameters and HMP2 layout version 2 are outside this subset.
+transpose, master gain, ceiling and `bypassComp`. The extended path covers
+HMP2 layout 2 for flat buses, compressor inserts, ADSR, per-channel delay,
+and delay filtering. It supports swing, seeded timing and gain variation,
+one send of each kind, and ordered channel automation (one lane per
+target, strictly increasing frames, up to 1024 points total).
 This trusted-input experiment checks referenced patterns only and does
 not replace production validation.
 
@@ -82,4 +83,51 @@ rustc --edition 2024 -L dependency="$d" -L native="$LD_LIBRARY_PATH" \
   --extern serde_json="$(ls "$d"/libserde_json-*.rlib)" \
   spikes/blood-host/reference.rs -o "$TMPDIR/reference"
 node spikes/blood-host/stereo.mjs "$TMPDIR/build/hem-blood" "$TMPDIR/reference"
+node spikes/blood-host/extended.mjs "$TMPDIR/build" "$TMPDIR/reference"
+node spikes/blood-host/service.mjs "$TMPDIR/build"
 ```
+
+## CLI and local sessions
+
+Run one process per private working directory with `daw.js`, `strudel.js`
+and `converter.js` from the build. Do not share that directory with other
+writers. `hem-blood render /absolute/path/to/project.js` assembles a v1 or
+v2 guest and publishes `render.wav` (PCM16) via a temporary file. The
+diagnostic mode instead accepts a preassembled program and emits raw data.
+
+`hem-blood mcp` serves local stdio using Blood's MCP and JSON-RPC packages.
+It supports `song_script`, `song_status`, `song_source`, `song_snapshot_save`,
+`song_snapshot_restore` and `song_render`. These experimental responses
+differ from production. Use `session`, `rev`, `sourceHash` and string
+snapshot `id`. Script changes and restores validate before updating the
+revision. Snapshots store source in memory and restore by reevaluating it.
+Assets can therefore change between save and restore. The session limit
+is 64 with up to 16 snapshots each and 64 MiB total source/JSON payload.
+Rendering uses a fixed `render.wav` in the server directory.
+
+The initial sampler supports a single mono PCM16 WAV zone per channel,
+root key, full-file loop, reverse, volume, attack, release and `synthMix`.
+Only flat ASCII filenames in the private directory are accepted. Symlinks
+are rejected. Files must be immutable for the duration of a call. Limits:
+8 MB per file, 8 million decoded frames and 8 million plane frames per
+project, 32 million playback iterations. The dense plane uses HMP2 flag 4.
+
+## Benchmark
+
+Run `bash spikes/blood-host/benchmark.sh "$TMPDIR/build/hem-blood"` on
+Linux. Use a fresh target and private temp directory. The test alternates
+order within pairs, runs one child at a time, and checks packed and PCM
+hashes after each process. `runs.json` records six single-process samples
+per implementation and two batches of six renders each. The warm median
+uses the last five in each batch. Each render still creates a fresh VM;
+warm means same process, without a session PCM cache. The OS page cache
+is not flushed. `wait4` reports user plus system CPU and peak RSS in KiB
+per process, excluding the comparison driver. Timings cover compilation,
+packing, rendering, hashing and file writes. They exclude WAV conversion,
+daemon and MCP traffic. Both sides use the same DSP and sample rate.
+
+The Rust side calls `compile_for_render` including production validation
+and its compatibility bridge. Blood reads an already assembled guest file
+and checks a narrower contract. The mono Rust adapter packs a second time
+to obtain the packed hash. Results describe these complete paths, not
+isolated language speed. No cross-platform or full-host parity is implied.

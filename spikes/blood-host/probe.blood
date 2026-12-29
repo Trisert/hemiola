@@ -6,10 +6,44 @@ pub fn main() -> u8 {
 
 fn run() -> u8 needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let path: str = std.sys.Env.arg(0u64) ?? ""
+    if path == "mcp" { return serve() }
+    if path == "render" {
+        let file = std.sys.Env.arg(1u64) ?? return 2u8
+        let script = read_text(file) ?? return 2u8
+        let program = assemble(script) ?? return 3u8
+        let result = evaluate(program)
+        if !result.ok || result.truncated { return 5 }
+        return dispatch(result.value_json, 2u8)
+    }
     let source: str = try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { .. } => return 2u8,
         std.Malformed { .. } => return 2u8,
     }
+    let runs = std.num.parse_u64(std.sys.Env.arg(1u64) ?? "1") ?? return 2u8
+    if runs == 0 || runs > 32 { return 2 }
+    for i in 0u64..runs {
+        let start = std.sys.Clock.now()
+        let status = execute(source)
+        if status != 0 { return status }
+        let elapsed = std.sys.Clock.now() - start
+        if runs > 1 { std.sys.Stdio.eprintln("run ${i} ${elapsed}") }
+    }
+    0u8
+}
+
+fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch { _ => .None }
+}
+
+fn assemble(source: str) -> Option<str> needs { std.sys.Fs } {
+    if source.len() == 0 || source.len() > 1000000 { return .None }
+    let v2 = std.text.starts_with(std.text.trim_start(source),"// @hemiola 2") || std.text.contains(source,"daw.project(")
+    let prefix = read_text(if v2 { "daw.js" } else { "strudel.js" }) ?? return .None
+    let suffix = if v2 { "return daw.toIR();" } else { read_text("converter.js") ?? return .None }
+    .Some("${prefix}\n${source}\n${suffix}")
+}
+
+fn evaluate(source: str) -> ps.OutcomeData needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock } {
     let rt = ps.rt_new()
     let lim = ps.diag_limits_default()
     lim.has_timeout_ms = true
@@ -17,17 +51,23 @@ fn run() -> u8 needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Cloc
     lim.max_source_bytes = 4000000u64
     lim.has_max_output_bytes = true
     lim.max_output_bytes = 4000000u64
-    if ps.rt_set_limits(mut rt, lim) is .Some(msg) {
-        std.sys.Stdio.eprintln(msg)
-        return 3u8
-    }
-    let result = ps.rt_eval(mut rt, source)
+    assert ps.rt_set_limits(mut rt, lim) is .None
+    ps.rt_eval(mut rt, source)
+}
+
+fn execute(source: str) -> u8 needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let result = evaluate(source)
     if !result.ok || result.truncated {
-        try { ps.rt_write_outcome_line(rt)? } catch { _ => return 4u8 }
+        std.sys.Stdio.eprintln(result.error.message)
         return 5u8
     }
-    let doc = try { std.json.Doc.parse(result.value_json)? } catch { _ => return 6u8 }
     try { std.sys.Stdio.write_out(result.value_json)? } catch { _ => return 4u8 }
-    if doc.root().get("irVersion") is .Some(_) { return engine.stereo(doc.root()) }
-    engine.play(doc.root())
+    dispatch(result.value_json, 1u8)
+}
+
+// 0 validates without publishing files, 1 emits diagnostic artifacts, 2 publishes WAV.
+fn dispatch(json: str, mode: u8) -> u8 needs { std.sys.Fs } {
+    let doc = try { std.json.Doc.parse(json)? } catch { _ => return 6u8 }
+    if doc.root().get("irVersion") is .Some(_) { return engine.stereo(doc.root(),mode) }
+    engine.play(doc.root(),mode)
 }

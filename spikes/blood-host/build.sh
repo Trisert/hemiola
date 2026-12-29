@@ -10,7 +10,7 @@ audio=f3fc22cb0beab5bef698feaf274a7d472deb61af
 grep -q "$audio" "$root/engine/package.lock"
 mkdir "$stage"
 git -C "$ps" archive "$pin:blood" psychoscript | tar xf - -C "$stage"
-git -C "$deps" archive "$audio" pkg/audio pkg/regex pkg/verify | tar xf - -C "$stage"
+git -C "$deps" archive "$audio" pkg/audio pkg/regex pkg/verify pkg/mcp pkg/jsonrpc | tar xf - -C "$stage"
 mkdir "$stage/host"
 # Native calls inside this executable need plain functions, not C ABI roots.
 for src in "$root/engine/"*.blood; do
@@ -19,7 +19,14 @@ for src in "$root/engine/"*.blood; do
 done
 cp "$root/spikes/blood-host/"*.blood "$stage/host/"
 cd "$stage"
-echo 'Workspace { members: ["psychoscript", "psychoscript/host", "host", "pkg/*"] }' > workspace.blood
+echo 'Workspace { members: ["psychoscript", "psychoscript/host", "host", "pkg/*", "pkg/mcp/stdio"] }' > workspace.blood
+for guest in daw strudel; do
+    sed 's/for (i = 1, j = 1;i < descriptions.length;/i = 1; for (j = 1;i < descriptions.length;/' \
+        "$root/rust/guest/$guest-guest.js" > "$guest.js"
+done
+cat "$root/shared/daw.js" >> daw.js
+echo 'const daw = createDaw();' >> daw.js
+cp "$root/rust/src/converter.js" .
 blood load --stage-only .
 blood check
 blood build probe.main -o hem-blood

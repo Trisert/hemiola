@@ -12,7 +12,7 @@ fn knob(mut bytes: [u8], at: u64, ev: std.json.DocNode, key: str, fallback: f64,
 }
 
 // Trusted fixture runner, legacy 64-byte event ABI. Bound both work and memory.
-pub fn play(song: std.json.DocNode) -> u8 needs { std.sys.Fs } {
+pub fn play(song: std.json.DocNode, mode: u8) -> u8 needs { std.sys.Fs } {
     let seconds = field(song, "durationSec", 0.0f64)
     if !(seconds > 0.0f64 && seconds <= 12.0f64) { return 7u8 }
     let frames = (seconds * 48000.0f64 + 0.5f64).to_u64()
@@ -43,6 +43,7 @@ pub fn play(song: std.json.DocNode) -> u8 needs { std.sys.Fs } {
     }
     let pcm: Vec<f32> = Vec.filled(frames, 0.0f32)
     if render_events(bytes, mut pcm, 48000u32) != 0u32 { return 11u8 }
+    if mode != 1 { return publish(pcm,1u16,mode) }
     let raw: Vec<u8> = Vec.filled(frames * 4u64, 0u8)
     let i = 0u64
     while i < frames {
@@ -57,6 +58,25 @@ pub fn play(song: std.json.DocNode) -> u8 needs { std.sys.Fs } {
         std.sys.Fs.write("mono.b3", std.slice.to_vec(pcm_hash))?
         std.sys.Fs.write("events.bin", bytes)?
         std.sys.Fs.write("mono.f32le", raw)?
+    } catch { _ => return 13u8 }
+    0u8
+}
+
+fn publish(pcm: [f32], channels: u16, mode: u8) -> u8 needs { std.sys.Fs } {
+    let samples: Vec<i16> = Vec.new()
+    for i in 0u64..pcm.len() {
+        let x = pcm[i]
+        if !std.f32.is_finite(x) { return 12 }
+        if mode == 2 {
+            let y = if x < -1.0 { -1.0f32 } else if x > 1.0 { 1.0f32 } else { x }
+            samples.push(std.f32.round(y * 32767.0f32).to_i16())
+        }
+    }
+    if mode == 0 { return 0 }
+    try {
+        let bytes = audio.encode_wav_pcm16(samples,48000u32,channels)?
+        std.sys.Fs.write("render.wav.tmp",bytes)?
+        std.sys.Fs.rename("render.wav.tmp","render.wav")?
     } catch { _ => return 13u8 }
     0u8
 }

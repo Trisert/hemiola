@@ -26,6 +26,7 @@ fn db_amp(x: f64) -> f64 { std.f64.pow(10.0f64, x / 20.0f64) }
 
 fn voice_id(name: str) -> u32 {
     if name == "bell" { return 0 }
+    if name == "fm_warm_pad" { return 2 }
     if name == "fm_lead" { return 6 }
     if name == "pluck" { return 8 }
     if name == "kick" { return 10 }
@@ -63,11 +64,14 @@ fn insert_note(mut b: [u8], base: u64, count: u64, frame: u32, length: u32, freq
     ac_write_u32_le(mut b, pos + 20, if seed == 0 { 1u32 } else { seed })
 }
 
-pub fn stereo(root: std.json.DocNode) -> u8 needs { std.sys.Fs } {
+pub fn stereo(root: std.json.DocNode, mode: u8) -> u8 needs { std.sys.Fs } {
     if !shape(root, ["irVersion","meta","mixer","channels","patterns","playlist","automation"]) ||
-        field(root,"irVersion",0.0) != 1.0 || !empty_list(root,"automation") { return 20 }
+        field(root,"irVersion",0.0) != 1.0 { return 20 }
+    let automation = root.get("automation") ?? return 20u8
+    if !automation.is_array() || automation.len() > 64 { return 20 }
     let meta = root.get("meta") ?? return 21u8
-    if !shape(meta, ["title","tempo","bars","durationSec","swing","timeSig"]) || field(meta,"swing",-1.0) != 0.0 { return 21 }
+    let swing = field(meta,"swing",-1.0)
+    if !shape(meta, ["title","tempo","bars","durationSec","swing","timeSig"]) || swing < 0.0 || swing > 0.5 { return 21 }
     let sig = meta.get("timeSig") ?? return 21u8
     if !sig.is_array() || sig.len() != 2 { return 21 }
     let top = sig.at(0) ?? return 21u8
@@ -75,11 +79,14 @@ pub fn stereo(root: std.json.DocNode) -> u8 needs { std.sys.Fs } {
     if (top.as_u64() ?? 0u64) != 4 || (bottom.as_u64() ?? 0u64) != 4 { return 21 }
     let tempo = field(meta,"tempo",0.0)
     let seconds = field(meta,"durationSec",0.0)
-    if tempo < 20.0 || tempo > 400.0 || seconds < 0.001 || seconds > 12.0 { return 21 }
+    if tempo < 20.0 || tempo > 400.0 || seconds < 0.001 || seconds > 60.0 { return 21 }
     let frames = (seconds * 48000.0f64 + 0.5f64).to_u64()
     let spb = 60.0f64 / tempo
     let mixer = root.get("mixer") ?? return 22u8
-    if !shape(mixer, ["master","sends","buses"]) || !empty_list(mixer,"sends") || !empty_list(mixer,"buses") { return 22 }
+    if !shape(mixer, ["master","sends","buses"]) { return 22 }
+    let buses = mixer.get("buses") ?? return 22u8
+    let returns = mixer.get("sends") ?? return 22u8
+    if !buses.is_array() || buses.len() > 16 || !returns.is_array() || returns.len() > 3 { return 22 }
     let master = mixer.get("master") ?? return 22u8
     if !shape(master, ["gainDb","ceilingDb","bypassComp"]) { return 22 }
     let flags = 1u32
@@ -94,7 +101,8 @@ pub fn stereo(root: std.json.DocNode) -> u8 needs { std.sys.Fs } {
     if !channels.is_array() || channels.len() < 1 || channels.len() > 16 { return 23 }
     let fx = 32u64 + channels.len() * 64
     let base = fx + 64
-    let b: Vec<u8> = Vec.filled(base + 32768, 0u8)
+    // 1024 notes, 1024 automation points, 16 channels + 16 buses.
+    let b: Vec<u8> = Vec.filled(base + 32768 + 16384 + 1024, 0u8)
     ac_write_u32_le(mut b, 0, 0x32504D48u32)
     ac_write_u32_le(mut b, 4, 1u32 | (flags << 16u32))
     ac_write_u32_le(mut b, 12, frames.to_u32())
@@ -105,9 +113,12 @@ pub fn stereo(root: std.json.DocNode) -> u8 needs { std.sys.Fs } {
     let ci = 0u64
     while ci < channels.len() {
         let c = channels.at(ci) ?? return 23u8
-        if !shape(c, ["id","synth","preset","gainDb","pan","sends"]) { return 23 }
+        if !shape(c, ["id","synth","preset","gainDb","pan","sends","params","bus","groove"]) { return 23 }
         let sends = c.get("sends") ?? return 23u8
-        if !sends.is_object() || sends.len() != 0 { return 23 }
+        if !sends.is_object() { return 23 }
+        if c.get("groove") is .Some(g) {
+            if !shape(g, ["swing","humanize","humanizeGain"]) { return 23 }
+        }
         let key = c.get("id") ?? return 23u8
         let id = key.as_str() ?? return 23u8
         if id.len() == 0 || id.len() > 128 { return 23 }
@@ -147,6 +158,7 @@ pub fn stereo(root: std.json.DocNode) -> u8 needs { std.sys.Fs } {
     if !patterns.is_object() || !clips.is_array() || clips.len() > 64 { return 24 }
     let count = 0u64
     let work = 0u64
+    let initial = seeds.clone()
     let last = 0.0f64
     let it = clips.elems()
     while it.next(clips) is .Some(clip) {
@@ -197,7 +209,33 @@ pub fn stereo(root: std.json.DocNode) -> u8 needs { std.sys.Fs } {
                 }
                 if freq < 0.0 || freq > 24000.0 { return 25 }
                 let start = (bar * 4.0f64 + r.to_f64() * bars * 4.0f64 + beat) * spb
-                if start < seconds && gain > 0.0 {
+                if start >= seconds || gain == 0.0 { continue }
+                let channel = channels.at(idx) ?? return 25u8
+                let sw = swing
+                let jitter = 0.0f64
+                let volume = 0.0f64
+                if channel.get("groove") is .Some(g) {
+                    sw = field(g,"swing",sw)
+                    jitter = field(g,"humanize",0.0)
+                    volume = field(g,"humanizeGain",0.0)
+                }
+                if sw < 0.0 || sw > 0.5 || jitter < 0.0 || jitter > 0.25 || volume < 0.0 || volume > 1.0 { return 25 }
+                let cycle = spb * 4.0f64
+                let phase = start / cycle
+                let pos = phase - std.f64.floor(phase) + 1.0f64
+                if ((pos - std.f64.floor(pos)) * 8.0f64).to_u64() % 2 == 1 { start += sw * (cycle / 8.0f64) }
+                let seq = (seeds[idx] - initial[idx]).to_u64() + 1u64
+                let seed = initial[idx].to_u64()
+                let rng = ((seed + seq * 48271) % 2147483647u64).to_f64() / 2147483647.0f64
+                start += (rng * 2.0f64 - 1.0f64) * jitter
+                if start < 0.0 { start = 0.0 }
+                if volume > 0.0 {
+                    let v = ((seed + seq * 69621 + 12345) % 2147483647u64).to_f64() / 2147483647.0f64
+                    gain *= 1.0f64 + (v * 2.0f64 - 1.0f64) * volume
+                    if gain < 0.001 { gain = 0.001 }
+                    if gain > 1.25 { gain = 1.25 }
+                }
+                if start < seconds {
                     let frame = std.f64.floor(start * 48000.0f64).to_u32()
                     let length = std.f64.ceil(dur * spb * 48000.0f64).to_u32()
                     if frame.to_u64() < frames {
@@ -210,11 +248,51 @@ pub fn stereo(root: std.json.DocNode) -> u8 needs { std.sys.Fs } {
             r += 1
         }
     }
-    let total = base + count * 32
+    let planes: Vec<Vec<f32>> = Vec.new()
+    let source_frames = 0u64
+    let visits = 0u64
+    let plane_count = 0u64
+    for channel_index in 0u64..channels.len() {
+        let c = channels.at(channel_index) ?? return 23u8
+        let plane: Vec<f32> = Vec.new()
+        if c.get("params") is .Some(p) {
+            if p.get("sampler") is .Some(s) {
+                plane_count += 1
+                if frames * plane_count > 8000000 { return 29 }
+                plane = Vec.filled(frames,0.0f32)
+                count = sample_events(s,mut b,base,count,channel_index,mut plane,mut source_frames,mut visits) ?? return 29u8
+            }
+        }
+        planes.push(move plane)
+    }
+    let end = base + count * 32
+    let points = pack_lanes(mut b, end, automation, ids, spb, frames) ?? return 20u8
+    ac_write_u32_le(mut b, 28, points.to_u32())
+    let ext = end + points * 16
+    let total = pack_mix(mut b, ext, fx, channels, buses, returns, tempo) ?? return 22u8
+    if plane_count > 0 {
+        b[6] = b[6] | 4u8
+        let table = total
+        total += channels.len()*4
+        let padded = ((total + plane_count * frames * 4 + 7) / 8) * 8
+        while b.len() < padded { b.push(0u8) }
+        // The scratch area may contain removed note records or unused extensions.
+        for j in table..padded { b[j] = 0u8 }
+        for j in 0u64..planes.len() {
+            if planes[j].len() == 0 { continue }
+            ac_write_u32_le(mut b,table+j*4,total.to_u32())
+            for f in 0u64..frames {
+                ac_write_f32_le(mut b,total,planes[j][f])
+                total += 4
+            }
+        }
+        total = padded
+    }
     ac_write_u32_le(mut b, 8, total.to_u32())
     ac_write_u32_le(mut b, 24, count.to_u32())
     let pcm: Vec<f32> = Vec.filled(frames * 2, 0.0f32)
     if render_project(b[0..total], mut pcm, 48000u32, -1i32) != 0u32 { return 26 }
+    if mode != 1 { return publish(pcm,2u16,mode) }
     let raw: Vec<u8> = Vec.filled(pcm.len() * 4, 0u8)
     let i = 0u64
     while i < pcm.len() {
