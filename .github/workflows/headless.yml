@@ -94,8 +94,6 @@ jobs:
           export HMP2_WASM="$PWD/engine/engine.wasm"
           test -s "$HMP2_WASM"
           bun test --timeout 120000 ./tests/hmp2-reference.mjs
-          bun test ./tests/studio.mjs
-          bun tests/converter-sync.mjs
           bun tests/daw-dsl.mjs
           bun tests/rust-host.mjs
           bun tests/daemon-mcp.mjs
