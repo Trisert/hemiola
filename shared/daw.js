@@ -573,6 +573,18 @@ function createDaw() {
         return pname;
       };
 
+      builder.native = function (expr) {
+        if (!isObj(expr) || typeof expr.kind !== 'string') {
+          fail(where + '.native: expr must be a plain object with a string kind');
+        }
+        if (pat.notes.length > 0) {
+          fail(where + '.native: cannot combine native expr with notes/steps/fromStrudel');
+        }
+        pat.nativePatternVersion = 1;
+        pat.expr = cloneValue(expr);
+        return builder;
+      };
+
       state.patternBuilders[pname] = builder;
       return builder;
     };
@@ -751,6 +763,14 @@ function createDaw() {
       for (let i = 0; i < state.patternOrder.length; i++) {
         const pname = state.patternOrder[i];
         const pat = state.patterns[pname];
+        if (pat.nativePatternVersion === 1) {
+          patterns[pname] = {
+            bars: pat.bars,
+            nativePatternVersion: 1,
+            expr: cloneValue(pat.expr)
+          };
+          continue;
+        }
         const notes = [];
         for (let j = 0; j < pat.notes.length; j++) {
           const n = pat.notes[j];

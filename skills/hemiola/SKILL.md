@@ -9,9 +9,9 @@ description: Update or roll back Hemiola ("Aggiorna Hemiola", "update Hemiola"),
 
 When asked “Aggiorna Hemiola” or “update Hemiola”, follow [the update procedure](references/update.md) immediately. Run the checks and the update, reconnect MCP and verify it. Never update during unrelated composition work. For a sampler project see [the sampler reference](references/sampler.md).
 
-Hemiola turns a **PsychoScript** song script (Strudel patterns + mini-notation) into timed events, rendered by **Blood** (`pkg/audio` voices, wasm32 or native cdylib) at 48 kHz.
+Hemiola is a headless **ProjectIR + nativePatternVersion: 1** music engine on Rust, rendered by **Blood** (`pkg/audio` + acoustic samples, HMP2 v1/v2) at 48 kHz. There is no browser frontend or legacy v1 Strudel engine in the active host.
 
-**Learn it from the tool first:** `hem guide` (topics: `start`, `scripting`, `mini`, `patterns`, `cli`, `daemon`, `mcp`, `troubleshooting`, `examples`) and `hem describe <command|topic>`. Over MCP call `hemiola_guide {topic}`. Read `references/scripting.md`, `references/patterns.md`, `references/daemon-mcp.md`, `references/project-ir.md` (v2 headless projects) when going deeper.
+**Learn it from the tool first:** `hem guide` (topics: `start`, `scripting`, `mini`, `patterns`, `cli`, `daemon`, `mcp`, `troubleshooting`, `examples`) and `hem describe <command|topic>`. Over MCP call `hemiola_guide {topic}`. Read `references/project-ir.md`, `references/daemon-mcp.md`, and `docs/native-patterns.md` when going deeper.
 
 **Start from a scaffold, compile to check events, then render and analyze.** Never guess event counts or audio levels: return real numbers.
 
@@ -34,7 +34,6 @@ hem scaffold songs/track.js
 hem events songs/track.js --format summary
 hem render songs/track.js -o out/track.wav --json out/track.json
 hem analyze out/track.wav
-hem serve 8140                      # browser workspace at http://127.0.0.1:8140/
 ```
 
 Warm daemon (Baku-style sessions; auto-starts on first session command):
@@ -89,13 +88,12 @@ const tracks = [
 
 ## Workflow
 
-1. Read `hem guide start` and scaffold or edit a song script (`hem scaffold` or an `examples/*.js`).
-2. `hem events song.js` → check title, tempo, tracks/event counts, first events. Fix script errors before rendering.
-3. `hem render song.js -o out/song.wav` → inspect JSON report (events, frames, peak, rms, renderMs).
-4. `hem analyze out/song.wav` → peakDb, rmsDb, duration, silentPct.
+1. Read `hem guide start` and scaffold or edit a project script (`hem scaffold` or `examples/v2-headless.js`).
+2. `hem check project.js --strict` → inspect `errors` and `warnings` (unused patterns, notes with `beat >= bars * 4`, HMP2 gain range `0..1.25`).
+3. `hem render project.js -o out/song.wav` → inspect JSON report (`ok`, `events`, `frames`, `peakDb`, `rmsDb`, `renderMs`, `warnings`).
+4. `hem analyze out/song.wav` → gated loudness, true peak, crest, clipping, correlation.
 5. Iterate in small changes (one layer/pattern at a time), snapshotting takes in daemon mode (`song_snapshot_save` / `restore`).
-6. Change one cause at a time; compare stats before/after (peak/RMS/silentPct) and keep the better take.
-7. For visual review: `hem serve 8140` and open `http://127.0.0.1:8140/?song=songs/<name>.js` to load a saved song, or `http://127.0.0.1:8140/` for the demo and paste your script in the editor (Play needs a click; Run script recompiles).
+6. Change one cause at a time; compare stats before/after and keep the better take.
 
 ## Pitfalls
 

@@ -674,7 +674,7 @@ impl RenderPlan {
 
             for r in 0..repeat {
                 let rep_off_beats = r as f64 * bars * 4.0;
-                for note in notes {
+                for (ni, note) in notes.iter().enumerate() {
                     if events.len() >= MAX_EVENTS {
                         return Err("expanded event limit 65536 exceeded".into());
                     }
@@ -686,7 +686,8 @@ impl RenderPlan {
                         .get(ch_id)
                         .ok_or_else(|| format!("note references unknown channel {ch_id}"))?;
                     let groove = grooves[ci as usize];
-                    let beat = bar0 * 4.0 + rep_off_beats + n(note, "beat", 0.0);
+                    let local_beat = n(note, "beat", 0.0);
+                    let beat = bar0 * 4.0 + rep_off_beats + local_beat;
                     let start0 = beat * sec_per_beat;
                     if !start0.is_finite() {
                         return Err("expanded event start is not finite".into());
@@ -715,7 +716,7 @@ impl RenderPlan {
                     let mut gain = vel * clip_gain * accent;
                     if !gain.is_finite() || !(0.0..=1.25).contains(&gain) {
                         return Err(format!(
-                            "expanded event for channel {ch_id} exceeds HMP2 gain range 0..1.25"
+                            "expanded event for channel {ch_id} exceeds HMP2 gain range 0..1.25 (pattern \"{name}\" note[{ni}] beat {local_beat}: vel={vel:.3}, clipGain={clip_gain:.3}, accent={accent:.2} -> gain={gain:.3})"
                         ));
                     }
                     if !(gain > 0.0) {
@@ -775,7 +776,12 @@ impl RenderPlan {
                     }
                     let start_frame = start_f as u32;
                     let length = (seconds_len * SAMPLE_RATE).ceil().max(1.0) as u32;
-                    let ev_seed = (seed as u32).wrapping_add(idx as u32);
+                    let explicit_seed = note
+                        .get("seed")
+                        .and_then(Value::as_u64)
+                        .and_then(|s| u32::try_from(s).ok())
+                        .filter(|s| *s != 0);
+                    let ev_seed = explicit_seed.unwrap_or_else(|| (seed as u32).wrapping_add(idx as u32));
                     events.push(Event {
                         frame: start_frame,
                         length,

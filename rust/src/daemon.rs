@@ -974,7 +974,7 @@ mod tests {
 
     #[test]
     fn daemon_roundtrip_and_stop() {
-        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../runtime/examples/demo-song.js");
+        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/v2-headless.js");
         let uniq = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -1049,7 +1049,7 @@ mod tests {
 
     #[test]
     fn active_server_refuses_second_owner_without_replacing_socket() {
-        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../runtime/examples/demo-song.js");
+        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/v2-headless.js");
         let sock = std::env::temp_dir().join(format!("hemiola-owner-{}-{}.sock", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let sock2 = sock.clone();
@@ -1070,7 +1070,7 @@ mod tests {
 
     #[test]
     fn session_render_diagnostics_and_legacy_opt_out() {
-        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../runtime/examples/demo-song.js");
+        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/v2-headless.js");
         let uniq = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -1105,7 +1105,7 @@ mod tests {
         let opt_out = rpc(&sock, "session.render", json!({"name": "d", "out": wav_str, "diagnostics": false})).unwrap();
         assert!(opt_out.get("renderDiagnostics").is_none());
         assert_eq!(opt_out["cached"], true);
-        assert_eq!(opt_out["frames"], 384000);
+        assert_eq!(opt_out["frames"], 837818);
         assert!(opt_out["sampleCache"].is_object());
 
         let bad = rpc(&sock, "session.render", json!({"name": "d", "out": wav_str, "diagnostics": "yes"})).unwrap_err();
@@ -1118,7 +1118,7 @@ mod tests {
 
     #[test]
     fn probe_distinguishes_dead_socket_and_stalled_peer() {
-        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../runtime/examples/demo-song.js");
+        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/v2-headless.js");
         let uniq = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())

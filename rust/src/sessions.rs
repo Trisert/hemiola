@@ -725,7 +725,7 @@ mod tests {
     use super::*;
 
     fn demo_path() -> std::path::PathBuf {
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../runtime/examples/demo-song.js")
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/v2-headless.js")
     }
 
     #[test]
@@ -742,50 +742,49 @@ mod tests {
         let src = fs::read_to_string(&demo).unwrap();
         let expect = format!("{}", sha256_hex(src.as_bytes()));
         assert_eq!(st["sourceHash"], expect[..12]);
-        let bad = "const title = 'x'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\nthis is not valid\n";
+        let bad = "const proj = daw.project({ title: 'x', tempo: 120, bars: 1 })\nthis is not valid\n";
         let err = store.script("default", bad, &demo).unwrap_err();
         let ej: Value = serde_json::from_str(&err).unwrap();
         assert_eq!(ej["kind"], "ParseError");
-        assert_eq!(ej["location"]["line"], 5);
+        assert_eq!(ej["location"]["line"], 2);
         assert!(ej["location"]["column"].is_number());
-        assert!(!ej["message"].as_str().unwrap().contains("<program>:78"));
-        let rt = "const title = 'x'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\nthrow new Error('boom-check')\n";
+        let rt = "const proj = daw.project({ title: 'x', tempo: 120, bars: 1 })\nthrow new Error('boom-check')\n";
         let err = store.script("default", rt, &demo).unwrap_err();
         let ej: Value = serde_json::from_str(&err).unwrap();
         assert_eq!(ej["kind"], "ExecutionFailure");
-        assert_eq!(ej["location"]["line"], 5);
+        assert_eq!(ej["location"]["line"], 2);
         assert!(ej["message"].as_str().unwrap().contains("boom-check"));
     }
 
     #[test]
     fn script_apply_rollback_snapshot_render() {
-        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/issue-33/one-note.js");
+        let demo = demo_path();
         let mut store = Store::new();
         let st = store.status("default", &demo).unwrap();
-        assert_eq!(st["events"], 1);
+        assert!(st["events"].as_u64().unwrap() > 0);
         let snap = store.snapshot_save("default", "base", &demo).unwrap();
         assert_eq!(snap["snapshot"]["id"], "s1");
-        let src = fs::read_to_string(&demo).unwrap().replace("const tempo = 120", "const tempo = 100");
+        let src = fs::read_to_string(&demo).unwrap().replace("tempo: 110", "tempo: 100");
         let applied = store.script_if_match("default", &src, Some(1), st["sourceHash"].as_str(), &demo).unwrap();
-        assert_eq!(applied["tempo"], 100);
+        assert_eq!(applied["tempo"], 100.0);
         assert_eq!(applied["rev"], 2);
         assert!(store.script_if_match("default", &src, Some(1), None, &demo).is_err());
-        let err = store.script("default", "const title = 'x'\nthrow new Error('boom-check')", &demo).unwrap_err();
+        let err = store.script("default", "const proj = daw.project({ title: 'x', tempo: 120, bars: 1 })\nthrow new Error('boom-check')", &demo).unwrap_err();
         let err_json: Value = serde_json::from_str(&err).unwrap();
         assert_eq!(err_json["kind"], "ExecutionFailure");
         assert!(err_json["message"].as_str().unwrap().contains("boom-check"));
         assert_eq!(err_json["stateUnchanged"], true);
         assert_eq!(err_json["rolledBack"], true);
         let after = store.status("default", &demo).unwrap();
-        assert_eq!(after["tempo"], 100);
+        assert_eq!(after["tempo"], 100.0);
         assert_eq!(after["rev"], 2);
         let restored = store.snapshot_restore("default", "base", &demo).unwrap();
         assert_eq!(restored["rev"], 3);
         assert_eq!(restored["sourceHash"], st["sourceHash"]);
-        assert_eq!(restored["tempo"], 120);
+        assert_eq!(restored["tempo"], 110.0);
         let out = std::env::temp_dir().join(format!("hem-store-test-{}.wav", std::process::id()));
         let rep = store.render("default", out.to_str().unwrap(), &demo).unwrap();
-        assert_eq!(rep["frames"], 48000);
+        assert_eq!(rep["frames"], 837818);
         assert_eq!(rep["cached"], false);
         let rep2 = store.render("default", out.to_str().unwrap(), &demo).unwrap();
         assert_eq!(rep2["cached"], true);
@@ -885,8 +884,8 @@ mod tests {
         let c_cold = d_cold["cache"].as_object().unwrap();
         assert_eq!(c_cold["pcm"], "miss");
         assert_eq!(c_cold["pcmStored"], true);
-        assert_eq!(c_cold["pcmBytes"], 384000 * 4);
-        assert_eq!(c_cold["pcmStoreBytes"], 384000 * 4);
+        assert_eq!(c_cold["pcmBytes"], 837818 * 4);
+        assert_eq!(c_cold["pcmStoreBytes"], 837818 * 4);
         assert_eq!(c_cold["pcmEvicted"], 0);
         assert_eq!(c_cold["premaster"], "skipped");
         assert!(c_cold.contains_key("planesReused"));
@@ -909,7 +908,7 @@ mod tests {
         let legacy = store.render_stem_with_diagnostics("diag", out_str, None, &demo, false).unwrap();
         assert!(legacy.get("renderDiagnostics").is_none());
         assert_eq!(legacy["cached"], true);
-        assert_eq!(legacy["frames"], 384000);
+        assert_eq!(legacy["frames"], 837818);
         assert!(legacy["wavBytes"].as_u64().unwrap() > 0);
         assert!(legacy["renderMs"].is_number());
         crate::render_plan::sampler::reuse::clear();

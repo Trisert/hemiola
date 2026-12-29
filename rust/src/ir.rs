@@ -5,7 +5,7 @@
 //! ignored (forward-compatible). No rendering/event expansion lives here.
 
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -568,6 +568,78 @@ fn get_int(obj: &Map<String, Value>, key: &str, default: i64) -> i64 {
     obj.get(key).and_then(as_integer).unwrap_or(default)
 }
 
+/// Non-fatal diagnostics for a validated ProjectIR v1 document.
+/// Flags issues that are valid schema-wise but commonly indicate authoring bugs:
+/// - patterns defined in `patterns` but never referenced in `playlist`
+/// - notes starting at or after `pattern.bars * 4` (often absolute beats by mistake)
+pub fn warnings(ir: &Value) -> Vec<IrIssue> {
+    const MAX_WARNINGS: usize = 64;
+    let mut out = Vec::new();
+    let mut truncated = 0usize;
+    let Some(root) = ir.as_object() else {
+        return out;
+    };
+
+    let mut push_warn = |path: String, message: String| {
+        if out.len() < MAX_WARNINGS {
+            out.push(IrIssue::new(path, message));
+        } else {
+            truncated += 1;
+        }
+    };
+
+    let mut used_patterns = BTreeSet::new();
+    if let Some(playlist) = root.get("playlist").and_then(Value::as_array) {
+        for clip in playlist {
+            if let Some(name) = clip.get("pattern").and_then(Value::as_str) {
+                used_patterns.insert(name);
+            }
+        }
+    }
+
+    if let Some(patterns) = root.get("patterns").and_then(Value::as_object) {
+        let mut names: Vec<&String> = patterns.keys().collect();
+        names.sort();
+        for name in names {
+            if !used_patterns.contains(name.as_str()) {
+                push_warn(
+                    format!("patterns.{name}"),
+                    format!("pattern \"{name}\" definito ma mai referenziato in playlist"),
+                );
+            }
+            let Some(pobj) = patterns.get(name).and_then(Value::as_object) else {
+                continue;
+            };
+            let Some(bars) = pobj.get("bars").and_then(as_integer).filter(|b| *b >= 1) else {
+                continue;
+            };
+            let limit = bars as f64 * 4.0;
+            if let Some(notes) = pobj.get("notes").and_then(Value::as_array) {
+                for (i, nv) in notes.iter().enumerate() {
+                    if let Some(beat) = nv.get("beat").and_then(is_finite_number) {
+                        if beat >= limit {
+                            push_warn(
+                                format!("patterns.{name}.notes[{i}].beat"),
+                                format!(
+                                    "nota a beat {beat} >= durata pattern {limit} ({bars} battute): spilla nelle battute/ripetizioni successive (o viene scartata se oltre durationSec); usa beat locali al pattern"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if truncated > 0 {
+        out.push(IrIssue::new(
+            "",
+            format!("altri {truncated} warning omessi (limite {MAX_WARNINGS})"),
+        ));
+    }
+    out
+}
+
 /// Validates and returns a compact, stable summary suitable for `hem plan`.
 pub fn plan_summary(v: &Value) -> Result<Value, Vec<IrIssue>> {
     validate(v)?;
@@ -877,5 +949,24 @@ mod tests {
         assert_eq!(a["totals"], json!({ "notes": 3, "clips": 2, "channels": 2 }));
         let text = serde_json::to_string(&a).unwrap();
         assert_eq!(text, serde_json::to_string(&plan_summary(&full()).unwrap()).unwrap());
+    }
+
+    #[test]
+    fn warnings_flag_unused_patterns_and_out_of_range_beats() {
+        let mut v = full();
+        assert!(warnings(&v).is_empty(), "expected no warnings for full()");
+
+        v["patterns"]["orphan"] = json!({
+            "bars": 2,
+            "notes": [
+                { "ch": "kick", "beat": 8.0, "dur": 0.5, "midi": null, "freq": 0, "vel": 0.9 }
+            ]
+        });
+        let w = warnings(&v);
+        assert!(w.iter().any(|i| i.path == "patterns.orphan"), "missing unused pattern warning: {w:?}");
+        assert!(
+            w.iter().any(|i| i.path == "patterns.orphan.notes[0].beat"),
+            "missing out-of-range beat warning: {w:?}"
+        );
     }
 }

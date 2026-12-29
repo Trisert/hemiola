@@ -1,22 +1,16 @@
-//! PsychoScript + Strudel song compilation (Rust `psychoscript` crate).
+//! Native headless PsychoScript/ProjectIR song compilation (Rust `psychoscript` crate).
+//! Evaluates `daw.project(...)` scripts and lowers `nativePatternVersion: 1` ASTs in Rust.
 use psychoscript::{Diagnostic, Limits, Runtime};
 use serde_json::Value;
 
-pub const GUEST_LIB: &str = concat!(
-    include_str!("../guest/strudel-guest.js"),
-    "\nconst __sb_builtinArc = Pattern.prototype.queryArc;\n"
-);
-pub const CONVERTER: &str = include_str!("converter.js");
 pub const DAW_GUEST: &str = include_str!("../guest/daw-guest.js");
 pub const DAW_LIB: &str = include_str!("../../shared/daw.js");
 
-const DAW_EPILOGUE: &str = "if (!daw.hasProject()) { throw new Error('v2 project script must call daw.project(...)'); }\nreturn daw.toIR();";
+const DAW_EPILOGUE: &str = "if (!daw.hasProject()) { throw new Error('project script must call daw.project(...)'); }\nreturn daw.toIR();";
 
-/// v2 scripts opt in with a `// @hemiola 2` directive or by using `daw.project(...)`.
-pub fn is_v2_source(source: &str) -> bool {
-    source.lines().any(|l| l.trim() == "// @hemiola 2") || source.lines()
-        .map(|l| l.split_once("//").map_or(l, |(code, _)| code))
-        .any(|l| l.contains("daw.project("))
+/// Retained for API compatibility; headless Hemiola now uses the native ProjectIR engine only.
+pub fn is_v2_source(_source: &str) -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,24 +143,17 @@ fn v2_prefix() -> String {
     format!("{DAW_GUEST}\n{DAW_LIB}\nconst daw = createDaw();\n")
 }
 
-/// Execute a v2 DAW script and return its raw ProjectIR JSON (no Rust-side validation yet).
+/// Execute a native DAW script and return its raw ProjectIR JSON (no Rust-side validation yet).
 pub fn compile_project_ir(source: &str) -> Result<Value, CompileError> {
     if source.trim().is_empty() {
         return Err(CompileError { kind: "ExecutionFailure".into(), message: "empty project script".into(), location: None });
-    }
-    if !is_v2_source(source) {
-        return Err(CompileError {
-            kind: "ExecutionFailure".into(),
-            message: "not a v2 ProjectIR script (missing daw.project(...) or // @hemiola 2)".into(),
-            location: None,
-        });
     }
     let prefix = v2_prefix();
     let value = run_guest(&prefix, source, DAW_EPILOGUE, true)?;
     if !value.is_object() {
         return Err(CompileError {
             kind: "ExecutionFailure".into(),
-            message: "v2 script did not return a ProjectIR object (call daw.project(...))".into(),
+            message: "project script did not return a ProjectIR object (call daw.project(...))".into(),
             location: None,
         });
     }
@@ -175,7 +162,14 @@ pub fn compile_project_ir(source: &str) -> Result<Value, CompileError> {
 
 /// Execute and validate a v2 DAW script, returning ProjectIR v1.
 pub fn compile_ir_detailed(source: &str) -> Result<Value, CompileError> {
-    let value = compile_project_ir(source)?;
+    let mut value = compile_project_ir(source)?;
+    if let Err(err) = crate::native_patterns::lower_project_patterns(&mut value) {
+        return Err(CompileError {
+            kind: err.kind.into(),
+            message: err.to_string(),
+            location: None,
+        });
+    }
     if let Err(issues) = crate::ir::validate(&value) {
         let message = issues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
         return Err(CompileError { kind: "ValidationError".into(), message, location: None });
@@ -202,30 +196,18 @@ pub fn compile_for_render(source: &str) -> Result<(Value, Option<(Value, Vec<u8>
             location: None,
         });
     }
-    if is_v2_source(source) {
-        let ir = compile_ir_detailed(source)?;
-        let packed = crate::render_plan::pack_project(&ir).map_err(|message| CompileError {
-            kind: "RenderPlanError".into(), message, location: None,
-        })?;
-        return crate::bridge::ir_to_song(&ir).map(|song| (song, Some((ir, packed)))).map_err(|e| CompileError {
-            kind: "BridgeError".into(),
-            message: e,
-            location: None,
-        });
-    }
-    let prefix = format!("{GUEST_LIB}\n");
-    let value = run_guest(&prefix, source, CONVERTER, false)?;
-    if value.get("events").and_then(Value::as_array).is_none() {
-        return Err(CompileError {
-            kind: "ExecutionFailure".into(),
-            message: "song script did not return a Song object".into(),
-            location: None,
-        });
-    }
-    Ok((value, None))
+    let ir = compile_ir_detailed(source)?;
+    let packed = crate::render_plan::pack_project(&ir).map_err(|message| CompileError {
+        kind: "RenderPlanError".into(), message, location: None,
+    })?;
+    crate::bridge::ir_to_song(&ir).map(|song| (song, Some((ir, packed)))).map_err(|e| CompileError {
+        kind: "BridgeError".into(),
+        message: e,
+        location: None,
+    })
 }
 
-/// Compile and run a PsychoScript + Strudel song script; returns Song JSON (title/tempo/durationSec/events).
+/// Compile and run a native project script; returns Song JSON (title/tempo/durationSec/events).
 pub fn compile_song(source: &str) -> Result<Value, String> {
     compile_song_detailed(source).map_err(|e| e.message)
 }
@@ -235,129 +217,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn custom_queries_keep_numeric_fractional_bounds() {
-        let src = r#"
-const title = 'custom'
-const tempo = 100
-const durationSec = 8
-const custom = (start, end) => {
-  if (start !== 0 || end !== 8 / 2.4) throw new Error('non-numeric endpoint')
-  return []
-}
-const altered = note('c4')
-altered.queryArc = custom
-const tracks = [{pat: {queryArc: custom}}, {pat: altered}]
-"#;
-        assert_eq!(compile_song(src).unwrap()["events"], serde_json::json!([]));
-    }
-
-    #[test]
-    #[ignore = "release only: original Fraction search exceeds the debug VM budget"]
-    fn fractional_boundary_parity() {
-        let original = CONVERTER.replace("__sb_endpoint(__sb_tr.pat)", "__sb_cycles");
-        assert_ne!(original, CONVERTER);
-        for duration in ["7.999999999999999", "8", "8.000000000000002"] {
-            let source = format!("const title='edge'; const tempo=100; const durationSec={duration}; const tracks=[{{pat:note('c4 d4 e4')}}];");
-            let reference = run_guest(&format!("{GUEST_LIB}\n"), &source, &original, false).unwrap();
-            let result = compile_song(&source).unwrap();
-            assert_eq!(reference, result);
-            assert_eq!(crate::engine::render_song(&reference).unwrap().pcm,
-                       crate::engine::render_song(&result).unwrap().pcm);
-        }
-    }
-
-    #[test]
-    #[ignore = "opt-in timing comparison for the full demo and rollback control"]
-    fn profile_rollback_guests() {
-        use std::time::Instant;
-        // Linux reports running and runnable-but-waiting time in nanoseconds.
-        fn sched() -> Option<(u64, u64)> {
-            let text = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
-            let mut fields = text.split_whitespace();
-            Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
-        }
-        let mut failed = false;
-        let demo = include_str!("../../runtime/examples/demo-song.js");
-        // Diagnostic for this fixed eight-second fixture only. Keep numeric
-        // clipping unchanged and bypass only the float-to-fraction search.
-        let exact = CONVERTER.replace(
-            "queryArc(0, __sb_endpoint(__sb_tr.pat))",
-            "queryArc(0, Fraction(tempo === 100 ? '10/3' : '4'))",
-        );
-        assert_ne!(exact, CONVERTER);
-        let mut baseline = std::collections::BTreeMap::new();
-        for (name, source, events) in [
-            ("control", include_str!("../../tests/issue-33/one-note.js"), 1),
-            ("demo", demo, 124),
-            ("fraction", demo, 0),
-            ("exact", demo, 124),
-        ] {
-            for tempo in [120, 100] {
-                let src = source.replace("const tempo = 120", &format!("const tempo = {tempo}"));
-                let converter = match name {
-                    "fraction" => "return Fraction(durationSec / ((60 / tempo) * 4)).toString();",
-                    "exact" => &exact,
-                    _ => CONVERTER,
-                };
-                let program = format!("{GUEST_LIB}\n{src}\n{converter}");
-                let runtime = Runtime::make().limits(guest_limits());
-                let start = Instant::now();
-                let compiled = runtime.compile(&program).unwrap_or_else(|_| panic!("compile {name}"));
-                let compile = start.elapsed();
-                let before = sched();
-                let start = Instant::now();
-                let outcome = runtime.execute(&compiled);
-                let elapsed = start.elapsed();
-                let cpu_wait_ms = before.zip(sched()).map(|((a, b), (c, d))| {
-                    (c.saturating_sub(a) / 1_000_000, d.saturating_sub(b) / 1_000_000)
-                });
-                eprintln!("{name} tempo={tempo} compile={compile:?} execute={elapsed:?} cpu_wait_ms={cpu_wait_ms:?}");
-                match outcome.json() {
-                    Ok(value) if name == "fraction" => eprintln!("cycles={value}"),
-                    Ok(song) => {
-                        assert_eq!(song["tempo"], tempo);
-                        let pcm = crate::engine::render_song(&song).unwrap().pcm;
-                        let mut hash = blake3::Hasher::new();
-                        for sample in pcm {
-                            hash.update(&sample.to_le_bytes());
-                        }
-                        let digest = hash.finalize();
-                        eprintln!("events={} pcm={digest}", song["events"].as_array().unwrap().len());
-                        if name == "demo" {
-                            baseline.insert(tempo, (song.clone(), digest));
-                        } else if name == "exact" && let Some((original, pcm)) = baseline.get(&tempo) {
-                            assert_eq!(&song, original);
-                            assert_eq!(&digest, pcm);
-                        }
-                        if tempo == 120 { assert_eq!(song["events"].as_array().unwrap().len(), events); }
-                    }
-                    Err(d) => {
-                        eprintln!("{}: {}", d.kind, d.message_lossy());
-                        failed = true;
-                    }
-                }
-            }
-        }
-        assert!(!failed, "guest profiling encountered an execution error");
-    }
-
-    #[test]
     fn syntax_error_maps_to_user_line_and_kind() {
-        let src = "const title = 'x'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\nthis is not valid\n";
-        let err = compile_song_detailed(src).unwrap_err();
+        let src = "const proj = daw.project({ title: 'x', tempo: 120, bars: 1 })\nthis is not valid\n";
+        let err = compile_ir_detailed(src).unwrap_err();
         assert_eq!(err.kind, "ParseError");
-        assert_eq!(err.location.map(|(l, _)| l), Some(5));
-        assert!(!err.message.contains("<program>:780"));
-        assert!(err.message.contains("song.js:5:"));
-    }
-
-    #[test]
-    fn collision_error_has_rename_hint() {
-        let src = "const title = 'T'\nconst tempo = 120\nconst durationSec = 1\nconst signal = 1\nconst tracks = []\n";
-        let err = compile_song_detailed(src).unwrap_err();
-        assert_eq!(err.kind, "ParseError");
-        assert!(err.message.contains("has already been declared"));
-        assert!(err.message.contains("rename the variable"));
+        assert_eq!(err.location.map(|(l, _)| l), Some(2));
+        assert!(err.message.contains("song.js:2:"));
     }
 
     #[test]
@@ -408,12 +273,6 @@ proj.automate('bass.cutoff', [{ bar: 1, val: 3000, curve: 'exp' }])
     }
 
     #[test]
-    fn v2_detection_ignores_comment_only_call() {
-        assert!(!is_v2_source("// example: daw.project({})\nconst x = 1"));
-        assert!(is_v2_source("// @hemiola 2\nconst x = 1"));
-    }
-
-    #[test]
     fn v2_compile_error_maps_user_line() {
         let src = "// @hemiola 2\nconst proj = daw.project({ title: 'T', tempo: 120, bars: 1 })\nthis is broken\n";
         let err = compile_ir_detailed(src).unwrap_err();
@@ -443,11 +302,34 @@ proj.automate('bass.cutoff', [{ bar: 1, val: 3000, curve: 'exp' }])
 
     #[test]
     fn runtime_error_maps_to_user_line_and_kind() {
-        let src = "const title = 'x'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\nthrow new Error('boom-check')\n";
+        let src = "const proj = daw.project({ title: 'x', tempo: 120, bars: 1 })\nthrow new Error('boom-check')\n";
         let err = compile_song_detailed(src).unwrap_err();
         assert_eq!(err.kind, "ExecutionFailure");
-        assert_eq!(err.location.map(|(l, _)| l), Some(5));
+        assert_eq!(err.location.map(|(l, _)| l), Some(2));
         assert!(err.message.contains("boom-check"));
-        assert!(err.message.contains("song.js:5:"));
+        assert!(err.message.contains("song.js:2:"));
+    }
+
+    #[test]
+    fn dsl_native_pattern_preserves_seed_in_hmp2_bytes() {
+        let src = r#"
+const proj = daw.project({ title: 'Seed E2E', tempo: 120, bars: 1 })
+proj.channel('hat', { preset: 'hat', gainDb: -3 })
+const pat = proj.pattern('hats', { bars: 1 }).native({
+  kind: 'seq',
+  items: [
+    { kind: 'atom', ch: 'hat', vel: 0.8, seed: 4242 },
+    { kind: 'rest' }
+  ]
+})
+proj.clip(pat, { bar: 0 })
+"#;
+        let ir = compile_ir_detailed(src).unwrap();
+        assert_eq!(ir["patterns"]["hats"]["notes"][0]["seed"], 4242);
+        let packed = crate::render_plan::pack_project(&ir).unwrap();
+        // HMP2 layout: header (32) + channel (64 * 1) + fx (64) = 160; event seed at +20.
+        let ev_off = 32 + 64 + 64;
+        let seed = u32::from_le_bytes(packed[ev_off + 20..ev_off + 24].try_into().unwrap());
+        assert_eq!(seed, 4242);
     }
 }

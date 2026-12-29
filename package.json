@@ -3,13 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "serve": "rust/target/release/hem serve",
     "render": "rust/target/release/hem render",
-    "test": "bun test ./tests/studio.mjs && bun tests/e2e.mjs",
+    "test": "bun tests/daw-dsl.mjs && bun tests/cli.mjs",
     "test:cli": "bun tests/cli.mjs",
     "test:daemon": "bun tests/daemon-mcp.mjs",
-    "test:rust": "bun tests/rust-host.mjs",
-    "build:converter": "bun scripts/build-converter.mjs"
+    "test:rust": "bun tests/rust-host.mjs"
   },
   "packageManager": "bun@1.5.0"
 }

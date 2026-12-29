@@ -23,7 +23,17 @@ fn validate(source: &str, strict: bool) -> Result<Value, String> {
     if strict && caps["ignored"].as_array().is_some_and(|v| !v.is_empty()) {
         return Err(format!("Unsupported controls: {}", caps["ignored"]));
     }
-    Ok(json!({"ok":true,"format":if ir.is_some(){"v2"}else{"v1"},"capabilities":caps}))
+    let mut out = json!({"ok":true,"format":"v2","capabilities":caps});
+    if let Some(ref ir_val) = ir {
+        let warns: Vec<Value> = crate::ir::warnings(ir_val)
+            .into_iter()
+            .map(|i| json!({"kind": "Warning", "path": i.path, "message": i.message}))
+            .collect();
+        if !warns.is_empty() {
+            out["warnings"] = json!(warns);
+        }
+    }
+    Ok(out)
 }
 
 pub fn local(name: &str, args: &Value) -> Option<Result<Value, String>> {

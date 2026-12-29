@@ -1,5 +1,5 @@
-//! hem — native Hemiola CLI: Rust PsychoScript VM + native Blood engine,
-//! with guide/analyze/scaffold/serve, warm daemon sessions and MCP stdio server.
+//! hem — headless Hemiola CLI: Rust PsychoScript/ProjectIR host + Blood DSP engine,
+//! with guide/analyze/scaffold, warm daemon sessions and MCP stdio server.
 
 use std::env;
 use std::fs;
@@ -10,10 +10,10 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-use hemiola::{analyze, daemon, engine, guide, ir, mcp, render_plan, serve, song};
+use hemiola::{analyze, daemon, engine, guide, ir, mcp, render_plan, song};
 
 fn has_repo_marker(p: &Path) -> bool {
-    p.join("runtime/examples/demo-song.js").is_file() && p.join("web/index.html").is_file()
+    p.join("examples/v2-headless.js").is_file() && p.join("shared/daw.js").is_file()
 }
 
 fn repo_root() -> PathBuf {
@@ -51,7 +51,7 @@ fn abs_path(p: &Path) -> PathBuf {
 }
 
 fn demo_path() -> PathBuf {
-    repo_root().join("runtime/examples/demo-song.js")
+    repo_root().join("examples/v2-headless.js")
 }
 
 fn read_source(path: &str) -> Result<String, String> {
@@ -206,9 +206,33 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let source = read_source(&src)?;
     let t0 = Instant::now();
     check_output(&src, &out_path)?;
-    let (song, project) = song::compile_for_render(&source).map_err(|e| format!("{}: {}", e.kind, e.message))?;
+    let (song, project) = match song::compile_for_render(&source) {
+        Ok(v) => v,
+        Err(e) => {
+            if !quiet {
+                print_json(&json!({"ok": false, "errors": [compile_error_json(&e)]}));
+                return Err(String::new());
+            }
+            return Err(format!("{}: {}", e.kind, e.message));
+        }
+    };
     let capabilities = project.as_ref().map(|(ir, _)| render_plan::capabilities(ir)).unwrap_or(Value::Null);
-    enforce_strict(&capabilities, strict)?;
+    if let Err(e) = enforce_strict(&capabilities, strict) {
+        if !quiet {
+            print_json(&json!({"ok": false, "capabilities": capabilities, "errors": [{"kind": "RenderPlanError", "message": e}]}));
+            return Err(String::new());
+        }
+        return Err(e);
+    }
+    let warnings: Vec<Value> = project
+        .as_ref()
+        .map(|(ir, _)| {
+            ir::warnings(ir)
+                .into_iter()
+                .map(|i| json!({"kind": "Warning", "path": i.path, "message": i.message}))
+                .collect()
+        })
+        .unwrap_or_default();
     let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let v2 = project.is_some();
     let rendered = match project {
@@ -242,7 +266,8 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
                 seen.into_keys().collect()
             })
             .unwrap_or_default();
-        let report = json!({
+        let mut report = json!({
+            "ok": true,
             "title": song["title"],
             "tempo": song["tempo"],
             "durationSec": song["durationSec"],
@@ -264,6 +289,9 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
             "wav": out_abs.display().to_string(),
             "wavBytes": fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0),
         });
+        if !warnings.is_empty() {
+            report["warnings"] = json!(warnings);
+        }
         print_json(&report);
     }
     Ok(())
@@ -280,8 +308,9 @@ fn cmd_doctor() -> Result<(), String> {
     let engine_lib = if cfg!(target_os = "macos") { "libhem_engine.dylib" } else { "libhem_engine.so" };
     let files = json!({
         "engine": Path::new(env!("CARGO_MANIFEST_DIR")).join("target/engine-native").join(engine_lib).is_file(),
-        "browserBundle": root.join("runtime/song-runtime.js").is_file(),
-        "frontend": root.join("web/index.html").is_file(),
+        "dawLib": root.join("shared/daw.js").is_file(),
+        "dawGuest": root.join("rust/guest/daw-guest.js").is_file(),
+        "demo": root.join("examples/v2-headless.js").is_file(),
     });
     let ok = files.as_object().map(|m| m.values().all(|v| v.as_bool() == Some(true))).unwrap_or(false);
     print_json(&json!({
@@ -322,27 +351,6 @@ fn cmd_describe(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn v1_summary(song: &Value) -> Value {
-    let events = song["events"].as_array().cloned().unwrap_or_default();
-    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-    for ev in &events {
-        let track = ev.get("track").and_then(Value::as_str).unwrap_or("track");
-        *counts.entry(track.to_string()).or_default() += 1;
-    }
-    let mut tracks = serde_json::Map::new();
-    for (k, v) in counts {
-        tracks.insert(k, json!(v));
-    }
-    json!({
-        "format": "v1",
-        "title": song["title"],
-        "tempo": song["tempo"],
-        "durationSec": song["durationSec"],
-        "events": events.len(),
-        "tracks": tracks,
-    })
-}
-
 fn compile_error_json(e: &song::CompileError) -> Value {
     let location = match e.location {
         Some((line, column)) => json!({"line": line, "column": column}),
@@ -354,18 +362,13 @@ fn compile_error_json(e: &song::CompileError) -> Value {
 fn cmd_plan(args: &[String]) -> Result<(), String> {
     let (file, strict) = project_args(args)?;
     let source = read_source(file)?;
-    if song::is_v2_source(&source) {
-        let ir_value = song::compile_ir_detailed(&source).map_err(|e| format!("{}: {}", e.kind, e.message))?;
-        let mut plan = ir::plan_summary(&ir_value)
-            .map_err(|issues| issues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
-        plan["capabilities"] = render_plan::capabilities(&ir_value);
-        enforce_strict(&plan["capabilities"], strict)?;
-        render_plan::pack_project(&ir_value)?;
-        print_json(&plan);
-    } else {
-        let compiled = song::compile_song(&source)?;
-        print_json(&v1_summary(&compiled));
-    }
+    let ir_value = song::compile_ir_detailed(&source).map_err(|e| format!("{}: {}", e.kind, e.message))?;
+    let mut plan = ir::plan_summary(&ir_value)
+        .map_err(|issues| issues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
+    plan["capabilities"] = render_plan::capabilities(&ir_value);
+    enforce_strict(&plan["capabilities"], strict)?;
+    render_plan::pack_project(&ir_value)?;
+    print_json(&plan);
     Ok(())
 }
 
@@ -378,52 +381,33 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
             return Err(String::new());
         }
     };
-    if song::is_v2_source(&source) {
-        let raw = match song::compile_project_ir(&source) {
-            Ok(v) => v,
-            Err(e) => {
-                print_json(&json!({"ok": false, "format": "v2", "errors": [compile_error_json(&e)]}));
-                return Err(String::new());
-            }
-        };
-        match ir::validate(&raw) {
-            Ok(()) => {
-                let summary = ir::plan_summary(&raw)
-                    .map_err(|issues| issues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
-                let capabilities = render_plan::capabilities(&raw);
-                if let Err(message) = enforce_strict(&capabilities, strict).and_then(|_| render_plan::pack_project(&raw).map(|_| ())) {
-                    print_json(&json!({"ok":false,"format":"v2","capabilities":capabilities,"errors":[{"kind":"RenderPlanError","message":message}]}));
-                    return Err(String::new());
-                }
-                let mut out = json!({"ok": true, "format": "v2", "capabilities":capabilities});
-                if let (Some(dst), Some(src)) = (out.as_object_mut(), summary.as_object()) {
-                    for (k, v) in src { dst.insert(k.clone(), v.clone()); }
-                }
-                print_json(&out);
-                Ok(())
-            }
-            Err(issues) => {
-                let errors: Vec<Value> = issues.iter().map(|i| json!({"kind": "ValidationError", "path": i.path, "message": i.message})).collect();
-                print_json(&json!({"ok": false, "format": "v2", "errors": errors}));
-                Err(String::new())
-            }
+    let raw = match song::compile_ir_detailed(&source) {
+        Ok(v) => v,
+        Err(e) => {
+            print_json(&json!({"ok": false, "format": "v2", "errors": [compile_error_json(&e)]}));
+            return Err(String::new());
         }
-    } else {
-        match song::compile_song_detailed(&source) {
-            Ok(compiled) => {
-                let mut summary = v1_summary(&compiled);
-                if let Some(obj) = summary.as_object_mut() {
-                    obj.insert("ok".into(), json!(true));
-                }
-                print_json(&summary);
-                Ok(())
-            }
-            Err(e) => {
-                print_json(&json!({"ok": false, "format": "v1", "errors": [compile_error_json(&e)]}));
-                Err(String::new())
-            }
-        }
+    };
+    let summary = ir::plan_summary(&raw)
+        .map_err(|issues| issues.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
+    let capabilities = render_plan::capabilities(&raw);
+    if let Err(message) = enforce_strict(&capabilities, strict).and_then(|_| render_plan::pack_project(&raw).map(|_| ())) {
+        print_json(&json!({"ok":false,"format":"v2","capabilities":capabilities,"errors":[{"kind":"RenderPlanError","message":message}]}));
+        return Err(String::new());
     }
+    let mut out = json!({"ok": true, "format": "v2", "capabilities":capabilities});
+    let warns: Vec<Value> = ir::warnings(&raw)
+        .into_iter()
+        .map(|i| json!({"kind": "Warning", "path": i.path, "message": i.message}))
+        .collect();
+    if !warns.is_empty() {
+        out["warnings"] = json!(warns);
+    }
+    if let (Some(dst), Some(src)) = (out.as_object_mut(), summary.as_object()) {
+        for (k, v) in src { dst.insert(k.clone(), v.clone()); }
+    }
+    print_json(&out);
+    Ok(())
 }
 
 fn cmd_analyze(args: &[String]) -> Result<(), String> {
@@ -446,15 +430,6 @@ fn cmd_scaffold(args: &[String]) -> Result<(), String> {
     fs::write(&p, content).map_err(|e| format!("write {}: {e}", p.display()))?;
     println!("{}", fs::canonicalize(&p).unwrap_or(p).display());
     Ok(())
-}
-
-fn cmd_serve(args: &[String]) -> Result<(), String> {
-    let port: u16 = args
-        .first()
-        .map(|s| s.parse().map_err(|_| format!("invalid port: {s}")))
-        .transpose()?
-        .unwrap_or(8140);
-    serve::serve_http(port, &repo_root())
 }
 
 fn cmd_daemon(args: &[String]) -> Result<(), String> {
@@ -634,17 +609,16 @@ fn cmd_mcp() -> Result<(), String> {
 
 fn help() {
     println!(
-        "hem — Hemiola native Rust host\n\n\
-  hem events <song.js> [--format summary|json]\n\
+        "hem — Hemiola headless Rust host\n\n\
+  hem events <project.js> [--format summary|json]\n\
   hem pack <project.js> -o <file.hmp2> [--strict]\n\
-  hem plan <song.js> [--strict]\n\
-  hem check <song.js> [--strict]\n\
-  hem render <song.js> [-o out.wav] [--json song.json] [--stem N] [--strict] [--allow-silence] [--quiet]\n\
+  hem plan <project.js> [--strict]\n\
+  hem check <project.js> [--strict]\n\
+  hem render <project.js> [-o out.wav] [--json song.json] [--stem N] [--strict] [--allow-silence] [--quiet]\n\
   hem analyze <file.wav>\n\
   hem scaffold <out.js>\n\
   hem guide [topic]\n\
   hem describe <command|topic>\n\
-  hem serve [port]\n\
   hem doctor\n\
   hem version\n\
   hem update [--check | --rollback | --local]\n\
@@ -652,7 +626,7 @@ fn help() {
   hem daemon start|stop|status\n\
   hem session list|status|source|reset|events|script|render|snapshot [--name N]\n\
   hem mcp\n\n\
-Engine: psychoScript Rust crate + Strudel guest -> Blood native engine (pkg/audio, 48 kHz) -> WAV"
+Engine: ProjectIR + nativePatternVersion: 1 (Rust) -> Blood native engine (HMP2, pkg/audio, 48 kHz) -> WAV"
     );
 }
 
@@ -685,7 +659,6 @@ fn run() -> Result<(), String> {
         "scaffold" => cmd_scaffold(rest),
         "guide" => cmd_guide(rest),
         "describe" => cmd_describe(rest),
-        "serve" => cmd_serve(rest),
         "daemon" => cmd_daemon(rest),
         "session" => cmd_session(rest),
         "mcp" => cmd_mcp(),

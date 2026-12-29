@@ -14,38 +14,31 @@ const TOPIC_ORDER: [&str; 9] = [
 
 const GUIDE_START: &str = r##"# Hemiola — start
 
-Hemiola turns a PsychoScript song script (Strudel patterns + mini-notation) into timed events and renders them through the Blood pkg/audio engine at 48 kHz.
+Hemiola is a headless music engine: ProjectIR + nativePatternVersion: 1 (Rust) rendered by the Blood DSP engine (HMP2 v1/v2, 48 kHz). No browser frontend or legacy Strudel v1 engine is used.
 
 ## 60-second workflow
 1. hem doctor
-2. hem scaffold songs/my-track.js        # copies the demo song
+2. hem scaffold songs/my-track.js        # copies the native project example
 3. edit songs/my-track.js
-4. hem events songs/my-track.js          # check title/tempo/tracks/event counts
+4. hem check songs/my-track.js --strict  # errors + warnings (unused patterns, beat >= bars*4)
 5. hem render songs/my-track.js -o out/my-track.wav
-6. hem analyze out/my-track.wav          # peakDb/rmsDb/duration/silentPct
-7. hem serve 8140                        # workspace: http://127.0.0.1:8140/ or /?song=songs/my-track.js
+6. hem analyze out/my-track.wav          # loudness, true peak, crest, clipping, correlation
 
 The native Rust host runs without a JavaScript runtime installed.
 
-## Song contract (required top-level consts)
-const title = 'My Track'
-const tempo = 120
-const durationSec = 8
-const tracks = [
-  { name: 'kick', timbre: 2, gain: 0.95, pat: s("bd ~ bd ~ bd ~ bd ~") },
-  { name: 'bass', timbre: 1, gain: 0.55, pat: note("c2 c2 g2 c2") },
-]
+## Project contract (ProjectIR v1 / nativePatternVersion: 1)
+const proj = daw.project({ title: 'My Track', tempo: 120, bars: 4 })
+proj.channel('kick', { preset: 'kick', gainDb: -3 })
+proj.channel('bass', { preset: 'sub_bass', gainDb: -6 })
+proj.pattern('beat', { bars: 1 }).steps('kick', 'x...x...x...x...')
+proj.clip('beat', { bar: 0, repeat: 4 })
 
-timbre: 0 = FM/sine lead, 1 = pluck/bass, 2 = kick, 3 = hat.
-One Strudel cycle = 4 beats (cycles = durationSec * tempo / 240).
-Valid values: note names (c4, eb2, f#3), MIDI numbers, rest tokens (~ or -).
+Use instrument_list / instrument_describe (MCP) to discover all 16 base synths, 96 variations and 7 acoustic instruments.
 
 ## Learn more
 hem guide scripting | mini | patterns | cli | daemon | mcp | troubleshooting | examples
-hem describe render   (or events, session, song_script, ...)
-More docs: skills/hemiola/SKILL.md, skills/hemiola/references/scripting.md
-
-Use the native hem binary for the CLI, daemon, MCP and Studio server."##;
+hem describe render   (or check, plan, session, song_script, ...)
+More docs: skills/hemiola/SKILL.md, docs/native-patterns.md, docs/PROJECT_IR_V1.md"##;
 
 const GUIDE_SCRIPTING: &str = r##"# Scripting contract
 
@@ -248,16 +241,12 @@ Typical agent loop via MCP:
 
 const GUIDE_TROUBLESHOOTING: &str = r##"# Troubleshooting
 
-- Script error: check error.kind/message/location; in daemon mode the session is unchanged (rolledBack:true). Run hem events file.js to see errors locally, or hem doctor.
-- Silent or weak WAV: verify timbre (0..3), gain > 0, valid note names, events inside durationSec; check hem analyze silentPct/peakDb.
-- "engine: js fallback" in browser: engine.wasm missing/failed; rebuild in engine/ (blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm).
-- Runtime offline in browser: /runtime/song-runtime.js missing; rebuild with bun build src/browser-entry.js --bundle --target browser --format iife --outfile song-runtime.js.
+- Validation / compile error: run `hem check project.js --strict` to get structured JSON errors and warnings (unused patterns, notes with `beat >= bars * 4`, HMP2 gain > 1.25).
+- Failed `session script` in daemon mode leaves the session unchanged (`rolledBack: true`).
 - Sample rate errors: engine requires 48000 Hz.
-- CLI not found: build with cargo build --release --locked --manifest-path rust/Cargo.toml and put rust/target/release on PATH.
-- Daemon stale/socket: hem daemon status; hem daemon stop; retry.
-- Browser audio does not start: click Play (audio context requires user gesture).
-- Workspace shows demo instead of your song: open http://127.0.0.1:8140/?song=songs/<name>.js (script must be in the repo songs/ folder), or paste it into the editor.
-- "Identifier 'x' has already been declared": rename x; it likely clashes with a Strudel export in the guest scope (e.g. signal)."##;
+- CLI not found: build with `PATH="$HOME/.blood/toolchains/v0.0.23:$PATH" cargo build --release --locked --manifest-path rust/Cargo.toml`.
+- Daemon stale/socket: `hem daemon status`; `hem daemon stop`; retry.
+- Silent WAV: verify at least one pattern is clipped into `playlist`, channels are not muted, and notes fall inside `[0, bars * 4)`."##;
 
 const GUIDE_EXAMPLES: &str = r##"# Example song (runtime/examples/demo-song.js)
 
