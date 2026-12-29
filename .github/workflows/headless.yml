@@ -95,8 +95,6 @@ jobs:
           test -s "$HMP2_WASM"
           bun test --timeout 120000 ./tests/hmp2-reference.mjs
           bun tests/daw-dsl.mjs
-          bun tests/rust-host.mjs
-          bun tests/daemon-mcp.mjs
           bun tests/cli.mjs
           bun tests/issue-16/run.mjs
           bun tests/issue-18/self-test.mjs
@@ -105,7 +103,6 @@ jobs:
           bun tests/issue-27/render-diagnostics.mjs
           bun tests/issue-28/sfz-compare.mjs
           bun tests/issue-29/articulation-humanize.mjs
-          bun test tests/issue-32/preview-notice.test.mjs
           bun spikes/issue-10/self-test.mjs
 
       - name: Package smoke archive

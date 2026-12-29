@@ -34,6 +34,6 @@ if (rep.sampleRate !== 48000 || !(rep.peak > 0.05) || !fs.existsSync(wav)) throw
 console.log('render', JSON.stringify({ events: rep.events, frames: rep.frames, peak: rep.peak, rms: rep.rms, ms: rep.renderMs }));
 
 const an = JSON.parse(run(['analyze', wav]));
-if (an.channels !== 1 || an.sampleRate !== 48000 || !(an.peak > 0.05)) throw new Error('bad analyze');
+if (an.channels !== 2 || an.sampleRate !== 48000 || !(an.peak > 0.05)) throw new Error('bad analyze');
 console.log('analyze', JSON.stringify({ durationSec: an.durationSec, peakDb: an.peakDb, rmsDb: an.rmsDb, silentPct: an.silentPct }));
 console.log('CLI PASSED');

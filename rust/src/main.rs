@@ -206,24 +206,10 @@ fn cmd_render(args: &[String]) -> Result<(), String> {
     let source = read_source(&src)?;
     let t0 = Instant::now();
     check_output(&src, &out_path)?;
-    let (song, project) = match song::compile_for_render(&source) {
-        Ok(v) => v,
-        Err(e) => {
-            if !quiet {
-                print_json(&json!({"ok": false, "errors": [compile_error_json(&e)]}));
-                return Err(String::new());
-            }
-            return Err(format!("{}: {}", e.kind, e.message));
-        }
-    };
+    let (song, project) = song::compile_for_render(&source)
+        .map_err(|e| format!("{}: {}", e.kind, e.message))?;
     let capabilities = project.as_ref().map(|(ir, _)| render_plan::capabilities(ir)).unwrap_or(Value::Null);
-    if let Err(e) = enforce_strict(&capabilities, strict) {
-        if !quiet {
-            print_json(&json!({"ok": false, "capabilities": capabilities, "errors": [{"kind": "RenderPlanError", "message": e}]}));
-            return Err(String::new());
-        }
-        return Err(e);
-    }
+    enforce_strict(&capabilities, strict)?;
     let warnings: Vec<Value> = project
         .as_ref()
         .map(|(ir, _)| {
