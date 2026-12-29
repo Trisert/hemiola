@@ -24,6 +24,7 @@ for guest in daw strudel; do
     sed 's/for (i = 1, j = 1;i < descriptions.length;/i = 1; for (j = 1;i < descriptions.length;/' \
         "$root/rust/guest/$guest-guest.js" > "$guest.js"
 done
+printf '\nconst __sb_builtinArc = Pattern.prototype.queryArc;\n' >> strudel.js
 cat "$root/shared/daw.js" >> daw.js
 echo 'const daw = createDaw();' >> daw.js
 cp "$root/shared/daw.js" daw-only.js

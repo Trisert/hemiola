@@ -19,7 +19,7 @@ for (const [file,v2] of [['spikes/blood-host/stereo.js',true],['examples/v2-head
     ['tests/issue-40/fixtures/08-demo-120.js',false],['tests/issue-40/fixtures/09-demo-100.js',false]]) {
   const guest = text(`rust/guest/${v2?'daw':'strudel'}-guest.js`).replace(
     'for (i = 1, j = 1;i < descriptions.length;', 'i = 1; for (j = 1;i < descriptions.length;');
-  const program = [guest, ...(v2?[text('shared/daw.js'),'const daw = createDaw();']:[]),
+  const program = [guest, ...(v2?[text('shared/daw.js'),'const daw = createDaw();']:['const __sb_builtinArc = Pattern.prototype.queryArc;']),
     text(file), v2?'return daw.toIR();':text('rust/src/converter.js')].join('\n');
   const source = join(out,'program.js');
   writeFileSync(source,program);

@@ -32,7 +32,7 @@ const cases = readdirSync(join(root, fixtures)).filter(x => x.endsWith('.js')).s
 if (cases.length !== 9) throw Error('expected nine reference scripts');
 for (const name of cases) {
   const dir = mkdtempSync(join(tmpdir(), 'hem47-'));
-  const source = [guest, text(`${fixtures}/${name}`),
+  const source = [guest, 'const __sb_builtinArc = Pattern.prototype.queryArc;', text(`${fixtures}/${name}`),
     text('rust/src/converter.js')].join('\n');
   writeFileSync(join(dir, 'song.js'), source);
   const result = spawnSync(binary, ['song.js'], {
