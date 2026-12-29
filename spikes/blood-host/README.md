@@ -41,8 +41,45 @@ against #40. Each run gets a new directory so stale outputs cannot pass.
 
 The experiment limits duration to 12 seconds and event count to 1024.
 It retains the 8000 ms VM limit. It does not implement full validation of
-untrusted input, ProjectIR v2 scripting, stereo HMP2 packing, samples,
+untrusted input, samples,
 sessions, MCP, or production output management. The JS guest and converter
 use the #40 baseline with one compatibility edit in memory: move `i = 1`
 before the `for` loop in Strudel's parser because the pinned VM rejects
 the comma initializer. User scripts are untouched. #38 is a separate change.
+
+## Stereo probe (#48)
+
+The same binary accepts a v2 script returning ProjectIR v1. The driver
+assembles the v2 guest, `shared/daw.js`, `const daw = createDaw();`,
+the project script and `return daw.toIR();`. Blood expands clips, converts
+beats into sample positions, packs HMP2 **layout version 1**, then calls
+`render_project` for the stereo master. The three version numbers refer
+to different interfaces.
+
+`stereo.js` is the supported example. Use ordered, unmuted clips in 4/4
+with no swing, at most 64 clips, 64 repeats per clip, 16 channels and
+1024 expanded notes. Use `bell`, `fm_lead`, `pluck`, `kick`, `snare` or
+`hat`, with channel gain and pan. The probe supports velocity, accents,
+transpose, master gain, ceiling and `bypassComp`. Automation, sends, buses,
+custom channel parameters and HMP2 layout version 2 are outside this subset.
+This trusted-input experiment checks referenced patterns only and does
+not replace production validation.
+
+The outputs are `plan.hmp2`, `stereo.f32le` (48 kHz interleaved left/right)
+and binary BLAKE3 digests `plan.b3` and `stereo.b3`. Run in a new directory.
+The comparison uses Rust only to generate independent expectations. From
+the repository root, after building the Blood binary above, use a fresh
+Cargo target directory to avoid ambiguous library matches:
+
+```sh
+export CARGO_TARGET_DIR="$TMPDIR/oracle-target"
+cargo build --locked --release --lib --manifest-path rust/Cargo.toml
+d="$CARGO_TARGET_DIR/release/deps"
+export LD_LIBRARY_PATH="$PWD/rust/target/engine-native"
+rustc --edition 2024 -L dependency="$d" -L native="$LD_LIBRARY_PATH" \
+  --extern hemiola="$(ls "$d"/libhemiola-*.rlib)" \
+  --extern blake3="$(ls "$d"/libblake3-*.rlib)" \
+  --extern serde_json="$(ls "$d"/libserde_json-*.rlib)" \
+  spikes/blood-host/reference.rs -o "$TMPDIR/reference"
+node spikes/blood-host/stereo.mjs "$TMPDIR/build/hem-blood" "$TMPDIR/reference"
+```

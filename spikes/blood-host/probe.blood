@@ -28,5 +28,6 @@ fn run() -> u8 needs { ps.Host, ps.Secrets, ps.OsAbi, ps.CodeStore, std.sys.Cloc
     }
     let doc = try { std.json.Doc.parse(result.value_json)? } catch { _ => return 6u8 }
     try { std.sys.Stdio.write_out(result.value_json)? } catch { _ => return 4u8 }
+    if doc.root().get("irVersion") is .Some(_) { return engine.stereo(doc.root()) }
     engine.play(doc.root())
 }

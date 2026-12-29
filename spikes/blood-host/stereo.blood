@@ -1,0 +1,234 @@
+namespace engine
+
+// Only the canonical subset emitted by shared/daw.js. Reject extra fields
+// instead of silently ignoring routing, automation or sampler parameters.
+fn shape(n: std.json.DocNode, keys: [str]) -> bool {
+    if !n.is_object() { return false }
+    let it = n.fields()
+    while it.next(n) is .Some(f) {
+        let found = false
+        let j = 0u64
+        while j < keys.len() {
+            if f.key_eq(keys[j]) { found = true }
+            j += 1
+        }
+        if !found { return false }
+    }
+    true
+}
+
+fn empty_list(n: std.json.DocNode, key: str) -> bool {
+    let a = n.get(key) ?? return false
+    a.is_array() && a.len() == 0
+}
+
+fn db_amp(x: f64) -> f64 { std.f64.pow(10.0f64, x / 20.0f64) }
+
+fn voice_id(name: str) -> u32 {
+    if name == "bell" { return 0 }
+    if name == "fm_lead" { return 6 }
+    if name == "pluck" { return 8 }
+    if name == "kick" { return 10 }
+    if name == "snare" { return 11 }
+    if name == "hat" { return 13 }
+    255
+}
+
+fn channel_seed(id: str) -> u32 {
+    let h = 1u64
+    let i = 0u64
+    while i < id.len() {
+        h = (h * 31 + id.byte(i).to_u64()) % 2147483647u64
+        i += 1
+    }
+    h.to_u32()
+}
+
+// Stable insertion by frame. The probe limits expansion to 1024 records.
+fn insert_note(mut b: [u8], base: u64, count: u64, frame: u32, length: u32, freq: f32, gain: f32, ch: u32, seed: u32) {
+    let pos = base + count * 32
+    while pos > base && h2_u32(b, pos - 32) > frame {
+        let i = 0u64
+        while i < 32 {
+            b[pos + i] = b[pos - 32 + i]
+            i += 1
+        }
+        pos -= 32
+    }
+    ac_write_u32_le(mut b, pos, frame)
+    ac_write_u32_le(mut b, pos + 4, length)
+    ac_write_f32_le(mut b, pos + 8, freq)
+    ac_write_f32_le(mut b, pos + 12, gain)
+    ac_write_u32_le(mut b, pos + 16, 0xffff0000u32 | ch)
+    ac_write_u32_le(mut b, pos + 20, if seed == 0 { 1u32 } else { seed })
+}
+
+pub fn stereo(root: std.json.DocNode) -> u8 needs { std.sys.Fs } {
+    if !shape(root, ["irVersion","meta","mixer","channels","patterns","playlist","automation"]) ||
+        field(root,"irVersion",0.0) != 1.0 || !empty_list(root,"automation") { return 20 }
+    let meta = root.get("meta") ?? return 21u8
+    if !shape(meta, ["title","tempo","bars","durationSec","swing","timeSig"]) || field(meta,"swing",-1.0) != 0.0 { return 21 }
+    let sig = meta.get("timeSig") ?? return 21u8
+    if !sig.is_array() || sig.len() != 2 { return 21 }
+    let top = sig.at(0) ?? return 21u8
+    let bottom = sig.at(1) ?? return 21u8
+    if (top.as_u64() ?? 0u64) != 4 || (bottom.as_u64() ?? 0u64) != 4 { return 21 }
+    let tempo = field(meta,"tempo",0.0)
+    let seconds = field(meta,"durationSec",0.0)
+    if tempo < 20.0 || tempo > 400.0 || seconds < 0.001 || seconds > 12.0 { return 21 }
+    let frames = (seconds * 48000.0f64 + 0.5f64).to_u64()
+    let spb = 60.0f64 / tempo
+    let mixer = root.get("mixer") ?? return 22u8
+    if !shape(mixer, ["master","sends","buses"]) || !empty_list(mixer,"sends") || !empty_list(mixer,"buses") { return 22 }
+    let master = mixer.get("master") ?? return 22u8
+    if !shape(master, ["gainDb","ceilingDb","bypassComp"]) { return 22 }
+    let flags = 1u32
+    if master.get("bypassComp") is .Some(bp) {
+        let bypass = bp.as_bool() ?? return 22u8
+        if bypass { flags = 3u32 }
+    }
+    let mg = field(master,"gainDb",999.0)
+    let ceiling = field(master,"ceilingDb",999.0)
+    if mg < -96.0 || mg > 6.0 || ceiling < -6.0 || ceiling > 0.0 { return 22 }
+    let channels = root.get("channels") ?? return 23u8
+    if !channels.is_array() || channels.len() < 1 || channels.len() > 16 { return 23 }
+    let fx = 32u64 + channels.len() * 64
+    let base = fx + 64
+    let b: Vec<u8> = Vec.filled(base + 32768, 0u8)
+    ac_write_u32_le(mut b, 0, 0x32504D48u32)
+    ac_write_u32_le(mut b, 4, 1u32 | (flags << 16u32))
+    ac_write_u32_le(mut b, 12, frames.to_u32())
+    ac_write_u32_le(mut b, 16, 48000u32)
+    ac_write_u32_le(mut b, 20, channels.len().to_u32())
+    let ids: Vec<str> = Vec.new()
+    let seeds: Vec<u32> = Vec.filled(channels.len(), 0u32)
+    let ci = 0u64
+    while ci < channels.len() {
+        let c = channels.at(ci) ?? return 23u8
+        if !shape(c, ["id","synth","preset","gainDb","pan","sends"]) { return 23 }
+        let sends = c.get("sends") ?? return 23u8
+        if !sends.is_object() || sends.len() != 0 { return 23 }
+        let key = c.get("id") ?? return 23u8
+        let id = key.as_str() ?? return 23u8
+        if id.len() == 0 || id.len() > 128 { return 23 }
+        let j = 0u64
+        while j < ci {
+            if ids[j] == id { return 23 }
+            j += 1
+        }
+        ids.push(id.clone())
+        seeds[ci] = channel_seed(id)
+        if c.get("preset") is .Some(_) && c.get("synth") is .Some(_) { return 23 }
+        let voice = c.get("preset") ?? (c.get("synth") ?? return 23u8)
+        let preset = voice_id(voice.as_str() ?? "")
+        let pan = field(c,"pan",999.0)
+        let gain = field(c,"gainDb",999.0)
+        if preset == 255 || pan < -1.0 || pan > 1.0 || gain < -96.0 || gain > 6.0 { return 23 }
+        let off = 32u64 + ci * 64
+        ac_write_u32_le(mut b, off, preset)
+        ac_write_f32_le(mut b, off + 4, db_amp(gain).to_f32())
+        ac_write_f32_le(mut b, off + 8, pan.to_f32())
+        ac_write_f32_le(mut b, off + 12, 0.5)
+        ac_write_f32_le(mut b, off + 16, 0.5)
+        ac_write_f32_le(mut b, off + 20, 0.5)
+        ac_write_f32_le(mut b, off + 32, -1.0)
+        ci += 1
+    }
+    let cap = db_amp(ceiling)
+    let params: [f32; 16] = [2.0,0.4,0.0,1.0,375.0,0.35,1.0,0.0,0.5,0.5,0.0,1.0,
+        db_amp(mg).to_f32(),-12.0,3.0,if cap > 0.98 { 0.98f32 } else { cap.to_f32() }]
+    let k = 0u64
+    while k < 16 {
+        ac_write_f32_le(mut b, fx + k * 4, params[k])
+        k += 1
+    }
+    let patterns = root.get("patterns") ?? return 24u8
+    let clips = root.get("playlist") ?? return 24u8
+    if !patterns.is_object() || !clips.is_array() || clips.len() > 64 { return 24 }
+    let count = 0u64
+    let work = 0u64
+    let last = 0.0f64
+    let it = clips.elems()
+    while it.next(clips) is .Some(clip) {
+        if !shape(clip, ["pattern","bar","repeat","transpose","gainDb","mute"]) { return 24 }
+        let mute = clip.get("mute") ?? return 24u8
+        if mute.as_bool() ?? true { return 24 }
+        let bar = field(clip,"bar",-1.0)
+        let rep = clip.get("repeat") ?? return 24u8
+        let times = rep.as_u64() ?? 0u64
+        let tr = field(clip,"transpose",999.0)
+        let gain_db = field(clip,"gainDb",999.0)
+        if bar < last || bar > 256.0 || times < 1 || times > 64 || tr < -48.0 || tr > 48.0 || gain_db < -96.0 || gain_db > 6.0 { return 24 }
+        last = bar
+        let key = clip.get("pattern") ?? return 24u8
+        let pat = patterns.get(key.as_str() ?? "") ?? return 24u8
+        if !shape(pat, ["bars","notes"]) { return 24 }
+        let bars = field(pat,"bars",0.0)
+        let notes = pat.get("notes") ?? return 24u8
+        if bars < 1.0 || bars > 256.0 || !notes.is_array() || notes.len() > 1024 { return 24 }
+        work += times * notes.len()
+        if work > 1024 { return 24 }
+        let r = 0u64
+        while r < times {
+            let ni = notes.elems()
+            while ni.next(notes) is .Some(note) {
+                if !shape(note, ["ch","beat","dur","vel","midi","freq","accent"]) { return 25 }
+                let ch = note.get("ch") ?? return 25u8
+                let id = ch.as_str() ?? return 25u8
+                let idx = 0u64
+                while idx < ids.len() && ids[idx] != id { idx += 1 }
+                if idx == ids.len() { return 25 }
+                let beat = field(note,"beat",-1.0)
+                let dur = field(note,"dur",0.0)
+                let vel = field(note,"vel",-1.0)
+                if beat < 0.0 || beat > 1024.0 || dur <= 0.0 || dur > 1024.0 || vel < 0.0 || vel > 1.0 { return 25 }
+                let accent = note.get("accent") ?? return 25u8
+                let loud = accent.as_bool() ?? return 25u8
+                let gain = vel * db_amp(gain_db) * (if loud { 1.25f64 } else { 1.0f64 })
+                if gain > 1.25 { return 25 }
+                let midi = note.get("midi") ?? return 25u8
+                let freq = field(note,"freq",-1.0)
+                if !midi.is_null() {
+                    let m = midi.as_f64() ?? return 25u8
+                    if m < 0.0 || m > 127.0 { return 25 }
+                    freq = 440.0f64 * std.f64.pow(2.0f64, (m + tr - 69.0f64) / 12.0f64)
+                } else {
+                    freq *= std.f64.pow(2.0f64, tr / 12.0f64)
+                }
+                if freq < 0.0 || freq > 24000.0 { return 25 }
+                let start = (bar * 4.0f64 + r.to_f64() * bars * 4.0f64 + beat) * spb
+                if start < seconds && gain > 0.0 {
+                    let frame = std.f64.floor(start * 48000.0f64).to_u32()
+                    let length = std.f64.ceil(dur * spb * 48000.0f64).to_u32()
+                    if frame.to_u64() < frames {
+                        insert_note(mut b, base, count, frame, length, freq.to_f32(), gain.to_f32(), idx.to_u32(), seeds[idx])
+                        seeds[idx] += 1
+                        count += 1
+                    }
+                }
+            }
+            r += 1
+        }
+    }
+    let total = base + count * 32
+    ac_write_u32_le(mut b, 8, total.to_u32())
+    ac_write_u32_le(mut b, 24, count.to_u32())
+    let pcm: Vec<f32> = Vec.filled(frames * 2, 0.0f32)
+    if render_project(b[0..total], mut pcm, 48000u32, -1i32) != 0u32 { return 26 }
+    let raw: Vec<u8> = Vec.filled(pcm.len() * 4, 0u8)
+    let i = 0u64
+    while i < pcm.len() {
+        if !std.f32.is_finite(pcm[i]) { return 27 }
+        ac_write_f32_le(mut raw, i * 4, pcm[i])
+        i += 1
+    }
+    let plan_hash = std.hash.blake3(b[0..total])
+    let pcm_hash = std.hash.blake3(raw)
+    try {
+        std.sys.Fs.write("plan.b3", std.slice.to_vec(plan_hash))?
+        std.sys.Fs.write("stereo.b3", std.slice.to_vec(pcm_hash))?
+        std.sys.Fs.write("plan.hmp2", std.slice.to_vec(b[0..total]))?
+        std.sys.Fs.write("stereo.f32le", raw)?
+    } catch { _ => return 28u8 }
+    0u8
+}
