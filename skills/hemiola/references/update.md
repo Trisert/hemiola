@@ -15,6 +15,14 @@ Treat “Aggiorna Hemiola” as a request to update the existing installation an
 - MCP: use `engine_update_check {}`, then only on explicit request `engine_update {"action":"apply","confirm":true}` (or `"rollback"`). For a long build prefer the CLI if the MCP client has a short timeout. Never reissue a timed-out update blindly; inspect the installation first.
 - Older builds without these commands need a one-time bootstrap: build the current source checkout with `cargo build --release --locked` in `rust/`, and run the resulting `target/release/hem update`. Use the same binary to switch forward after rollback to an older host that lacks the updater.
 
+### Common blockers and automatic recovery
+
+- **Pinned Blood version mismatch** (e.g. `Hemiola requires pinned Blood 0.0.23, found: blood 0.0.25`): check `~/.blood/toolchains/v0.0.23`. If present, rerun with `PATH="$HOME/.blood/toolchains/v0.0.23:$PATH" hem update` without editing `rust/build.rs` or `engine/package.lock`.
+- **Dirty checkout or divergent `main`**: stop and report `git status -sb` + `git log -1 --oneline`; never auto-reset, stash or force-pull.
+- **Timed-out MCP/CLI update**: inspect `~/.local/share/hemiola/updater-state.json` and `~/.local/share/hemiola/updater.log` (and check running processes) before retrying.
+- **Stale daemon after switching**: verify with `hem daemon status` and `hem doctor`. The managed launcher selects its own socket; if an older daemon holds sessions you still need, export `song_source` first before switching/restarting. Never use global process kills.
+- **Pre-v0.2.0 skill/docs**: refresh the installed `skills/hemiola` folder from the updated build so subsequent sessions see only the headless native engine (`ProjectIR` + `nativePatternVersion: 1`).
+
 ## Rollback
 
 Run `hem update --rollback` in the original clone. This swaps the executable link with the recorded previous target, leaving Git history, songs, and running daemons intact. Point MCP at the restored launcher, or restore the original binary command **and socket** for a pre-updater installation. Restore the matching skill backup and verify again. History and logs: `~/.local/share/hemiola/{updater-state.json,updater.log}`. Builds are retained for recovery; do not remove a build used by a running daemon.
