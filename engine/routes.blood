@@ -67,11 +67,11 @@ pub fn routes_new(buf: [u8], ext: u64, channels: u64, buses: u64, delay_cutoff: 
             ch_dly_mix.push(0.3)
         } else {
             let p: u64 = ext + ci * 32u64
-            let bi_raw: u32 = mx_u32(buf, p)
+            let bi_raw: u32 = read_u32(buf, p)
             let bi_val: u32 = if bi_raw == 0xffffffffu32 || bi_raw.to_u64() >= n_bus { 0xffffffffu32 } else { bi_raw }
-            let dly_sec: f32 = mx_clamp(mx_f32(buf, p + 20u64), 0.0, 2.0)
-            let fb: f32 = mx_clamp(mx_f32(buf, p + 24u64), 0.0, 0.9)
-            let mix: f32 = mx_clamp(mx_f32(buf, p + 28u64), 0.0, 1.0)
+            let dly_sec: f32 = mx_clamp(read_f32(buf, p + 20u64), 0.0, 2.0)
+            let fb: f32 = mx_clamp(read_f32(buf, p + 24u64), 0.0, 0.9)
+            let mix: f32 = mx_clamp(read_f32(buf, p + 28u64), 0.0, 1.0)
             let dlen: u64 = 0u64
             if dly_sec > 0.0 && mix > 0.0 {
                 let ns: u64 = (dly_sec * 48000.0 + 0.5).to_u64()
@@ -127,17 +127,17 @@ pub fn routes_new(buf: [u8], ext: u64, channels: u64, buses: u64, delay_cutoff: 
         let bi: u64 = 0u64
         while bi < n_bus {
             let p: u64 = bus_base + bi * 32u64
-            let par_raw: u32 = mx_u32(buf, p)
+            let par_raw: u32 = read_u32(buf, p)
             let par_val: u32 = if par_raw == 0xffffffffu32 || par_raw.to_u64() <= bi || par_raw.to_u64() >= n_bus { 0xffffffffu32 } else { par_raw }
-            let flags: u32 = mx_u32(buf, p + 4u64)
-            let gain: f32 = mx_clamp(mx_f32(buf, p + 8u64), 0.0, 4.0)
-            let pan: f32 = mx_clamp(mx_f32(buf, p + 12u64), -1.0, 1.0)
+            let flags: u32 = read_u32(buf, p + 4u64)
+            let gain: f32 = mx_clamp(read_f32(buf, p + 8u64), 0.0, 4.0)
+            let pan: f32 = mx_clamp(read_f32(buf, p + 12u64), -1.0, 1.0)
             let gl: f32 = gain * (if pan > 0.0 { 1.0 - pan } else { 1.0 })
             let gr: f32 = gain * (if pan < 0.0 { 1.0 + pan } else { 1.0 })
-            let thr: f32 = mx_clamp(mx_f32(buf, p + 16u64), -60.0, 0.0)
-            let rat: f32 = mx_clamp(mx_f32(buf, p + 20u64), 1.0, 20.0)
+            let thr: f32 = mx_clamp(read_f32(buf, p + 16u64), -60.0, 0.0)
+            let rat: f32 = mx_clamp(read_f32(buf, p + 20u64), 1.0, 20.0)
             let slope: f32 = 1.0 - 1.0 / rat
-            let lp_hz: f32 = mx_f32(buf, p + 24u64)
+            let lp_hz: f32 = read_f32(buf, p + 24u64)
             let lp_on: bool = lp_hz == lp_hz && lp_hz > 0.0
             let a1: f32 = 1.0
             let a2: f32 = 0.0
@@ -149,7 +149,7 @@ pub fn routes_new(buf: [u8], ext: u64, channels: u64, buses: u64, delay_cutoff: 
                 a2 = g * a1
                 a3 = g * a2
             }
-            let dr: f32 = mx_clamp(mx_f32(buf, p + 28u64), 0.0, 1.0)
+            let dr: f32 = mx_clamp(read_f32(buf, p + 28u64), 0.0, 1.0)
             let drv_pre: f32 = 1.0 + 3.5 * dr
             let drv_norm: f32 = mx_tanh7(drv_pre)
             let drv_inv: f32 = if drv_norm > 1.0e-5 { 1.0 / drv_norm } else { 1.0 }

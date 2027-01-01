@@ -1,16 +1,6 @@
 namespace engine
 
 @budget(max_heap_allocs: 0)
-fn mx_u32(b: [u8], p: u64) -> u32 {
-    b[p].to_u32() | (b[p + 1u64].to_u32() << 8) | (b[p + 2u64].to_u32() << 16) | (b[p + 3u64].to_u32() << 24)
-}
-
-@budget(max_heap_allocs: 0)
-fn mx_f32(b: [u8], p: u64) -> f32 {
-    f32.from_bits(mx_u32(b, p))
-}
-
-@budget(max_heap_allocs: 0)
 fn mx_clamp(x: f32, lo: f32, hi: f32) -> f32 {
     if x != x { lo } else if x < lo { lo } else if x > hi { hi } else { x }
 }
@@ -166,12 +156,12 @@ pub struct HMix {
 
 pub fn mix_new(buf: [u8], fx_off: u64, channels: u64, ext: u64, buses: u64) -> HMix {
     let n_ch: u64 = if channels < 1u64 { 1u64 } else { channels }
-    let init_decay: f32 = mx_clamp(mx_f32(buf, fx_off), 0.2, 8.0)
-    let init_predelay_ms: f32 = mx_clamp(mx_f32(buf, fx_off + 8u64), 0.0, 150.0)
+    let init_decay: f32 = mx_clamp(read_f32(buf, fx_off), 0.2, 8.0)
+    let init_predelay_ms: f32 = mx_clamp(read_f32(buf, fx_off + 8u64), 0.0, 150.0)
     let pd_s: u64 = (init_predelay_ms * 48.0).to_u64()
     let rev_pre_samples: u64 = if pd_s > 7200u64 { 7200u64 } else { pd_s }
-    let init_dly_ms: f32 = mx_clamp(mx_f32(buf, fx_off + 16u64), 20.0, 1300.0)
-    let chorus_return: f32 = mx_clamp(mx_f32(buf, fx_off + 44u64), 0.0, 1.5)
+    let init_dly_ms: f32 = mx_clamp(read_f32(buf, fx_off + 16u64), 20.0, 1300.0)
+    let chorus_return: f32 = mx_clamp(read_f32(buf, fx_off + 44u64), 0.0, 1.5)
     let rev_g: Vec<f32> = Vec.filled(8u64, 0.0)
     let rk: f32 = -9.96578428 / (48000.0 * init_decay)
     rev_g[0u64] = mx_clamp(audio.fast_exp2(rk * 1117.0), 0.0, 0.995)
@@ -186,7 +176,7 @@ pub fn mix_new(buf: [u8], fx_off: u64, channels: u64, ext: u64, buses: u64) -> H
         left: 0.0,
         right: 0.0,
         channels: n_ch,
-        routes: routes_new(buf,ext,channels,buses,h2_f32(buf,fx_off+28)),
+        routes: routes_new(buf,ext,channels,buses,read_f32(buf,fx_off+28)),
         bus_l: 0.0,
         bus_r: 0.0,
         rev_in_l: 0.0,

@@ -2,16 +2,6 @@ namespace engine
 
 // HMP2 v1 decoder and block renderer. All offsets are derived from the fixed
 // section sizes; the input is never trusted until the complete preflight ends.
-fn h2_u16(b: [u8], p: u64) -> u32 {
-    b[p].to_u32() | (b[p + 1].to_u32() << 8)
-}
-
-fn h2_u32(b: [u8], p: u64) -> u32 {
-    b[p].to_u32() | (b[p + 1].to_u32() << 8) | (b[p + 2].to_u32() << 16) | (b[p + 3].to_u32() << 24)
-}
-
-fn h2_f32(b: [u8], p: u64) -> f32 { f32.from_bits(h2_u32(b, p)) }
-
 fn h2_zero(b: [u8], p: u64, n: u64) -> bool {
     let i: u64 = 0
     while i < n {
@@ -40,17 +30,17 @@ pub fn render_project(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32) ->
 @export("render_staged")
 pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mode: u32) -> u32 {
     if buf.len() < 32 || mode > 2u32 { return 2 }
-    let version: u32 = h2_u16(buf,4)
-    if h2_u32(buf, 0) != 0x32504D48u32 || (version != 1u32 && version != 2u32) { return 2 }
-    let flags: u32 = h2_u16(buf, 6)
+    let version: u32 = read_u16(buf,4)
+    if read_u32(buf, 0) != 0x32504D48u32 || (version != 1u32 && version != 2u32) { return 2 }
+    let flags: u32 = read_u16(buf, 6)
     if flags > 11u32 { return 8 }
-    let total: u64 = h2_u32(buf, 8).to_u64()
-    let frames: u64 = h2_u32(buf, 12).to_u64()
-    let sr: u32 = h2_u32(buf, 16)
-    let channels: u32 = h2_u16(buf, 20)
-    let reserved: u32 = h2_u16(buf, 22)
-    let ec: u64 = h2_u32(buf, 24).to_u64()
-    let ac: u64 = h2_u32(buf, 28).to_u64()
+    let total: u64 = read_u32(buf, 8).to_u64()
+    let frames: u64 = read_u32(buf, 12).to_u64()
+    let sr: u32 = read_u32(buf, 16)
+    let channels: u32 = read_u16(buf, 20)
+    let reserved: u32 = read_u16(buf, 22)
+    let ec: u64 = read_u32(buf, 24).to_u64()
+    let ac: u64 = read_u32(buf, 28).to_u64()
     if version == 1u32 && reserved != 0u32 { return 2 }
     let buses: u64 = reserved.to_u64()
     if buses > 128u64 { return 4 }
@@ -73,7 +63,7 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
         if end > buf.len() { return 8 }
         let count: u64 = 0
         for i in 0..channels.to_u64() {
-            let offset: u64 = h2_u32(buf,planes+i*4).to_u64()
+            let offset: u64 = read_u32(buf,planes+i*4).to_u64()
             if offset != 0u64 {
                 if offset != end { return 2 }
                 count += frames
@@ -83,7 +73,7 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
         if count == 0u64 || count > 32000000u64 { return 4 }
         if end > buf.len() { return 2 }
         for i in 0..count {
-            if !h2_between(h2_f32(buf,end-(i+1)*4),-128.0,128.0) { return 7 }
+            if !h2_between(read_f32(buf,end-(i+1)*4),-128.0,128.0) { return 7 }
         }
     }
     // Flag 8: channel-major table of 4096-frame pages. Zero means silence.
@@ -93,7 +83,7 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
         if end > buf.len() { return 8 }
         let payload: u64 = end
         for i in 0..(channels.to_u64()*pages) {
-            let offset: u64 = h2_u32(buf,planes+i*4).to_u64()
+            let offset: u64 = read_u32(buf,planes+i*4).to_u64()
             if offset != 0u64 {
                 // Back references must point at a previously validated page boundary.
                 if offset < payload || offset > end { return 2 }
@@ -103,7 +93,7 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
             }
         }
         for i in 0..((end-payload)/4u64) {
-            if !h2_between(h2_f32(buf,payload+i*4),-128.0,128.0) { return 7 }
+            if !h2_between(read_f32(buf,payload+i*4),-128.0,128.0) { return 7 }
         }
     }
     let expected: u64 = h2_align8(end)
@@ -114,27 +104,27 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
         let ci: u64 = 0
         while ci < channels.to_u64() {
             let p: u64 = ext + ci*32
-            let route: u32 = h2_u32(buf,p)
+            let route: u32 = read_u32(buf,p)
             if route != 0xffffffffu32 && route.to_u64() >= buses { return 7 }
             let j: u64 = 4
             while j <= 16 {
-                let a: f32 = h2_f32(buf,p+j)
+                let a: f32 = read_f32(buf,p+j)
                 let hi: f32 = if j == 12 { 1.0 } else { 5.0 }
                 if a != -1.0 && !h2_between(a,0.0,hi) { return 7 }
                 j += 4
             }
-            if !h2_between(h2_f32(buf,p+20),0.0,2.0) || !h2_between(h2_f32(buf,p+24),0.0,0.9) || !h2_between(h2_f32(buf,p+28),0.0,1.0) { return 7 }
+            if !h2_between(read_f32(buf,p+20),0.0,2.0) || !h2_between(read_f32(buf,p+24),0.0,0.9) || !h2_between(read_f32(buf,p+28),0.0,1.0) { return 7 }
             ci += 1
         }
         let bi: u64 = 0
         while bi < buses {
             let p: u64 = ext + (channels.to_u64()+bi)*32
-            let parent: u32 = h2_u32(buf,p)
+            let parent: u32 = read_u32(buf,p)
             if parent != 0xffffffffu32 && (parent.to_u64() <= bi || parent.to_u64() >= buses) { return 7 }
-            let fc: f32 = h2_f32(buf,p+24)
-            if h2_u32(buf,p+4)>1u32 || !h2_between(h2_f32(buf,p+8),0.0,4.0) || !h2_between(h2_f32(buf,p+12),-1.0,1.0) ||
-               !h2_between(h2_f32(buf,p+16),-60.0,0.0) || !h2_between(h2_f32(buf,p+20),1.0,20.0) ||
-               (fc != 0.0 && !h2_between(fc,20.0,20000.0)) || !h2_between(h2_f32(buf,p+28),0.0,1.0) { return 7 }
+            let fc: f32 = read_f32(buf,p+24)
+            if read_u32(buf,p+4)>1u32 || !h2_between(read_f32(buf,p+8),0.0,4.0) || !h2_between(read_f32(buf,p+12),-1.0,1.0) ||
+               !h2_between(read_f32(buf,p+16),-60.0,0.0) || !h2_between(read_f32(buf,p+20),1.0,20.0) ||
+               (fc != 0.0 && !h2_between(fc,20.0,20000.0)) || !h2_between(read_f32(buf,p+28),0.0,1.0) { return 7 }
             bi += 1
         }
     }
@@ -142,47 +132,47 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
     let c: u32 = 0
     while c < channels {
         let p: u64 = ch_off + c.to_u64() * 64
-        let preset: u32 = h2_u16(buf, p)
-        let cf: u32 = h2_u16(buf, p + 2)
+        let preset: u32 = read_u16(buf, p)
+        let cf: u32 = read_u16(buf, p + 2)
         if preset > 15u32 { return 7 }
         if cf > 255u32 || cf & 48u32 == 48u32 { return 7 }
         if cf & 64u32 != 0u32 {
-            let key: u32 = h2_u16(buf,p+52)
-            if key == 0u32 || key > channels || key == c+1u32 || !h2_between(h2_f32(buf,p+56),0.000001,0.005) { return 7 }
+            let key: u32 = read_u16(buf,p+52)
+            if key == 0u32 || key > channels || key == c+1u32 || !h2_between(read_f32(buf,p+56),0.000001,0.005) { return 7 }
         } else if !h2_zero(buf,p+52,8) { return 7 }
         if cf & 128u32 != 0u32 {
-            if h2_u16(buf,p+60) < 10u32 || h2_u16(buf,p+60) > 20000u32 { return 7 }
+            if read_u16(buf,p+60) < 10u32 || read_u16(buf,p+60) > 20000u32 { return 7 }
         } else if !h2_zero(buf,p+60,4) { return 7 }
-        if !h2_between(h2_f32(buf,p+4),0.0,2.0) || !h2_between(h2_f32(buf,p+8),-1.0,1.0) ||
-           !h2_between(h2_f32(buf,p+12),0.0,1.0) || !h2_between(h2_f32(buf,p+16),0.0,1.0) ||
-           !h2_between(h2_f32(buf,p+20),0.0,1.0) || !h2_between(h2_f32(buf,p+24),0.0,1.0) ||
-           !h2_finite(h2_f32(buf,p+28)) || (h2_f32(buf,p+28) != 0.0 && !h2_between(h2_f32(buf,p+28),20.0,20000.0)) ||
-           !h2_finite(h2_f32(buf,p+32)) || (h2_f32(buf,p+32) != -1.0 && !h2_between(h2_f32(buf,p+32),0.0,1.0)) ||
-           !h2_between(h2_f32(buf,p+36),0.0,1.0) || !h2_between(h2_f32(buf,p+40),0.0,1.0) ||
-           !h2_between(h2_f32(buf,p+44),0.0,1.0) || !h2_between(h2_f32(buf,p+48),-24.0,24.0) { return 7 }
+        if !h2_between(read_f32(buf,p+4),0.0,2.0) || !h2_between(read_f32(buf,p+8),-1.0,1.0) ||
+           !h2_between(read_f32(buf,p+12),0.0,1.0) || !h2_between(read_f32(buf,p+16),0.0,1.0) ||
+           !h2_between(read_f32(buf,p+20),0.0,1.0) || !h2_between(read_f32(buf,p+24),0.0,1.0) ||
+           !h2_finite(read_f32(buf,p+28)) || (read_f32(buf,p+28) != 0.0 && !h2_between(read_f32(buf,p+28),20.0,20000.0)) ||
+           !h2_finite(read_f32(buf,p+32)) || (read_f32(buf,p+32) != -1.0 && !h2_between(read_f32(buf,p+32),0.0,1.0)) ||
+           !h2_between(read_f32(buf,p+36),0.0,1.0) || !h2_between(read_f32(buf,p+40),0.0,1.0) ||
+           !h2_between(read_f32(buf,p+44),0.0,1.0) || !h2_between(read_f32(buf,p+48),-24.0,24.0) { return 7 }
         c += 1
     }
     // FX config validation.
     let f: u64 = fx_off
-    if !h2_between(h2_f32(buf,f),0.2,8.0) || !h2_between(h2_f32(buf,f+4),0.0,1.0) ||
-       !h2_between(h2_f32(buf,f+8),0.0,150.0) || !h2_between(h2_f32(buf,f+12),0.0,1.5) ||
-       !h2_between(h2_f32(buf,f+16),20.0,1300.0) || !h2_between(h2_f32(buf,f+20),0.0,0.82) ||
-       !h2_between(h2_f32(buf,f+24),0.0,1.5) || (h2_u32(buf,f+28) != 0u32 && (ext == 0u64 || !h2_between(h2_f32(buf,f+28),20.0,20000.0))) ||
-       !h2_between(h2_f32(buf,f+32),0.05,8.0) || !h2_between(h2_f32(buf,f+36),0.0,2.0) ||
-       !h2_between(h2_f32(buf,f+40),0.0,1.0) || !h2_between(h2_f32(buf,f+44),0.0,1.5) ||
-       !h2_between(h2_f32(buf,f+48),0.0,2.0) || !h2_between(h2_f32(buf,f+52),-30.0,0.0) ||
-       !h2_between(h2_f32(buf,f+56),1.2,12.0) || !h2_between(h2_f32(buf,f+60),0.5,0.98) { return 7 }
+    if !h2_between(read_f32(buf,f),0.2,8.0) || !h2_between(read_f32(buf,f+4),0.0,1.0) ||
+       !h2_between(read_f32(buf,f+8),0.0,150.0) || !h2_between(read_f32(buf,f+12),0.0,1.5) ||
+       !h2_between(read_f32(buf,f+16),20.0,1300.0) || !h2_between(read_f32(buf,f+20),0.0,0.82) ||
+       !h2_between(read_f32(buf,f+24),0.0,1.5) || (read_u32(buf,f+28) != 0u32 && (ext == 0u64 || !h2_between(read_f32(buf,f+28),20.0,20000.0))) ||
+       !h2_between(read_f32(buf,f+32),0.05,8.0) || !h2_between(read_f32(buf,f+36),0.0,2.0) ||
+       !h2_between(read_f32(buf,f+40),0.0,1.0) || !h2_between(read_f32(buf,f+44),0.0,1.5) ||
+       !h2_between(read_f32(buf,f+48),0.0,2.0) || !h2_between(read_f32(buf,f+52),-30.0,0.0) ||
+       !h2_between(read_f32(buf,f+56),1.2,12.0) || !h2_between(read_f32(buf,f+60),0.5,0.98) { return 7 }
     // Event ranges, enum and ordering.
     let prev_frame: u32 = 0
     let ei: u64 = 0
     while ei < ec {
         let p: u64 = ev_off + ei * 32
-        let start: u32 = h2_u32(buf,p)
-        let length: u32 = h2_u32(buf,p+4)
-        let ch: u32 = h2_u16(buf,p+16)
-        let po: u32 = h2_u16(buf,p+18)
+        let start: u32 = read_u32(buf,p)
+        let length: u32 = read_u32(buf,p+4)
+        let ch: u32 = read_u16(buf,p+16)
+        let po: u32 = read_u16(buf,p+18)
         if start.to_u64() >= frames || length == 0u32 || ch >= channels || (po != 65535u32 && po > 15u32) ||
-           !h2_between(h2_f32(buf,p+8),0.0,24000.0) || !h2_between(h2_f32(buf,p+12),0.0,1.25) ||
+           !h2_between(read_f32(buf,p+8),0.0,24000.0) || !h2_between(read_f32(buf,p+12),0.0,1.25) ||
            !h2_zero(buf,p+24,8) { return 7 }
         if ei > 0u64 && start < prev_frame { return 6 }
         prev_frame = start
@@ -194,10 +184,10 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
     let ai: u64 = 0
     while ai < ac {
         let p: u64 = au_off + ai * 16
-        let frame: u32 = h2_u32(buf,p)
-        let ramp: u32 = h2_u32(buf,p+4)
-        let value: f32 = h2_f32(buf,p+8)
-        let target: u32 = h2_u16(buf,p+12)
+        let frame: u32 = read_u32(buf,p)
+        let ramp: u32 = read_u32(buf,p+4)
+        let value: f32 = read_f32(buf,p+8)
+        let target: u32 = read_u16(buf,p+12)
         let param: u32 = buf[p+14].to_u32()
         let curve: u32 = buf[p+15].to_u32()
         if frame.to_u64() >= frames || param > 18u32 || curve > 2u32 || !h2_finite(value) { return 7 }
@@ -258,7 +248,7 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
     let has_solo: bool = false
     let solo_scan: u32 = 0
     while solo_scan < channels {
-        let sf: u32 = h2_u16(buf,ch_off+solo_scan.to_u64()*64+2)
+        let sf: u32 = read_u16(buf,ch_off+solo_scan.to_u64()*64+2)
         if sf & 2u32 != 0u32 { has_solo = true }
         solo_scan += 1
     }
@@ -275,11 +265,11 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
             mixer.routes.begin()
             let ci: u32 = 0
             while ci < channels { key_prev[ci.to_u64()] = chan_sample[ci.to_u64()]; chan_sample[ci.to_u64()] = 0.0; ci += 1 }
-            while event_cursor < ec && h2_u32(buf,ev_off+event_cursor*32).to_u64() == frame {
+            while event_cursor < ec && read_u32(buf,ev_off+event_cursor*32).to_u64() == frame {
                 let ep: u64 = ev_off + event_cursor * 32
-                let ch: u32 = h2_u16(buf,ep+16)
+                let ch: u32 = read_u16(buf,ep+16)
                 let cp: u64 = ch_off + ch.to_u64()*64
-                let cflags: u32 = h2_u16(buf,cp+2)
+                let cflags: u32 = read_u16(buf,cp+2)
                 let audible: bool = (cflags & 1u32 == 0u32) && (!has_solo || cflags & 2u32 != 0u32) && (stem < 0 || ch == stem.to_u32())
                 if audible {
                     let slot: u64 = 0
@@ -313,24 +303,24 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
                             }
                         }
                     }
-            let pp: u32 = h2_u16(buf,ep+18)
-            let preset: u32 = if pp == 65535u32 { h2_u16(buf,cp) } else { pp }
-            let basef: f32 = if h2_f32(buf,ep+8) > 0.0 { h2_f32(buf,ep+8) } else if preset == 10u32 { 49.0 } else { 440.0 }
-            let tune: f32 = h2_f32(buf,cp+48)
+            let pp: u32 = read_u16(buf,ep+18)
+            let preset: u32 = if pp == 65535u32 { read_u16(buf,cp) } else { pp }
+            let basef: f32 = if read_f32(buf,ep+8) > 0.0 { read_f32(buf,ep+8) } else if preset == 10u32 { 49.0 } else { 440.0 }
+            let tune: f32 = read_f32(buf,cp+48)
             let freq: f32 = basef * audio.fast_exp2(tune / 12.0)
-            let seed: u32 = h2_u32(buf,ep+20)
+            let seed: u32 = read_u32(buf,ep+20)
             if seed == 0u32 { seed = (event_cursor.to_u32()+1u32) ^ (frame.to_u32()<<5) ^ (ch<<24) }
-                    let bright: f32 = lanes.value(ch,4u32,h2_f32(buf,cp+12))
-                    let punch: f32 = lanes.value(ch,6u32,h2_f32(buf,cp+20))
-                    let velocity: f32 = h2_f32(buf,ep+12)
+                    let bright: f32 = lanes.value(ch,4u32,read_f32(buf,cp+12))
+                    let punch: f32 = lanes.value(ch,6u32,read_f32(buf,cp+20))
+                    let velocity: f32 = read_f32(buf,ep+12)
                     if ext != 0u64 {
                         let xp: u64 = ext + ch.to_u64()*32
-                        voices[slot].hv_trigger(preset,freq,velocity,seed,bright,punch,h2_f32(buf,xp+4),h2_f32(buf,xp+8),h2_f32(buf,xp+12),h2_f32(buf,xp+16))
+                        voices[slot].hv_trigger(preset,freq,velocity,seed,bright,punch,read_f32(buf,xp+4),read_f32(buf,xp+8),read_f32(buf,xp+12),read_f32(buf,xp+16))
                     } else {
                         voices[slot].hv_trigger(preset,freq,velocity,seed,bright,punch,-1.0,-1.0,-1.0,-1.0)
                     }
                     slot_start[slot] = frame
-                    slot_gate[slot] = h2_u32(buf,ep).to_u64() + h2_u32(buf,ep+4).to_u64()
+                    slot_gate[slot] = read_u32(buf,ep).to_u64() + read_u32(buf,ep+4).to_u64()
                     slot_ch[slot] = ch
                     slot_active[slot] = true
                     slot_released[slot] = false
@@ -354,55 +344,55 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
             let ch: u32 = 0
             while ch < channels {
                 let cp: u64 = ch_off + ch.to_u64()*64
-                let cf: u32 = h2_u16(buf,cp+2)
+                let cf: u32 = read_u16(buf,cp+2)
                 let audible: bool = cf & 1u32 == 0u32 && (!has_solo || cf & 2u32 != 0u32) && (stem < 0 || ch == stem.to_u32())
                 if audible {
                     if flags & 4u32 != 0u32 {
-                        let offset: u64 = h2_u32(buf,planes+ch.to_u64()*4).to_u64()
-                        if offset != 0u64 { chan_sample[ch.to_u64()] += h2_f32(buf,offset+frame*4) }
+                        let offset: u64 = read_u32(buf,planes+ch.to_u64()*4).to_u64()
+                        if offset != 0u64 { chan_sample[ch.to_u64()] += read_f32(buf,offset+frame*4) }
                     }
                     if flags & 8u32 != 0u32 {
                         let page: u64 = ch.to_u64()*pages + frame/4096u64
-                        let ptr: u64 = h2_u32(buf,planes+page*4).to_u64()
-                        if ptr != 0u64 { chan_sample[ch.to_u64()] += h2_f32(buf,ptr+(frame % 4096u64)*4) }
+                        let ptr: u64 = read_u32(buf,planes+page*4).to_u64()
+                        if ptr != 0u64 { chan_sample[ch.to_u64()] += read_f32(buf,ptr+(frame % 4096u64)*4) }
                     }
-                    let gain: f32 = lanes.value(ch,0u32,h2_f32(buf,cp+4))
-                    let pan: f32 = lanes.value(ch,1u32,h2_f32(buf,cp+8))
+                    let gain: f32 = lanes.value(ch,0u32,read_f32(buf,cp+4))
+                    let pan: f32 = lanes.value(ch,1u32,read_f32(buf,cp+8))
                     let idx: u64 = ch.to_u64()
                     if cf & 64u32 != 0u32 {
-                        let key: u64 = h2_u16(buf,cp+52).to_u64()-1u64
+                        let key: u64 = read_u16(buf,cp+52).to_u64()-1u64
                         let level: f32 = mx_clamp(key_prev[key].abs()*4.0,0.0,1.0)
-                        let coeff: f32 = if level > envelope[idx] { 0.005195 } else { h2_f32(buf,cp+56) }
+                        let coeff: f32 = if level > envelope[idx] { 0.005195 } else { read_f32(buf,cp+56) }
                         envelope[idx] += (level-envelope[idx])*coeff
-                        gain *= 1.0-envelope[idx]*(h2_u16(buf,cp+54).to_f32()/65535.0)
+                        gain *= 1.0-envelope[idx]*(read_u16(buf,cp+54).to_f32()/65535.0)
                     }
                     if cf & 128u32 != 0u32 {
-                        pan += mx_sin01(lfo[idx])*(h2_u16(buf,cp+62).to_f32()/65535.0)
-                        lfo[idx] += h2_u16(buf,cp+60).to_f32()/48000000.0
+                        pan += mx_sin01(lfo[idx])*(read_u16(buf,cp+62).to_f32()/65535.0)
+                        lfo[idx] += read_u16(buf,cp+60).to_f32()/48000000.0
                         if lfo[idx] >= 1.0 { lfo[idx] -= 1.0 }
                     }
-                    let cutoff: f32 = lanes.value(ch,2u32,h2_f32(buf,cp+28))
-                    let res: f32 = lanes.value(ch,3u32,h2_f32(buf,cp+32))
-                    let bright: f32 = lanes.value(ch,4u32,h2_f32(buf,cp+12))
-                    let space: f32 = lanes.value(ch,5u32,h2_f32(buf,cp+16))
-                    let punch: f32 = lanes.value(ch,6u32,h2_f32(buf,cp+20))
-                    let drive: f32 = lanes.value(ch,7u32,h2_f32(buf,cp+24))
-                    let rev: f32 = lanes.value(ch,8u32,h2_f32(buf,cp+36))
-                    let delay: f32 = lanes.value(ch,9u32,h2_f32(buf,cp+40))
-                    let chorus: f32 = lanes.value(ch,10u32,h2_f32(buf,cp+44))
+                    let cutoff: f32 = lanes.value(ch,2u32,read_f32(buf,cp+28))
+                    let res: f32 = lanes.value(ch,3u32,read_f32(buf,cp+32))
+                    let bright: f32 = lanes.value(ch,4u32,read_f32(buf,cp+12))
+                    let space: f32 = lanes.value(ch,5u32,read_f32(buf,cp+16))
+                    let punch: f32 = lanes.value(ch,6u32,read_f32(buf,cp+20))
+                    let drive: f32 = lanes.value(ch,7u32,read_f32(buf,cp+24))
+                    let rev: f32 = lanes.value(ch,8u32,read_f32(buf,cp+36))
+                    let delay: f32 = lanes.value(ch,9u32,read_f32(buf,cp+40))
+                    let chorus: f32 = lanes.value(ch,10u32,read_f32(buf,cp+44))
                     mixer.channel(ch,chan_sample[ch.to_u64()],gain,pan,bright,drive,punch,space,cutoff,res,rev,delay,chorus,cf)
                 }
                 ch += 1
             }
-            let decay: f32 = lanes.value(65535u32,15u32,h2_f32(buf,fx_off))
-            let damp: f32 = h2_f32(buf,fx_off+4)
-            let feedback: f32 = lanes.value(65535u32,17u32,h2_f32(buf,fx_off+20))
-            let delay_ms: f32 = lanes.value(65535u32,16u32,h2_f32(buf,fx_off+16))
-            let chorus_rate: f32 = h2_f32(buf,fx_off+32)
-            let chorus_depth: f32 = lanes.value(65535u32,18u32,h2_f32(buf,fx_off+36))
-            let chorus_mix: f32 = lanes.value(65535u32,14u32,h2_f32(buf,fx_off+40))
-            let reverb_return: f32 = lanes.value(65535u32,12u32,h2_f32(buf,fx_off+12))
-            let delay_return: f32 = lanes.value(65535u32,13u32,h2_f32(buf,fx_off+24))
+            let decay: f32 = lanes.value(65535u32,15u32,read_f32(buf,fx_off))
+            let damp: f32 = read_f32(buf,fx_off+4)
+            let feedback: f32 = lanes.value(65535u32,17u32,read_f32(buf,fx_off+20))
+            let delay_ms: f32 = lanes.value(65535u32,16u32,read_f32(buf,fx_off+16))
+            let chorus_rate: f32 = read_f32(buf,fx_off+32)
+            let chorus_depth: f32 = lanes.value(65535u32,18u32,read_f32(buf,fx_off+36))
+            let chorus_mix: f32 = lanes.value(65535u32,14u32,read_f32(buf,fx_off+40))
+            let reverb_return: f32 = lanes.value(65535u32,12u32,read_f32(buf,fx_off+12))
+            let delay_return: f32 = lanes.value(65535u32,13u32,read_f32(buf,fx_off+24))
             mixer.finish(decay,damp,feedback,delay_ms,chorus_rate,chorus_depth,chorus_mix,reverb_return,delay_return)
             if mode == 1u32 {
                 out[samples+frame*2] = mixer.left
@@ -412,10 +402,10 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
                 mixer.left = out[samples+frame*2]
                 mixer.right = out[samples+frame*2+1]
             }
-            let mg: f32 = lanes.value(65535u32,11u32,h2_f32(buf,fx_off+48))
-            let threshold: f32 = h2_f32(buf,fx_off+52)
-            let ratio: f32 = h2_f32(buf,fx_off+56)
-            let ceiling: f32 = h2_f32(buf,fx_off+60)
+            let mg: f32 = lanes.value(65535u32,11u32,read_f32(buf,fx_off+48))
+            let threshold: f32 = read_f32(buf,fx_off+52)
+            let ratio: f32 = read_f32(buf,fx_off+56)
+            let ceiling: f32 = read_f32(buf,fx_off+60)
             mixer.master(mg,threshold,ratio,ceiling,stem >= 0 || flags & 2u32 != 0u32)
             out[frame*2] = mixer.left
             out[frame*2+1] = mixer.right

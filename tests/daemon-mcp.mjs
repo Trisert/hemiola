@@ -13,7 +13,8 @@ const sock = path.join(outDir, 'd.sock');
 const env = { ...process.env, SB_DAEMON_SOCK: sock, HEMIOLA_SAMPLES: outDir };
 const bin = process.env.HEM_BIN || path.join(root, 'rust/target/release/hem');
 let mcp;
-const demo = fs.readFileSync(path.join(root, 'runtime/examples/demo-song.js'), 'utf8');
+const demo = fs.readFileSync(path.join(root, 'examples/v2-headless.js'), 'utf8');
+const expectedFrames = Math.round(8 * 4 * 60 / 110 * 48000);
 
 function cli(args, input) {
   const r = spawnSync(bin, args, {
@@ -31,8 +32,8 @@ try {
 
   // First session call auto-starts the daemon and warms default session with demo.
   const st0 = j(cli(['session', 'status']));
-  assert(st0.title === 'Blood on the Grid' && st0.events === 124 && st0.tempo === 120, 'initial session status');
-  const expectHash = crypto.createHash('sha256').update(fs.readFileSync(path.join(root, 'runtime/examples/demo-song.js'), 'utf8')).digest('hex').slice(0, 12);
+  assert(st0.title === 'Neon Headless' && st0.events === 296 && st0.tempo === 110, 'initial session status');
+  const expectHash = crypto.createHash('sha256').update(demo).digest('hex').slice(0, 12);
   assert(st0.sourceHash === expectHash, 'sourceHash should be sha256[:12]');
   assert(j(cli(['daemon', 'status'])).running === true, 'daemon should be running');
   console.log('daemon auto-start + warm default session OK', { events: st0.events, rev: st0.rev });
@@ -43,7 +44,7 @@ try {
   console.log('snapshot save OK', snap.snapshot.id);
 
   // Apply modified script via stdin
-  const mod = demo.replace('const tempo = 120', 'const tempo = 100');
+  const mod = demo.replace('tempo: 110', 'tempo: 100');
   const r1 = cli(['session', 'script', '-'], mod);
   assert(r1.status === 0, 'modified script should pass: ' + r1.out + r1.err);
   const st1 = j(r1);
@@ -67,26 +68,26 @@ try {
   assert(stAfterBad.tempo === 100 && stAfterBad.rev === st1.rev, 'failed script must not mutate session');
   console.log('rollback-on-failure OK', { rev: stAfterBad.rev, kind: badJson.error.kind });
 
-  // Restore base snapshot -> tempo back to 120
+  // Restore base snapshot -> tempo back to 110
   const restored = j(cli(['session', 'snapshot', 'restore', 'base']));
-  assert(restored.restored === 's1' && restored.tempo === 120, 'snapshot restore');
+  assert(restored.restored === 's1' && restored.tempo === 110, 'snapshot restore');
   console.log('snapshot restore OK', { tempo: restored.tempo, rev: restored.rev });
 
   // Render session + cache hit on second render
   const wav = path.join(outDir, 'session.wav');
   const rep1 = j(cli(['session', 'render', '-o', wav]));
-  assert(rep1.sampleRate === 48000 && rep1.frames === 384000 && rep1.peak > 0.05 && fs.existsSync(wav), 'session render report');
+  assert(rep1.sampleRate === 48000 && rep1.frames === expectedFrames && rep1.peak > 0.05 && fs.existsSync(wav), 'session render report');
   const rep2 = j(cli(['session', 'render', wav]));
   assert(rep2.cached === true, 'second render should hit daemon PCM cache');
   const an = j(cli(['analyze', wav]));
-  assert(an.sampleRate === 48000 && an.durationSec === 8 && an.peak > 0.05, 'analyze rendered wav');
+  assert(an.sampleRate === 48000 && Math.abs(an.durationSec - expectedFrames / 48000) < 0.001 && an.peak > 0.05, 'analyze rendered wav');
   console.log('session render + cache OK', { peak: rep1.peak, rms: rep1.rms, cachedSecond: rep2.cached });
 
   // Source and list
   const src = j(cli(['session', 'source']));
-  assert(src.source.includes('Blood on the Grid'), 'session source');
+  assert(src.source.includes('Neon Headless'), 'session source');
   const list = j(cli(['session', 'list']));
-  assert(list.sessions.some((s) => s.name === 'default' && s.events === 124), 'session list');
+  assert(list.sessions.some((s) => s.name === 'default' && s.events === 296), 'session list');
   console.log('session source/list OK');
 
   // ---- MCP stdio server ----
@@ -127,7 +128,7 @@ assert(!mcpGuide.result.isError && mcpGuideInfo.guide.includes('Hemiola'), 'mcp 
 
 const mcpStatus = await call('tools/call', { name: 'song_status', arguments: {} });
   const mcpSong = JSON.parse(mcpStatus.result.content[0].text);
-  assert(mcpSong.tempo === 120 && mcpSong.events === 124, 'mcp song_status');
+  assert(mcpSong.tempo === 110 && mcpSong.events === 296, 'mcp song_status');
 
   const mcpBad = await call('tools/call', { name: 'song_script', arguments: { source: bad } });
   assert(mcpBad.result.isError === true, 'mcp error isError');
@@ -135,7 +136,7 @@ const mcpStatus = await call('tools/call', { name: 'song_status', arguments: {} 
   assert(mcpBadInfo.kind === 'ExecutionFailure' && mcpBadInfo.rolledBack === true &&
     mcpBadInfo.message.includes('boom-rollback-check'), 'mcp rollback error payload');
   const still = JSON.parse((await call('tools/call', { name: 'song_status', arguments: {} })).result.content[0].text);
-  assert(still.tempo === 120 && still.rev === restored.rev, 'mcp failed script must not mutate session');
+  assert(still.tempo === 110 && still.rev === restored.rev, 'mcp failed script must not mutate session');
 
   const mcpMod = await call('tools/call', { name: 'song_script', arguments: { source: mod } });
   const mcpModInfo = JSON.parse(mcpMod.result.content[0].text);
@@ -144,11 +145,11 @@ const mcpStatus = await call('tools/call', { name: 'song_status', arguments: {} 
   const mcpSnap = JSON.parse((await call('tools/call', { name: 'song_snapshot_save', arguments: { label: 'mcp-test' } })).result.content[0].text);
   assert(mcpSnap.saved === true, 'mcp snapshot save');
   const mcpRestore = JSON.parse((await call('tools/call', { name: 'song_snapshot_restore', arguments: { id: 'base' } })).result.content[0].text);
-  assert(mcpRestore.tempo === 120, 'mcp snapshot restore');
+  assert(mcpRestore.tempo === 110, 'mcp snapshot restore');
 
   const mcpWav = path.join(outDir, 'mcp.wav');
   const mcpRender = JSON.parse((await call('tools/call', { name: 'song_render', arguments: { out: mcpWav } })).result.content[0].text);
-  assert(mcpRender.frames === 384000 && fs.existsSync(mcpWav) && mcpRender.peak > 0.05, 'mcp render');
+  assert(mcpRender.frames === expectedFrames && fs.existsSync(mcpWav) && mcpRender.peak > 0.05, 'mcp render');
   console.log('MCP tools/call OK', { renderPeak: mcpRender.peak, restoredTempo: mcpRestore.tempo });
 
   mcp.stdin.end();

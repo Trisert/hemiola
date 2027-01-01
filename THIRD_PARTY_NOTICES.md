@@ -20,7 +20,7 @@ patch to the generated mini-notation parser):
 
 - `runtime/vendor/strudel/`
 - `runtime/src/guest-entry.js`, `runtime/src/strudel-guest-source.js`, `runtime/song-runtime.js`
-- `spikes/mini-ps/vendor/`
+- `spikes/mini-ps/mini-ps.bundle.js` (bundled from `runtime/vendor/strudel/`)
 
 Strudel is Copyright (C) Strudel contributors and licensed under the GNU Affero
 General Public License v3.0 or later. See the headers in the vendored files.

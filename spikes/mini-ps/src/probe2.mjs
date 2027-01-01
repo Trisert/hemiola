@@ -1,3 +1,3 @@
 import fs from 'node:fs';
 import { Host, Runtime } from 'psychoscript';
-for (const f of ['vendor/pattern/index.mjs','vendor/mini/index.mjs']) {}
+for (const f of ['../../runtime/vendor/strudel/pattern/index.mjs','../../runtime/vendor/strudel/mini/index.mjs']) {}

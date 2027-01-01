@@ -129,30 +129,17 @@ fn handle_tools_call(id: Value, params: &Value, sock: &Path, demo_path: &Path, d
         Some(name) => call_tool(name, &args, sock, demo_path, deps),
         None => Err("unknown tool: undefined".to_string()),
     };
-    match outcome {
-        Ok(value) => {
-            let text = serde_json::to_string_pretty(&value)
-                .unwrap_or_else(|_| "null".to_string());
-            json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": { "content": [{ "type": "text", "text": text }] }
-            })
-        }
-        Err(err) => {
-            let info = error_info(&err);
-            let text = serde_json::to_string_pretty(&info)
-                .unwrap_or_else(|_| "{}".to_string());
-            json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "content": [{ "type": "text", "text": text }],
-                    "isError": true
-                }
-            })
-        }
+    let (payload, is_error) = match outcome {
+        Ok(value) => (value, false),
+        Err(err) => (error_info(&err), true),
+    };
+    let text = serde_json::to_string_pretty(&payload)
+        .unwrap_or_else(|_| if is_error { "{}" } else { "null" }.to_owned());
+    let mut result = json!({ "content": [{ "type": "text", "text": text }] });
+    if is_error {
+        result["isError"] = json!(true);
     }
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
 fn error_info(err: &str) -> Value {

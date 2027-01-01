@@ -4,7 +4,7 @@
 
 ## Problem
 
-The generated Peggy parser (`vendor/mini/krill-parser.js`) used two patterns that PsychoScript refuses:
+The generated Peggy parser (`runtime/vendor/strudel/mini/krill-parser.js`) used two patterns that PsychoScript refuses:
 
 1. `peg$subclass()` did `child.prototype = new C()` where `C` is a plain function. PsychoScript only allows `new` on classes.
 2. Parser AST stubs (`AtomStub`, `PatternStub`, `OperatorStub`, `ElementStub`, `CommandStub`) were plain constructor functions invoked with `new`, and `peg$SyntaxError` was a plain function invoked with `new`.
@@ -16,7 +16,8 @@ The generated Peggy parser (`vendor/mini/krill-parser.js`) used two patterns tha
 - The five AST stub constructors became ES `class` declarations inside `peg$parse`.
 - Runtime entry calls `mini.miniAllStrings()` so bare strings are parsed as mini-notation (as in normal Strudel).
 
-Source of truth for the patched copy now used by the app: `runtime/vendor/strudel/mini/` (copied from this spike).
+Source of truth for the patched copy now used by the app: `runtime/vendor/strudel/mini/`.
+The spike imports the shared sources directly from `src/guest-entry.js`.
 
 ## Verification (`bun run.mjs`)
 
@@ -30,6 +31,9 @@ Source of truth for the patched copy now used by the app: `runtime/vendor/strude
 Reproduce:
 
 ```sh
+(cd runtime && bun install --frozen-lockfile)
 cd spikes/mini-ps
+bun install --frozen-lockfile
+bun run bundle   # rebuilds mini-ps.bundle.js from runtime/vendor/strudel
 bun run.mjs
 ```

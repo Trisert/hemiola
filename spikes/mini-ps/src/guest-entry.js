@@ -1,6 +1,6 @@
-import * as pattern from '../vendor/pattern/index.mjs';
-import * as mini from '../vendor/mini/index.mjs';
-import * as controls from '../vendor/controls.mjs';
+import * as pattern from '../../../runtime/vendor/strudel/pattern/index.mjs';
+import * as mini from '../../../runtime/vendor/strudel/mini/index.mjs';
+import * as controls from '../../../runtime/vendor/strudel/controls.mjs';
 mini.miniAllStrings();
 const lib = { ...pattern, ...mini, ...controls };
 globalThis.Strudel = lib;

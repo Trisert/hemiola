@@ -2,6 +2,9 @@
   "name": "mini-ps-spike",
   "private": true,
   "type": "module",
+  "scripts": {
+    "bundle": "bun build src/guest-entry.js --target browser --format iife --outfile mini-ps.bundle.js"
+  },
   "dependencies": {
     "fraction.js": "5.3.4",
     "psychoscript": "0.21.0"
