@@ -794,33 +794,27 @@ fn acquire_start_lock(sock: &Path, lock: &Path) -> Result<Option<fs::File>, Stri
     }
 }
 
+/// True if a daemon already answers on `sock`; refuse uncertain peers.
+fn daemon_already_running(sock: &Path) -> Result<bool, String> {
+    match probe(sock) {
+        DaemonProbe::Running(_) => Ok(true),
+        DaemonProbe::NotRunning => Ok(false),
+        DaemonProbe::Uncertain(reason) => Err(format!(
+            "daemon socket {} is uncertain ({reason}); refusing to replace live or unresponsive peer",
+            sock.display()
+        )),
+    }
+}
+
 /// Ensure a daemon is running on `sock`; spawns `<exe> daemon serve --sock <sock>` detached if needed.
 /// Returns true if this call spawned the daemon, false if it was already running/started by another caller.
 pub fn ensure_daemon(sock: &Path, _demo_path: &Path) -> Result<bool, String> {
-    match probe(sock) {
-        DaemonProbe::Running(_) => return Ok(false),
-        DaemonProbe::Uncertain(reason) => {
-            return Err(format!(
-                "daemon socket {} is uncertain ({reason}); refusing to replace live or unresponsive peer",
-                sock.display()
-            ));
-        }
-        DaemonProbe::NotRunning => {}
-    }
+    if daemon_already_running(sock)? { return Ok(false); }
     let lock = PathBuf::from(format!("{}.launch.lock",sock.display()));
     let Some(_guard) = acquire_start_lock(sock, &lock)? else {
         return Ok(false);
     };
-    match probe(sock) {
-        DaemonProbe::Running(_) => return Ok(false),
-        DaemonProbe::Uncertain(reason) => {
-            return Err(format!(
-                "daemon socket {} is uncertain ({reason}); refusing to replace live or unresponsive peer",
-                sock.display()
-            ));
-        }
-        DaemonProbe::NotRunning => {}
-    }
+    if daemon_already_running(sock)? { return Ok(false); }
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let log_path = PathBuf::from(format!("{}.log", sock.display()));
     let log = fs::OpenOptions::new().create(true).append(true).open(&log_path).ok();
