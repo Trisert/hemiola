@@ -39,7 +39,7 @@ Cross-compiler defaults allow small libm/rounding differences (`maxAbs <= 1e-6`,
 
 ## Caveats
 
-### Linux AArch64 comparison (Hemiola 973a3dd, Bun 1.5.0)
+### Linux AArch64 comparison (Hemiola 973a3dd, Bun 1.5.0) — historical note
 
 With `--release`, Blood 0.0.23 (`2104e071`) and 0.0.25 (`39b35b9a`)
 matched on 3955/4096 samples. Arithmetic, impulse and recurrence were exact.
@@ -49,9 +49,10 @@ absolute error was 5.96e-8, RMS 7.71e-9. Both passed the independent oracle.
 The nonzero exit is intentional. This composite test does not identify a
 specific compiler defect or establish audibility.
 
-Separate engine check: in a disposable copy of `engine/`, 0.0.25 rejects
-the 0.0.23 `.Blood` dependency pin. Run `blood pkg update` **only in that
-copy** (audio commit `427981f4d5a5`), then `blood check` and:
+Separate engine check (historical 0.0.23 vs 0.0.25): in a disposable copy of
+`engine/`, 0.0.25 rejects the 0.0.23 `.Blood` dependency pin. Run
+`blood pkg update` **only in that copy** (audio commit `427981f4d5a5`),
+then `blood check` and:
 
 ```sh
 blood build engine.main --emit cdylib -o libhem_engine.so --frozen
@@ -65,6 +66,26 @@ The four filter checks passed (maximum native/WASM difference one PCM16
 unit). SFZ `default_path=kit` plus `sample=hit.wav` changed from `kit/hit.wav`
 to `kithit.wav`; `kit/` works consistently. Review existing banks before
 migration. Keep the production pin unchanged.
+
+### Blood 0.0.30 SFZ profile
+
+Blood 0.0.30 keeps the same SFZ `default_path` behavior introduced in 0.0.25:
+separator-less prefixes concatenate literally (`kit` + `hit.wav` ->
+`kithit.wav`), while explicit `/` or `\\` prefixes normalize consistently
+(`kit/hit.wav`). Traversal (`../`) is rejected.
+
+`tests/issue-15/sfz.mjs` accepts the pair `[wasm_023, wasm_030]` (or any
+`0.0.25+` WASM as the second argument): index 0 is treated as the legacy
+0.0.23 auto-slash profile and index 1 as the `0.0.25+`/`0.0.30` literal
+concatenation profile:
+
+```sh
+bun tests/issue-15/sfz.mjs engine/engine.wasm /path/to/engine_030.wasm
+```
+
+Blood >= 0.0.27 retires the WASM allocator after a trap, so the script frees
+`a` and `b` in a `finally` block with individual `try/catch` guards to avoid
+masking the original error.
 
 - This probe tests compiler-level native `f32` arithmetic, transcendental functions (`sin`, `exp`, `sqrt`), impulses, and recurrences only; it does not build `engine/` or `pkg/audio`, nor does it test WebAssembly parity, SFZ/SF2, HMP2 packing, or real-audio listening.
 - `run.sh` isolates `--db`, `TMPDIR`, `XDG_CACHE_HOME`, and source copies while leaving `HOME` intact so wrapper toolchains can resolve relative installs.

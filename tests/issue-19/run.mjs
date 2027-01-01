@@ -241,8 +241,8 @@ function renderWasm(wasm, buf, stem = -1) {
     }
     return { rc, pcm, frames };
   } finally {
-    wasm.blood_free(bp, buf.length);
-    wasm.blood_free(op, frames * 8);
+    try { wasm.blood_free(bp, buf.length); } catch {}
+    try { wasm.blood_free(op, frames * 8); } catch {}
   }
 }
 

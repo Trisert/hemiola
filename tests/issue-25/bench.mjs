@@ -306,8 +306,8 @@ function renderSerial(wasm, plan, stem = -1) {
     if (rc !== 0) throw new Error(`render_project returned ${rc}`);
     return new Float32Array(wasm.memory.buffer, outPtr, samples).slice();
   } finally {
-    wasm.blood_free(outPtr, samples * 4);
-    wasm.blood_free(planPtr, plan.length);
+    try { wasm.blood_free(outPtr, samples * 4); } catch {}
+    try { wasm.blood_free(planPtr, plan.length); } catch {}
   }
 }
 
@@ -325,8 +325,8 @@ function replayMaster(wasm, plan, premaster) {
     if (rc !== 0) throw new Error(`render_staged(mode=2) returned ${rc}`);
     return new Float32Array(wasm.memory.buffer, outPtr, samples).slice();
   } finally {
-    wasm.blood_free(outPtr, outFloats * 4);
-    wasm.blood_free(planPtr, plan.length);
+    try { wasm.blood_free(outPtr, outFloats * 4); } catch {}
+    try { wasm.blood_free(planPtr, plan.length); } catch {}
   }
 }
 

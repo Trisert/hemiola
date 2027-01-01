@@ -175,8 +175,8 @@ function renderWasm(wasm, plan, stem = -1) {
     const pcm = rc === 0 ? new Float32Array(wasm.memory.buffer, outPtr, outFloats).slice() : null;
     return { rc, pcm, frames };
   } finally {
-    wasm.blood_free(outPtr, outFloats * 4);
-    wasm.blood_free(planPtr, plan.length);
+    try { wasm.blood_free(outPtr, outFloats * 4); } catch {}
+    try { wasm.blood_free(planPtr, plan.length); } catch {}
   }
 }
 

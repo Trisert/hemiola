@@ -20,7 +20,7 @@
 // Env:
 //   HEM_BIN       Path to `hem` binary (default: rust/target/release/hem).
 //   HMP2_WASM     Path to primary engine.wasm (default: engine/engine.wasm).
-//   HMP2_WASM_ALT Optional second engine.wasm (e.g., Blood 0.0.25 copy) for default_path delta checks.
+//   HMP2_WASM_ALT Optional second engine.wasm (e.g., Blood 0.0.25/0.0.30 copy) for default_path delta checks.
 //   KEEP_TMP=1    Preserve isolated temp directory with synthetic WAV/SFZ/JS fixtures and renders.
 
 import assert from 'node:assert/strict';
@@ -295,8 +295,8 @@ function parseSfzWasm(wasm, sfzText) {
     assert.equal(off, written, `trailing bytes in hem_sfz buffer: ${written - off}`);
     return { ok: true, count, elapsedMs: round(elapsedMs, 4), regions };
   } finally {
-    wasm.blood_free(outPtr, cap);
-    wasm.blood_free(inPtr, Math.max(1, src.length));
+    try { wasm.blood_free(outPtr, cap); } catch {}
+    try { wasm.blood_free(inPtr, Math.max(1, src.length)); } catch {}
   }
 }
 
@@ -446,7 +446,8 @@ try {
           got === c.expected023 || got === c.expected025,
           `unexpected default_path result for ${JSON.stringify(c.prefix)}: ${got}`,
         );
-        const profile = got === c.expected023 ? 'blood-0.0.23-auto-slash' : 'blood-0.0.25-literal-concat';
+        // 0.0.25+ and 0.0.30 share literal concatenation; 0.0.23 auto-inserts a slash.
+        const profile = got === c.expected023 ? 'blood-0.0.23-auto-slash' : 'blood-0.0.25+-literal-concat';
         if (detectedProfile === null) detectedProfile = profile;
         assert.equal(profile, detectedProfile, `inconsistent default_path profile on ${JSON.stringify(c.prefix)}`);
       }
@@ -902,7 +903,7 @@ try {
         portable[label] = { ok: true, maxLsb: d.maxLsb, renderMs: r.renderMs };
       }
 
-      // Ambiguous legacy prefix `kit` (no trailing slash): works on 0.0.23, fails cleanly on 0.0.25 when kithit.wav is absent.
+      // Ambiguous legacy prefix `kit` (no trailing slash): works on 0.0.23, fails cleanly on 0.0.25+/0.0.30 when kithit.wav is absent.
       fs.writeFileSync(path.join(samplesDir, 'dp_noslash.sfz'), '<control> default_path=kit\n<region> key=60 sample=hit.wav\n');
       const noSlash = runHemRender({
         tmpDir: tmpRoot,
@@ -921,7 +922,7 @@ try {
           /RenderPlanError:\s*channels\[\d+\]\.params\.sampler\.zones\[0\]\.file:.*(?:No such file or directory|cannot find|not found|kithit\.wav)/i,
           `unexpected default_path=kit failure stderr: ${noSlash.stderr}`,
         );
-        noSlashInfo = { ok: false, behavior: 'blood-0.0.25-literal-concat-missing', stderr: noSlash.stderr.slice(0, 200) };
+        noSlashInfo = { ok: false, behavior: 'blood-0.0.25+-literal-concat-missing', stderr: noSlash.stderr.slice(0, 200) };
       }
 
       // Traversal prefix `../` must always be rejected by SFZ/traversal validation (not an unrelated error).

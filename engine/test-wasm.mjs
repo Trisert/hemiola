@@ -71,8 +71,10 @@ function renderPacked(packedEvents, frameCount, guardFloats = 0) {
     const out = new Float32Array(e.memory.buffer, outPtr, totalFrames).slice();
     return { pcm: out.subarray(0, frameCount), guard: out.subarray(frameCount) };
   } finally {
-    e.blood_free(evPtr, evAlloc);
-    e.blood_free(outPtr, outAlloc);
+    // Blood >= 0.0.27 retires the allocator after a WASM trap: a bare free here would
+    // throw and mask the original error.
+    try { e.blood_free(evPtr, evAlloc); } catch {}
+    try { e.blood_free(outPtr, outAlloc); } catch {}
   }
 }
 

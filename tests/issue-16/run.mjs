@@ -51,8 +51,8 @@ function render(wasm, plan, frames, stem = -1) {
     assert.equal(validateHmp2(plan), code, 'reference validator vs Blood');
     return { code, pcm };
   } finally {
-    wasm.blood_free(outPtr, outBytes);
-    wasm.blood_free(planPtr, plan.length);
+    try { wasm.blood_free(outPtr, outBytes); } catch {}
+    try { wasm.blood_free(planPtr, plan.length); } catch {}
   }
 }
 

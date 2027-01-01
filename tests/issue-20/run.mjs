@@ -620,8 +620,8 @@ function renderWasmOnce(wasm, hmpBuf, frames) {
     assert.equal(rc, 0, `render_project failed: ${rc}`);
     return new Float32Array(wasm.memory.buffer, op, frames * 2).slice();
   } finally {
-    wasm.blood_free(bp, hmpBuf.length);
-    wasm.blood_free(op, frames * 8);
+    try { wasm.blood_free(bp, hmpBuf.length); } catch {}
+    try { wasm.blood_free(op, frames * 8); } catch {}
   }
 }
 
@@ -655,8 +655,8 @@ function renderWasmTimed(wasm, hmpBuf, frames, reps, warmup) {
       if (i === reps - 1) lastPcm = new Float32Array(wasm.memory.buffer, op, frames * 2).slice();
     }
   } finally {
-    wasm.blood_free(bp, hmpBuf.length);
-    wasm.blood_free(op, frames * 8);
+    try { wasm.blood_free(bp, hmpBuf.length); } catch {}
+    try { wasm.blood_free(op, frames * 8); } catch {}
   }
   const med = (arr) => {
     if (!arr.length) return null;

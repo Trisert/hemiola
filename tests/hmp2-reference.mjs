@@ -263,7 +263,7 @@ test('v2 extension: validate bounds, routing order and malformed plans in both d
       new Uint8Array(e.memory.buffer,ptr,b.length).set(bad);
       assert.equal(e.render_project(ptr,b.length,out,512,48000,-1),7);
     }
-  } finally {e.blood_free(out,2048);e.blood_free(ptr,b.length);}
+  } finally {try {e.blood_free(out,2048);} catch {} try {e.blood_free(ptr,b.length);} catch {}}
 });
 
 test('nested bus, compressor, delay and ADSR affect existing fixture; cycles fail',async t=>{

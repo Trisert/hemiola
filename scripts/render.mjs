@@ -46,17 +46,22 @@ song.events.forEach((ev, i) => {
   dv.setUint32(o + 16, ev.timbre, true);
   dv.setFloat32(o + 20, 0, true);
 });
-const evPtr = e.blood_alloc(packed.length, 16);
-const outPtr = e.blood_alloc(frames * 4, 16);
-if (!evPtr || !outPtr) throw new Error('wasm allocation failed');
-new Uint8Array(e.memory.buffer, evPtr, packed.length).set(packed);
-const tr0 = performance.now();
-const rc = e.render_events(evPtr, packed.length, outPtr, frames, sr);
-if (rc !== 0) throw new Error('render_events returned ' + rc);
-const pcm = new Float32Array(e.memory.buffer, outPtr, frames).slice();
-e.blood_free(evPtr, packed.length);
-e.blood_free(outPtr, frames * 4);
-const renderMs = performance.now() - tr0;
+let evPtr = 0, outPtr = 0, pcm, renderMs = 0;
+try {
+  evPtr = e.blood_alloc(packed.length, 16);
+  outPtr = e.blood_alloc(frames * 4, 16);
+  if (!evPtr || !outPtr) throw new Error('wasm allocation failed');
+  new Uint8Array(e.memory.buffer, evPtr, packed.length).set(packed);
+  const tr0 = performance.now();
+  const rc = e.render_events(evPtr, packed.length, outPtr, frames, sr);
+  if (rc !== 0) throw new Error('render_events returned ' + rc);
+  pcm = new Float32Array(e.memory.buffer, outPtr, frames).slice();
+  renderMs = performance.now() - tr0;
+} finally {
+  // Blood >= 0.0.27 retires the allocator after a trap; never mask the original error.
+  if (evPtr) try { e.blood_free(evPtr, packed.length); } catch {}
+  if (outPtr) try { e.blood_free(outPtr, frames * 4); } catch {}
+}
 
 let peak = 0, sumSq = 0;
 for (let i = 0; i < pcm.length; i++) {

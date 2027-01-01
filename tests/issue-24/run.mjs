@@ -83,8 +83,8 @@ function renderStagedHmp2(wasm, packed, { mode, premaster = null, stem = -1, sam
     if (captured) assert.ok(captured.every(Number.isFinite), "non-finite premaster PCM from render_staged");
     return { master, premaster: captured };
   } finally {
-    wasm.blood_free?.(op, outLen * 4);
-    wasm.blood_free?.(bp, b.length);
+    try { wasm.blood_free?.(op, outLen * 4); } catch {}
+    try { wasm.blood_free?.(bp, b.length); } catch {}
   }
 }
 
