@@ -124,18 +124,6 @@ pub struct HMix {
     ch_last_br: Vec<f32>
     ch_last_res: Vec<f32>
     ch_last_pu: Vec<f32>
-    // Cached static per-channel saturation pre/norm and send coefficients.
-    ch_last_drv: Vec<f32>
-    ch_sat_pu: Vec<f32>
-    ch_sat_pre: Vec<f32>
-    ch_sat_norm: Vec<f32>
-    ch_last_sp: Vec<f32>
-    ch_last_rev: Vec<f32>
-    ch_last_delay: Vec<f32>
-    ch_last_chorus: Vec<f32>
-    ch_send_r: Vec<f32>
-    ch_send_d: Vec<f32>
-    ch_send_c: Vec<f32>
     // Stereo predelay (8192) + 4 allpass diffusers (4 x 512) + 8-line Householder FDN (8 x 8192).
     rev_pre_l: Vec<f32>
     rev_pre_r: Vec<f32>
@@ -216,17 +204,6 @@ pub fn mix_new(buf: [u8], fx_off: u64, channels: u64, ext: u64, buses: u64) -> H
         ch_last_br: Vec.filled(n_ch, -99.0),
         ch_last_res: Vec.filled(n_ch, -99.0),
         ch_last_pu: Vec.filled(n_ch, -99.0),
-        ch_last_drv: Vec.filled(n_ch, -1.0),
-        ch_sat_pu: Vec.filled(n_ch, -1.0),
-        ch_sat_pre: Vec.filled(n_ch, 0.0),
-        ch_sat_norm: Vec.filled(n_ch, 0.0),
-        ch_last_sp: Vec.filled(n_ch, -1.0),
-        ch_last_rev: Vec.filled(n_ch, -99.0),
-        ch_last_delay: Vec.filled(n_ch, -99.0),
-        ch_last_chorus: Vec.filled(n_ch, -99.0),
-        ch_send_r: Vec.filled(n_ch, 0.0),
-        ch_send_d: Vec.filled(n_ch, 0.0),
-        ch_send_c: Vec.filled(n_ch, 0.0),
         rev_pre_l: Vec.filled(8192u64, 0.0),
         rev_pre_r: Vec.filled(8192u64, 0.0),
         rev_pre_pos: 0u64,
@@ -327,15 +304,8 @@ pub fn HMix.channel(
     if cf & 8u32 != 0u32 {
         let dr: f32 = mx_clamp(drive, 0.0, 1.0)
         if dr > 0.0 {
-            if dr != m.ch_last_drv[cu] || pu != m.ch_sat_pu[cu] {
-                let pre: f32 = 1.0 + 3.5 * dr * (0.85 + 0.30 * pu)
-                m.ch_sat_pre[cu] = pre
-                m.ch_sat_norm[cu] = mx_tanh7(pre)
-                m.ch_last_drv[cu] = dr
-                m.ch_sat_pu[cu] = pu
-            }
-            let pre: f32 = m.ch_sat_pre[cu]
-            let norm: f32 = m.ch_sat_norm[cu]
+            let pre: f32 = 1.0 + 3.5 * dr * (0.85 + 0.30 * pu)
+            let norm: f32 = mx_tanh7(pre)
             let wet: f32 = if norm > 1.0e-5 { mx_tanh7(x * pre) / norm } else { x }
             x = x + dr * (wet - x)
         }
@@ -351,20 +321,10 @@ pub fn HMix.channel(
     let xl: f32 = x * ch_gain * m.ch_pan_l[cu]
     let xr: f32 = x * ch_gain * m.ch_pan_r[cu]
     m.routes.route(ch,xl,xr)
-    let sp: f32 = mx_clamp(space, 0.0, 1.0)
-    if sp != m.ch_last_sp[cu] || rev != m.ch_last_rev[cu] || delay != m.ch_last_delay[cu] || chorus != m.ch_last_chorus[cu] {
-        let sp_scale: f32 = 0.3 + 1.4 * sp
-        m.ch_send_r[cu] = mx_clamp(rev * sp_scale, 0.0, 1.0)
-        m.ch_send_d[cu] = mx_clamp(delay * sp_scale, 0.0, 1.0)
-        m.ch_send_c[cu] = mx_clamp(chorus * sp_scale, 0.0, 1.0)
-        m.ch_last_sp[cu] = sp
-        m.ch_last_rev[cu] = rev
-        m.ch_last_delay[cu] = delay
-        m.ch_last_chorus[cu] = chorus
-    }
-    let sr: f32 = m.ch_send_r[cu]
-    let sd: f32 = m.ch_send_d[cu]
-    let sc: f32 = m.ch_send_c[cu]
+    let sp_scale: f32 = 0.3 + 1.4 * mx_clamp(space, 0.0, 1.0)
+    let sr: f32 = mx_clamp(rev * sp_scale, 0.0, 1.0)
+    let sd: f32 = mx_clamp(delay * sp_scale, 0.0, 1.0)
+    let sc: f32 = mx_clamp(chorus * sp_scale, 0.0, 1.0)
     m.rev_in_l += xl * sr
     m.rev_in_r += xr * sr
     m.dly_in_l += xl * sd

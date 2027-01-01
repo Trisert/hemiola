@@ -287,16 +287,12 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
     let slot_start: Vec<u64> = Vec.new()
     let slot_gate: Vec<u64> = Vec.new()
     let slot_ch: Vec<u32> = Vec.new()
-    let slot_active: Vec<bool> = Vec.new()
-    let slot_released: Vec<bool> = Vec.new()
     let vi: u64 = 0
     while vi < 64u64 {
         voices.push(hv_new())
         slot_start.push(0u64)
         slot_gate.push(0u64)
         slot_ch.push(0u32)
-        slot_active.push(false)
-        slot_released.push(false)
         vi += 1
     }
     let pool_len: u64 = 64u64
@@ -343,8 +339,6 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
                             slot_start.push(0u64)
                             slot_gate.push(0u64)
                             slot_ch.push(0u32)
-                            slot_active.push(false)
-                            slot_released.push(false)
                             pool_len += 1u64
                             slot = pool_len - 1u64
                         } else {
@@ -383,8 +377,6 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
                     slot_start[slot] = frame
                     slot_gate[slot] = read_u32(buf, ep).to_u64() + read_u32(buf, ep + 4u64).to_u64()
                     slot_ch[slot] = ch
-                    slot_active[slot] = true
-                    slot_released[slot] = false
                     let asw: u64 = slot >> 6u64
                     let asb: u64 = slot & 63u64
                     active_bits[asw] = active_bits[asw] | (1u64 << asb)
@@ -406,23 +398,12 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
                         let bit: u64 = w.trailing_zeros()
                         let q: u64 = wi * 64u64 + bit
                         w = w & (w - 1u64)
-                        if slot_active[q] {
-                            if !slot_released[q] && frame >= slot_gate[q] {
-                                voices[q].hv_release()
-                                slot_released[q] = true
-                            }
-                            if voices[q].hv_active() {
-                                let ch: u32 = slot_ch[q]
-                                chan_sample[ch.to_u64()] += voices[q].hv_step()
-                                if !voices[q].hv_active() {
-                                    slot_active[q] = false
-                                    active_bits[wi] = active_bits[wi] & ~(1u64 << bit)
-                                }
-                            } else {
-                                slot_active[q] = false
-                                active_bits[wi] = active_bits[wi] & ~(1u64 << bit)
-                            }
-                        } else {
+                        // Event lengths are positive and every active slot is visited
+                        // once per frame, so the gate fires exactly once.
+                        if frame == slot_gate[q] { voices[q].hv_release() }
+                        let ch: u32 = slot_ch[q]
+                        chan_sample[ch.to_u64()] += voices[q].hv_step()
+                        if !voices[q].hv_active() {
                             active_bits[wi] = active_bits[wi] & ~(1u64 << bit)
                         }
                     }
