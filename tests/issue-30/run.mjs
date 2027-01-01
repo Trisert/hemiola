@@ -1,25 +1,20 @@
 #!/usr/bin/env bun
 // Issue #30 verification suite:
-// - Legacy v1 script compilation, native mono render, analysis, and browser mono preview
-// - Both HMP2 layouts (v1 and v2): strict check, plan, events, binary pack/validation,
-//   native stereo master + stem render, analysis, native/WASM parity, and browser mono preview
-// - Optional live headless Chromium mono preview check against `hem serve`
+// - Headless ProjectIR v2 scripts targeting both HMP2 layouts (v1 and v2)
+// - Strict check, plan, events, deterministic binary pack/validation, layout inspection
+// - Native stereo master + stem render, analysis, and native/WASM parity
 // - Comparison of metadata, layouts, and audio outputs against versioned expectations.json
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadEngine, renderSong as renderHostMono } from '../../engine/host.mjs';
+import { loadEngine } from '../../engine/host.mjs';
 import { encodeWavStereo, renderHmp2, validateHmp2 } from '../../lib/hmp2.mjs';
-import {
-  SR,
-  encodeWav as encodeBrowserMonoWav,
-  renderSong as renderBrowserMono,
-} from '../../web/engine.js';
+
+const SAMPLE_RATE = 48000;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..', '..');
@@ -29,7 +24,6 @@ const expectationsPath = path.join(here, 'expectations.json');
 
 const args = new Set(process.argv.slice(2));
 const updateExpectations = args.has('--update-expectations');
-const skipBrowser = args.has('--no-browser');
 
 const releaseBin = path.join(root, 'rust/target/release/hem');
 const debugBin = path.join(root, 'rust/target/debug/hem');
@@ -309,213 +303,12 @@ function summarizeAnalyze(a) {
   };
 }
 
-function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      srv.close(() => resolve(addr.port));
-    });
-  });
-}
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-async function waitFor(fn, timeoutMs = 15000, label = 'condition') {
-  const t0 = Date.now();
-  let lastErr;
-  while (Date.now() - t0 < timeoutMs) {
-    try {
-      const val = await fn();
-      if (val) return val;
-    } catch (err) {
-      lastErr = err;
-    }
-    await sleep(100);
-  }
-  throw new Error(`Timed out waiting for ${label}: ${lastErr ?? 'falsy result'}`);
-}
-
-function findChromium() {
-  const candidates = ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  const which = spawnSync('which', ['chromium', 'chromium-browser', 'google-chrome'], { encoding: 'utf8' });
-  if (which.status === 0) {
-    const line = which.stdout.split('\n').map((s) => s.trim()).find(Boolean);
-    if (line) return line;
-  }
-  return null;
-}
-
-async function runBrowserPreviewCheck(fixturePath, expectedSong, expectedBrowserWav) {
-  const chromeBin = findChromium();
-  if (!chromeBin) {
-    return { ran: false, reason: 'chromium not installed' };
-  }
-  const port = await getFreePort();
-  const cdpPort = await getFreePort();
-  const profileDir = path.join(workDir, 'chrome-profile');
-  fs.mkdirSync(profileDir, { recursive: true });
-
-  // Push the HMP2 v2 project into an isolated session on our private daemon socket.
-  const sessName = 'issue30';
-  hemOk(['session', 'script', fixturePath, '--name', sessName]);
-
-  const srv = spawn(hemBin, ['serve', String(port)], {
-    cwd: root,
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  const url = `http://127.0.0.1:${port}/?session=${encodeURIComponent(sessName)}`;
-  const chrome = spawn(
-    chromeBin,
-    [
-      '--headless=new',
-      '--no-sandbox',
-      '--disable-gpu',
-      '--hide-scrollbars',
-      '--autoplay-policy=no-user-gesture-required',
-      '--mute-audio',
-      `--remote-debugging-port=${cdpPort}`,
-      `--user-data-dir=${profileDir}`,
-      '--window-size=1280,800',
-      url,
-    ],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
-  );
-
-  let ws;
-  let daemonStarted = true;
-  const consoleErrors = [];
-  try {
-    await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/health`)).ok, 10000, 'hem serve');
-    const page = await waitFor(async () => {
-      const list = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
-      return list.find((p) => p.type === 'page' && p.url.includes(`127.0.0.1:${port}`));
-    }, 12000, 'chromium page');
-
-    ws = new WebSocket(page.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
-      ws.onopen = resolve;
-      ws.onerror = () => reject(new Error('CDP WebSocket error'));
-    });
-    let seq = 0;
-    const pending = new Map();
-    ws.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data);
-      if (msg.id && pending.has(msg.id)) {
-        const { resolve, reject } = pending.get(msg.id);
-        pending.delete(msg.id);
-        if (msg.error) reject(new Error(msg.error.message));
-        else resolve(msg.result);
-      } else if (msg.method === 'Runtime.exceptionThrown') {
-        consoleErrors.push(msg.params.exceptionDetails?.exception?.description || msg.params.exceptionDetails?.text || 'exception');
-      } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
-        consoleErrors.push(msg.params.args.map((a) => a.value ?? a.description).join(' '));
-      }
-    };
-    const send = (method, params = {}) => new Promise((resolve, reject) => {
-      const id = ++seq;
-      pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-    const evalJs = async (expression, awaitPromise = true) => {
-      const r = await send('Runtime.evaluate', { expression, awaitPromise, returnByValue: true });
-      if (r.exceptionDetails) {
-        throw new Error('page eval failed: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text));
-      }
-      return r.result?.value;
-    };
-
-    await send('Runtime.enable');
-    await send('Page.enable');
-    await waitFor(() => evalJs(`document.body.dataset.ready === '1'`), 15000, 'studio ready');
-
-    const snapshot = await evalJs(`(() => {
-      const s = window.__strudelBlood.state;
-      const pcm = s.pcm;
-      let peak = 0;
-      let sumSq = 0;
-      for (let i = 0; i < pcm.length; i++) {
-        const x = pcm[i];
-        if (!Number.isFinite(x)) throw new Error('non-finite browser PCM at ' + i);
-        const a = Math.abs(x);
-        if (a > peak) peak = a;
-        sumSq += x * x;
-      }
-      const endInt16 = Math.round(Math.max(-1, Math.min(1, pcm[pcm.length - 1])) * 32767);
-      // Sample a compact PCM16 digest inside the browser using the same clamping as encodeWav.
-      const i16 = new Int16Array(pcm.length);
-      for (let i = 0; i < pcm.length; i++) {
-        const x = Math.max(-1, Math.min(1, pcm[i]));
-        i16[i] = Math.round(x < 0 ? x * 32768 : x * 32767);
-      }
-      // Encode WAV bytes digest asynchronously via subtle crypto.
-      return crypto.subtle.digest('SHA-256', i16.buffer).then((hashBuf) => {
-        const hex = [...new Uint8Array(hashBuf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-        return {
-          title: s.song.title,
-          tempo: s.song.tempo,
-          durationSec: s.song.durationSec,
-          events: s.song.events.length,
-          wasmReady: s.wasmReady,
-          engineMode: s.engineMode,
-          irBars: s.session?.ir?.meta?.bars ?? null,
-          irChannels: s.session?.ir?.channels?.length ?? null,
-          irBuses: s.session?.ir?.mixer?.buses?.length ?? null,
-          pcmFrames: pcm.length,
-          peak: Math.round(peak * 10000) / 10000,
-          rms: Math.round(Math.sqrt(sumSq / Math.max(1, pcm.length)) * 10000) / 10000,
-          endSampleAbs: Math.abs(endInt16),
-          pcm16Sha256: hex,
-        };
-      });
-    })()`);
-
-    assert.equal(consoleErrors.length, 0, `Chromium console errors: ${consoleErrors.join(' | ')}`);
-    assert.equal(snapshot.wasmReady, true, 'Chromium wasmReady');
-    assert.equal(snapshot.engineMode, 'wasm', 'Chromium engineMode must be wasm');
-    assert.equal(snapshot.title, expectedSong.title, 'Chromium title');
-    assert.equal(snapshot.events, expectedSong.events.length, 'Chromium event count');
-    assert.equal(snapshot.irBars, 2, 'Chromium IR bars');
-    assert.equal(snapshot.irChannels, 4, 'Chromium IR channels');
-    assert.equal(snapshot.irBuses, 2, 'Chromium IR buses');
-    assert.equal(snapshot.endSampleAbs, 0, 'Chromium preview end sample must fade to zero');
-
-    const bunPreview = readWavHeader(expectedBrowserWav);
-    const bunPreviewSha = sha256(bunPreview.data);
-    assert.equal(snapshot.pcmFrames, bunPreview.frames, 'Chromium vs Bun browser bridge frame count');
-    assert.equal(snapshot.pcm16Sha256, bunPreviewSha, 'Chromium vs Bun browser bridge PCM16 SHA-256');
-
-    return { ran: true, browser: path.basename(chromeBin), ...snapshot };
-  } finally {
-    try { ws?.close(); } catch {}
-    try { chrome.kill('SIGKILL'); } catch {}
-    try { srv.kill('SIGTERM'); } catch {}
-    await Promise.all([
-      chrome.exitCode !== null ? null : new Promise((r) => { chrome.once('exit', r); setTimeout(r, 2000); }),
-      srv.exitCode !== null ? null : new Promise((r) => { srv.once('exit', r); setTimeout(r, 2000); }),
-    ]);
-    if (daemonStarted) {
-      try { hem(['daemon', 'stop']); } catch {}
-    }
-  }
-}
-
 async function main() {
   const actual = {
     schemaVersion: 1,
     engine: null,
-    v1Legacy: null,
     hmp2V1: null,
     hmp2V2: null,
-    browserLivePreview: null,
   };
 
   try {
@@ -527,8 +320,9 @@ async function main() {
     assert.equal(doctor.engine, 'blood-native', 'hem doctor engine');
     assert.equal(doctor.runtime, 'psychoscript-rust', 'hem doctor runtime');
     assert.equal(doctor.files.engine, true, 'hem doctor engine.wasm present');
-    assert.equal(doctor.files.browserBundle, true, 'hem doctor browser bundle present');
-    assert.equal(doctor.files.frontend, true, 'hem doctor frontend present');
+    assert.equal(doctor.files.dawLib, true, 'hem doctor daw.js present');
+    assert.equal(doctor.files.dawGuest, true, 'hem doctor daw guest runtime present');
+    assert.equal(doctor.files.demo, true, 'hem doctor demo present');
     assert.deepEqual(version.hmp2, [1, 2], 'hem version must support HMP2 layouts 1 and 2');
     assert.equal(version.legacyChannels, 1, 'legacy channels');
     assert.equal(version.projectChannels, 2, 'project channels');
@@ -543,65 +337,12 @@ async function main() {
       legacyChannels: version.legacyChannels,
       projectChannels: version.projectChannels,
       protocol: version.protocol,
-      sampleRate: SR,
+      sampleRate: SAMPLE_RATE,
     };
 
     const wasmExports = loadEngine(path.join(root, 'engine/engine.wasm'));
-    const wasmModule = { exports: wasmExports };
 
-    // 2. Legacy v1 script + native mono + browser mono preview.
-    {
-      const src = path.join(fixturesDir, 'v1-legacy.js');
-      const check = hemJson(['check', src]);
-      const plan = hemJson(['plan', src]);
-      const song = hemJson(['events', src, '--format', 'json']);
-      assert.equal(check.ok, true, 'v1 check ok');
-      assert.equal(check.format, 'v1', 'v1 check format');
-      assert.equal(plan.format, 'v1', 'v1 plan fallback format');
-
-      const nativeWavPath = path.join(workDir, 'v1-native.wav');
-      const renderRep = hemJson(['render', src, '-o', nativeWavPath]);
-      const nativeWav = fs.readFileSync(nativeWavPath);
-      const analysis = hemJson(['analyze', nativeWavPath]);
-
-      const browserRes = renderBrowserMono(song, wasmExports);
-      assert.equal(browserRes.mode, 'wasm', 'v1 browser mono preview mode must be wasm');
-      const browserWav = Buffer.from(await encodeBrowserMonoWav(browserRes.pcm, SR).arrayBuffer());
-
-      const hostMono = renderHostMono(song, wasmExports, SR);
-      assert.deepEqual(browserRes.pcm, hostMono, 'web/engine.js must match engine/host.mjs mono PCM');
-
-      const delta = maxPcm16DeltaLsb(nativeWav, browserWav);
-      assert.ok(delta.maxDelta <= 1, `v1 native vs browser mono PCM16 delta ${delta.maxDelta} > 1 LSB`);
-
-      const canon = canonicalEvents(song);
-      actual.v1Legacy = {
-        metadata: {
-          title: check.title,
-          tempo: check.tempo,
-          durationSec: check.durationSec,
-          format: check.format,
-          events: check.events,
-          tracks: check.tracks,
-          eventsSha256: sha256(JSON.stringify(canon)),
-        },
-        nativeMono: {
-          reportChannels: renderRep.channels,
-          reportFrames: renderRep.frames,
-          reportSampleRate: renderRep.sampleRate,
-          wav: wavMetrics(nativeWav),
-          analyze: summarizeAnalyze(analysis),
-        },
-        browserMonoPreview: {
-          mode: browserRes.mode,
-          wav: wavMetrics(browserWav),
-          maxDeltaVsNativeLsb: delta.maxDelta,
-        },
-      };
-      console.log(`ok - v1 legacy (events=${check.events}, mono delta=${delta.maxDelta} LSB, diffSamples=${delta.diffSamples})`);
-    }
-
-    // 3. HMP2 v1 and v2 layouts + native stereo master/stem + WASM parity + browser mono preview.
+    // 2. HMP2 v1 and v2 layouts + native stereo master/stem + WASM parity.
     for (const [key, fileName, expectedVersion, expectedBusCount] of [
       ['hmp2V1', 'v2-hmp2-v1.js', 1, 0],
       ['hmp2V2', 'v2-hmp2-v2.js', 2, 2],
@@ -632,7 +373,7 @@ async function main() {
       assert.equal(layout.magic, 'HMP2', `${key} magic`);
       assert.equal(layout.version, expectedVersion, `${key} binary version`);
       assert.equal(layout.totalBytes, layout.expectedBytes, `${key} exact HMP2 byte length`);
-      assert.equal(layout.sampleRate, SR, `${key} sampleRate`);
+      assert.equal(layout.sampleRate, SAMPLE_RATE, `${key} sampleRate`);
       assert.equal(layout.busCount, expectedBusCount, `${key} bus count`);
       assert.equal(layout.fadeEnabled, true, `${key} fade flag bit 0`);
       assert.equal(layout.bypassComp, false, `${key} default master comp enabled (bit 1 = 0)`);
@@ -655,10 +396,10 @@ async function main() {
       assert.equal(masterRep.channels, 2, `${key} native master stereo`);
       assert.equal(stem0Rep.channels, 2, `${key} native stem 0 stereo`);
 
-      const wasmMasterPcm = await renderHmp2(wasmModule, packed, { stem: -1, sampleRate: SR });
-      const wasmStem0Pcm = await renderHmp2(wasmModule, packed, { stem: 0, sampleRate: SR });
-      const wasmMasterWav = encodeWavStereo(wasmMasterPcm, SR);
-      const wasmStem0Wav = encodeWavStereo(wasmStem0Pcm, SR);
+      const wasmMasterPcm = await renderHmp2({ exports: wasmExports }, packed, { stem: -1, sampleRate: SAMPLE_RATE });
+      const wasmStem0Pcm = await renderHmp2({ exports: wasmExports }, packed, { stem: 0, sampleRate: SAMPLE_RATE });
+      const wasmMasterWav = encodeWavStereo(wasmMasterPcm, SAMPLE_RATE);
+      const wasmStem0Wav = encodeWavStereo(wasmStem0Pcm, SAMPLE_RATE);
       const masterDelta = maxPcm16DeltaLsb(masterWav, wasmMasterWav);
       const stem0Delta = maxPcm16DeltaLsb(stem0Wav, wasmStem0Wav);
       assert.ok(masterDelta.maxDelta <= 1, `${key} master native vs WASM delta ${masterDelta.maxDelta} > 1 LSB`);
@@ -670,15 +411,6 @@ async function main() {
 
       const stem0Metrics = wavMetrics(stem0Wav);
       assert.equal(stem0Metrics.endSampleAbs, 0, `${key} stem0 end fade to zero`);
-
-      // Browser mono preview bridge over the compiled events JSON.
-      const browserRes = renderBrowserMono(song, wasmExports);
-      assert.equal(browserRes.mode, 'wasm', `${key} browser mono preview mode`);
-      const browserWav = Buffer.from(await encodeBrowserMonoWav(browserRes.pcm, SR).arrayBuffer());
-      const browserMetrics = wavMetrics(browserWav);
-      assert.equal(browserMetrics.channels, 1, `${key} browser preview is mono`);
-      assert.equal(browserMetrics.endSampleAbs, 0, `${key} browser preview end fade to zero`);
-      assert.ok(browserMetrics.peak > 0.01, `${key} browser preview non-silent`);
 
       const canon = canonicalEvents(song);
       actual[key] = {
@@ -712,44 +444,14 @@ async function main() {
           wav: stem0Metrics,
           maxDeltaVsWasmLsb: stem0Delta.maxDelta,
         },
-        browserMonoPreview: {
-          mode: browserRes.mode,
-          wav: browserMetrics,
-        },
       };
       console.log(
         `ok - ${key} (HMP2 v${layout.version}, ${layout.totalBytes}B, flags=${layout.flags}, ` +
         `master maxLrDiff=${masterMetrics.maxLrDiff}, wasmDelta=${masterDelta.maxDelta}/${stem0Delta.maxDelta} LSB)`,
       );
-
-      // Keep v2 browser WAV around for optional live Chromium comparison.
-      if (key === 'hmp2V2' && !skipBrowser) {
-        const live = await runBrowserPreviewCheck(src, song, browserWav);
-        if (live.ran) {
-          actual.browserLivePreview = {
-            browser: live.browser,
-            title: live.title,
-            tempo: live.tempo,
-            durationSec: live.durationSec,
-            events: live.events,
-            irBars: live.irBars,
-            irChannels: live.irChannels,
-            irBuses: live.irBuses,
-            pcmFrames: live.pcmFrames,
-            peak: live.peak,
-            rms: live.rms,
-            endSampleAbs: live.endSampleAbs,
-            pcm16Sha256: live.pcm16Sha256,
-          };
-          console.log(`ok - live Chromium mono preview (${live.browser}, frames=${live.pcmFrames}, exact match with Bun bridge)`);
-        } else {
-          console.log(`skip - live Chromium mono preview (${live.reason})`);
-        }
-      }
     }
 
     if (updateExpectations) {
-      assert.ok(actual.browserLivePreview, 'Updating expectations requires a live Chromium run');
       fs.writeFileSync(expectationsPath, JSON.stringify(actual, null, 2) + '\n');
       console.log(`Updated ${path.relative(repoRoot, expectationsPath)}`);
       return;
@@ -759,15 +461,9 @@ async function main() {
     const expected = JSON.parse(fs.readFileSync(expectationsPath, 'utf8'));
     assert.deepEqual(actual.schemaVersion, expected.schemaVersion, 'schemaVersion mismatch');
     assert.deepEqual(actual.engine, expected.engine, 'engine version metadata mismatch');
-    assert.deepEqual(actual.v1Legacy, expected.v1Legacy, 'v1Legacy mismatch');
     assert.deepEqual(actual.hmp2V1, expected.hmp2V1, 'hmp2V1 mismatch');
     assert.deepEqual(actual.hmp2V2, expected.hmp2V2, 'hmp2V2 mismatch');
-    if (actual.browserLivePreview !== null) {
-      assert.deepEqual(actual.browserLivePreview, expected.browserLivePreview, 'browserLivePreview mismatch');
-    } else if (!skipBrowser) {
-      console.log('note - skipped live Chromium expectation comparison (chromium unavailable)');
-    }
-    console.log('\nISSUE 30 PASSED (all metadata, HMP2 v1/v2 layouts, native stereo and browser mono preview matched expectations)');
+    console.log('\nISSUE 30 PASSED (all metadata, HMP2 v1/v2 layouts, and native stereo parity matched expectations)');
   } finally {
     try { hem(['daemon', 'stop']); } catch {}
     fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });

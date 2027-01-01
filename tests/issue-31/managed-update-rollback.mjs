@@ -487,13 +487,18 @@ function mcpCallExpectError(toolName, args) {
   });
 }
 
-function songV1(title, notePat) {
-  return `const title = '${title}'
-const tempo = 120
-const durationSec = 4
-const tracks = [
-  { name: 'lead', timbre: 0, gain: 0.5, pat: note("${notePat}") },
-]
+function songV2(title, notePat) {
+  const notes = notePat.trim().split(/\s+/).map(
+    (note, i) => `  { beat: ${i}, dur: 0.75, note: ${JSON.stringify(note)}, vel: 0.8 },`,
+  );
+  return `// @hemiola 2
+const p = daw.project({ title: ${JSON.stringify(title)}, tempo: 120, bars: 4 })
+p.channel('lead', { preset: 'bell', gainDb: -6 })
+p.pattern('lead', { bars: 4 })
+  .notes('lead', [
+${notes.join('\n')}
+  ])
+p.clip('lead', { bar: 0, repeat: 1 })
 `;
 }
 
@@ -507,9 +512,14 @@ try {
   git(['remote', 'add', 'origin', OFFICIAL_ORIGIN]);
   fs.mkdirSync(path.join(fakeRepo, 'examples'), { recursive: true });
   fs.mkdirSync(path.join(fakeRepo, 'rust'));
+  fs.mkdirSync(path.join(fakeRepo, 'engine'));
   fs.writeFileSync(path.join(fakeRepo, 'rust/Cargo.toml'), '# disposable cargo stub fixture\n');
+  fs.writeFileSync(
+    path.join(fakeRepo, 'engine/package.lock'),
+    'Lock {\n  deps: [\n    LockedDep {\n      name: "audio"\n      ref: "refs/tags/v0.0.30"\n    }\n  ]\n}\n',
+  );
   fs.writeFileSync(path.join(fakeRepo, 'examples/v2-headless.js'), '// disposable fixture v1\n');
-  git(['add', 'examples/v2-headless.js', 'rust/Cargo.toml']);
+  git(['add', 'examples/v2-headless.js', 'rust/Cargo.toml', 'engine/package.lock']);
   git(['commit', '-m', 'Initial disposable install']);
   const oldSha = git(['rev-parse', 'HEAD']).stdout.trim();
 
@@ -553,8 +563,8 @@ try {
 
   const scriptA1 = path.join(runDir, 'a1.js');
   const scriptA2 = path.join(runDir, 'a2.js');
-  const sourceA1 = songV1('Alpha v1', 'c4 e4 g4 c5');
-  const sourceA2 = songV1('Alpha v2', 'd4 f4 a4 d5');
+  const sourceA1 = songV2('Alpha v1', 'c4 e4 g4 c5');
+  const sourceA2 = songV2('Alpha v2', 'd4 f4 a4 d5');
   fs.writeFileSync(scriptA1, sourceA1);
   fs.writeFileSync(scriptA2, sourceA2);
 
@@ -710,7 +720,7 @@ try {
   const listB0 = runJson(linkPath, ['session', 'list']);
   assert.ok(!listB0.sessions.some((s) => s.name === 'song-a'), 'sockB must not inherit sockA session');
   const scriptB = path.join(runDir, 'b1.js');
-  const sourceB = songV1('Beta v1', 'g4 bb4 d5 g5');
+  const sourceB = songV2('Beta v1', 'g4 bb4 d5 g5');
   fs.writeFileSync(scriptB, sourceB);
   assert.equal(runJson(linkPath, ['session', 'script', scriptB, '--name', 'song-b']).ok, true);
   assert.equal(

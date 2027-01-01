@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "engine": {
     "backend": "Blood",
-    "bloodVersion": "0.0.23",
+    "bloodVersion": "0.0.30",
     "catalogVersion": 2,
     "dspVersion": "2.10.0",
     "hmp2": [
@@ -14,63 +14,6 @@
     "projectChannels": 2,
     "protocol": 1,
     "sampleRate": 48000
-  },
-  "v1Legacy": {
-    "metadata": {
-      "title": "Issue 30 V1 Legacy",
-      "tempo": 120,
-      "durationSec": 2,
-      "format": "v1",
-      "events": 12,
-      "tracks": {
-        "bass": 2,
-        "hat": 4,
-        "kick": 2,
-        "lead": 4
-      },
-      "eventsSha256": "644093c74a51a5db4d1c6f77b25987effc71fd97b5f006f8097db66263ef0284"
-    },
-    "nativeMono": {
-      "reportChannels": 1,
-      "reportFrames": 96000,
-      "reportSampleRate": 48000,
-      "wav": {
-        "channels": 1,
-        "sampleRate": 48000,
-        "frames": 96000,
-        "peak": 0.8036,
-        "rms": 0.1439,
-        "endSampleAbs": 0,
-        "dataSha256": "0df27472ae6ab6e6b40a2e8c0bc5fa7ee43b868925a0598db6559e6c94806afe"
-      },
-      "analyze": {
-        "channels": 1,
-        "sampleRate": 48000,
-        "frames": 96000,
-        "durationSec": 2,
-        "peak": 0.8036,
-        "rms": 0.1439,
-        "clippedSamples": 0,
-        "dcOffset": 0.000038,
-        "crestFactorDb": 14.94,
-        "integratedLoudnessLufs": -19.45,
-        "truePeakDb": -1.73,
-        "stereoCorrelation": null
-      }
-    },
-    "browserMonoPreview": {
-      "mode": "wasm",
-      "wav": {
-        "channels": 1,
-        "sampleRate": 48000,
-        "frames": 96000,
-        "peak": 0.8036,
-        "rms": 0.1439,
-        "endSampleAbs": 0,
-        "dataSha256": "61b8d011c8f49bf7f380f168e5d8ce0c7e824542fde72abc1ba1da0adf093222"
-      },
-      "maxDeltaVsNativeLsb": 1
-    }
   },
   "hmp2V1": {
     "metadata": {
@@ -192,18 +135,6 @@
         "correlation": 1
       },
       "maxDeltaVsWasmLsb": 1
-    },
-    "browserMonoPreview": {
-      "mode": "wasm",
-      "wav": {
-        "channels": 1,
-        "sampleRate": 48000,
-        "frames": 96000,
-        "peak": 0.648,
-        "rms": 0.143,
-        "endSampleAbs": 0,
-        "dataSha256": "c28581773b21128b8ad6896bac6e1dc8b36cc91d5a296ad57e611615ea180466"
-      }
     }
   },
   "hmp2V2": {
@@ -393,33 +324,6 @@
         "correlation": 1
       },
       "maxDeltaVsWasmLsb": 1
-    },
-    "browserMonoPreview": {
-      "mode": "wasm",
-      "wav": {
-        "channels": 1,
-        "sampleRate": 48000,
-        "frames": 192000,
-        "peak": 0.6397,
-        "rms": 0.1455,
-        "endSampleAbs": 0,
-        "dataSha256": "58aa331edb87f0fc4e597829931ed1271ad8626b58a4047f6eb44442e57616ab"
-      }
     }
-  },
-  "browserLivePreview": {
-    "browser": "chromium",
-    "title": "Issue 30 HMP2 V2",
-    "tempo": 120,
-    "durationSec": 4,
-    "events": 30,
-    "irBars": 2,
-    "irChannels": 4,
-    "irBuses": 2,
-    "pcmFrames": 192000,
-    "peak": 0.6397,
-    "rms": 0.1455,
-    "endSampleAbs": 0,
-    "pcm16Sha256": "58aa331edb87f0fc4e597829931ed1271ad8626b58a4047f6eb44442e57616ab"
   }
 }

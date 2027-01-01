@@ -25,5 +25,6 @@ rm -rf "$TMPDIR"
 ## Scope notes
 
 - Never invokes `git fetch` or real `cargo` builds; `validate_repo` non-local fetch/fast-forward is outside this offline harness.
+- The disposable git repo includes `engine/package.lock` pinned to `refs/tags/v0.0.30` so `rust/src/update.rs` resolves the Blood toolchain version, and session scripts use ProjectIR v2 (`// @hemiola 2`) syntax.
 - The stubbed candidate `mcp` handshake responds directly without spawning a daemon so no third Unix socket is created during verification.
 - Marks daemons as started before spawning so `finally` stops them even on post-spawn errors, checks `/tmp/hm-<uid>` for new entries without deleting pre-existing files, and removes only the temporary run root.

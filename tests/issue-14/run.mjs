@@ -2,8 +2,8 @@
 // Issue #14 verification suite:
 // Compare native (`hem render`) and WebAssembly (`engine/engine.wasm`) DSP under
 // identical synthetic inputs, matching sample rates (48 kHz), and channel mappings.
-// Quantifies PCM16 & float errors, rejects non-finite output, checks rate/channel/
-// non-finite error paths, and explicitly distinguishes the browser mono bridge.
+// Quantifies PCM16 & float errors, rejects non-finite output, and checks rate/channel/
+// non-finite error paths.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -14,14 +14,8 @@ import {
   ENGINE_SR,
   loadEngine,
   renderSong as renderHostMono,
-  writeWav as writeHostMonoWav,
 } from '../../engine/host.mjs';
 import { encodeWavStereo, renderHmp2, validateHmp2 } from '../../lib/hmp2.mjs';
-import {
-  SR as BROWSER_SR,
-  encodeWav as encodeBrowserMonoWav,
-  renderSong as renderBrowserMono,
-} from '../../web/engine.js';
 import {
   decodeWavPcm16,
   encodeWavPcm16,
@@ -252,18 +246,6 @@ function swapStereoWav(wavBuf) {
   return copy;
 }
 
-function downmixStereoMidToMonoWav(stereoWav) {
-  const w = readWavHeader(stereoWav);
-  assert.equal(w.channels, 2);
-  const mid = new Float32Array(w.frames);
-  for (let f = 0; f < w.frames; f++) {
-    const l = w.data.readInt16LE(f * 4) / 32768;
-    const r = w.data.readInt16LE(f * 4 + 2) / 32768;
-    mid[f] = 0.5 * (l + r);
-  }
-  return encodeWavPcm16([mid], w.sampleRate);
-}
-
 // Render HMP2 via WASM directly, supporting both v1/v2 flags<=7 and paged flag 8.
 // Refreshes typed-array views after `render_project` in case WASM memory grew,
 // and strictly rejects non-finite output before returning.
@@ -302,13 +284,6 @@ function renderMonoHostStrict(song, wasmExports, sr = ENGINE_SR) {
   return pcm;
 }
 
-function renderMonoBrowserStrict(song, wasmExports) {
-  const res = renderBrowserMono(song, wasmExports);
-  assert.equal(res.mode, 'wasm', 'browser mono bridge must execute WASM (not JS fallback)');
-  assertAllFinite(res.pcm, 'browser mono bridge (web/engine.js)');
-  return res;
-}
-
 function callWasmConvolve(wasmExports, input, ir) {
   const n = input.length;
   const inPtr = wasmExports.blood_alloc(Math.max(4, n * 4), 16);
@@ -328,12 +303,6 @@ function callWasmConvolve(wasmExports, input, ir) {
     try { wasmExports.blood_free(irPtr, Math.max(4, ir.length * 4)); } catch {}
     try { wasmExports.blood_free(outPtr, Math.max(4, n * 4)); } catch {}
   }
-}
-
-function floatArrayToMonoWavBuffer(pcm, sr = ENGINE_SR) {
-  const out = path.join(workDir, 'tmp-host-mono.wav');
-  writeHostMonoWav(out, pcm, sr);
-  return fs.readFileSync(out);
 }
 
 // Create a shallow copy of wasmExports with one function poisoned to confirm
@@ -401,7 +370,6 @@ async function main() {
     engine: null,
     wasmExports: [],
     fixtures: {},
-    browserMonoBridge: {},
     negativeChecks: {},
   };
 
@@ -411,7 +379,6 @@ async function main() {
     const doctor = hemJson(['doctor']);
     assert.equal(doctor.ok, true, 'hem doctor ok');
     assert.equal(doctor.engine, 'blood-native', 'hem doctor engine');
-    assert.equal(BROWSER_SR, ENGINE_SR, 'browser and engine sample rates must match');
     assert.deepEqual(version.hmp2, [1, 2], 'supported HMP2 versions');
 
     const wasmExports = loadEngine(path.join(root, 'engine/engine.wasm'));
@@ -430,44 +397,25 @@ async function main() {
       hmp2: version.hmp2,
     };
 
-    // 2. Legacy v1 mono fixture (native mono vs WASM render_events vs browser mono bridge).
+    // 2. ProjectIR v2 compiled events through engine/host.mjs render_events.
     {
-      const src = path.join(issue30Fixtures, 'v1-legacy.js');
+      const src = path.join(issue30Fixtures, 'v2-hmp2-v1.js');
       const song = hemJson(['events', src, '--format', 'json']);
-      const nativeWavPath = path.join(workDir, 'v1-native.wav');
-      const rep = hemJson(['render', src, '-o', nativeWavPath]);
-      assert.equal(rep.sampleRate, ENGINE_SR);
-      assert.equal(rep.channels, 1);
-
-      const nativeWav = fs.readFileSync(nativeWavPath);
       const wasmPcm = renderMonoHostStrict(song, wasmExports, ENGINE_SR);
-      const wasmWav = floatArrayToMonoWavBuffer(wasmPcm, ENGINE_SR);
-      const cmp = comparePcm16Wavs(nativeWav, wasmWav, 'v1-legacy native vs wasm');
-      assert.equal(cmp.sampleRate, ENGINE_SR);
-      assert.equal(cmp.channels, 1);
-      assert.ok(cmp.maxDeltaLsb <= 1, `v1-legacy native vs wasm maxDeltaLsb=${cmp.maxDeltaLsb} > 1`);
-
-      const browserRes = renderMonoBrowserStrict(song, wasmExports);
-      assert.deepEqual(browserRes.pcm, wasmPcm, 'browser mono WASM Float32 must equal host render_events');
-      const browserWav = Buffer.from(await encodeBrowserMonoWav(browserRes.pcm, BROWSER_SR).arrayBuffer());
-      const browserCmp = comparePcm16Wavs(nativeWav, browserWav, 'v1-legacy native vs browser mono bridge');
-      assert.ok(browserCmp.maxDeltaLsb <= 1, `v1-legacy browser bridge maxDeltaLsb=${browserCmp.maxDeltaLsb} > 1`);
-
-      report.fixtures.v1LegacyMono = {
-        source: 'tests/issue-30/fixtures/v1-legacy.js',
-        targetPair: 'native hem render (mono) vs wasm render_events (mono)',
-        nativeVsWasm: cmp,
+      const expectedFrames = Math.max(1, Math.round(song.durationSec * ENGINE_SR));
+      assert.equal(wasmPcm.length, expectedFrames, 'v2 events host render_events frame count');
+      let peak = 0;
+      for (const v of wasmPcm) {
+        if (Math.abs(v) > peak) peak = Math.abs(v);
+      }
+      assert.ok(peak > 0.01, `v2 events host render_events silent (peak=${peak})`);
+      report.fixtures.v2EventsHostMono = {
+        source: 'tests/issue-30/fixtures/v2-hmp2-v1.js',
+        target: 'engine/host.mjs render_events (mono event preview)',
+        frames: wasmPcm.length,
+        peak: round(peak, 6),
       };
-      report.browserMonoBridge.v1Legacy = {
-        bridge: 'web/engine.js renderSong + encodeWav (render_events, mono-only)',
-        pcmFloatExactMatchWithHost: true,
-        roundingNote: 'web/engine.js scales negatives by 32768 while native/host scale symmetrically by 32767',
-        vsNativeMono: browserCmp,
-      };
-      console.log(
-        `ok - v1-legacy mono: native vs wasm maxDelta=${cmp.maxDeltaLsb} LSB (diff=${cmp.diffSamples}), ` +
-        `browser bridge maxDelta=${browserCmp.maxDeltaLsb} LSB (diff=${browserCmp.diffSamples})`,
-      );
+      console.log(`ok - v2 events host render_events: frames=${wasmPcm.length}, peak=${round(peak, 6)}`);
     }
 
     // 3. HMP2 v1 and v2 stereo fixtures (reusing tests/issue-30/fixtures/).
@@ -510,17 +458,6 @@ async function main() {
       const swappedCmp = comparePcm16Wavs(nativeMaster, swapStereoWav(wasmMaster), `${key} swapped`);
       assert.ok(swappedCmp.maxDeltaLsb > 1000, `${key} L/R swap check did not detect swap`);
 
-      // Explicitly distinguish the browser mono bridge from native stereo HMP2 output.
-      const browserRes = renderMonoBrowserStrict(song, wasmExports);
-      const browserWav = Buffer.from(await encodeBrowserMonoWav(browserRes.pcm, BROWSER_SR).arrayBuffer());
-      const nativeMidWav = downmixStereoMidToMonoWav(nativeMaster);
-      const browserVsMid = comparePcm16Wavs(nativeMidWav, browserWav, `${key} native mid vs browser mono`);
-      assert.equal(readWavHeader(browserWav).channels, 1, `${key} browser bridge must stay mono`);
-      assert.ok(
-        browserVsMid.maxDeltaLsb > 100,
-        `${key} browser mono preview unexpectedly matched HMP2 stereo mid (${browserVsMid.maxDeltaLsb} LSB)`,
-      );
-
       report.fixtures[key] = {
         source: `tests/issue-30/fixtures/${fileName}`,
         hmp2Version: expectedVersion,
@@ -530,16 +467,10 @@ async function main() {
         stem0: stem0Cmp,
         swapControlMaxDeltaLsb: swappedCmp.maxDeltaLsb,
       };
-      report.browserMonoBridge[key] = {
-        note: 'Browser bridge renders compiled events as mono render_events; ignores HMP2 stereo panning, buses, sends, and automation.',
-        browserChannels: 1,
-        nativeChannels: 2,
-        vsNativeMidDownmix: browserVsMid,
-      };
       console.log(
         `ok - ${key} (v${expectedVersion}, flags=${packed.readUInt16LE(6)}): ` +
         `master maxDelta=${masterCmp.maxDeltaLsb} LSB (diff=${masterCmp.diffSamples}), ` +
-        `stem0 maxDelta=${stem0Cmp.maxDeltaLsb} LSB, browserVsMid maxDelta=${browserVsMid.maxDeltaLsb} LSB`,
+        `stem0 maxDelta=${stem0Cmp.maxDeltaLsb} LSB`,
       );
     }
 
@@ -755,11 +686,10 @@ async function main() {
         );
       }
 
-      // Poisoned render_events output must be rejected by both host and browser strict wrappers.
-      const v1Song = hemJson(['events', path.join(issue30Fixtures, 'v1-legacy.js'), '--format', 'json']);
+      // Poisoned render_events output must be rejected by the host wrapper.
+      const v2Song = hemJson(['events', path.join(issue30Fixtures, 'v2-hmp2-v1.js'), '--format', 'json']);
       const poisonedEventsWasm = makePoisonedWasm(wasmExports, 'render_events', NaN);
-      assert.throws(() => renderMonoHostStrict(v1Song, poisonedEventsWasm, ENGINE_SR), /Non-finite output/);
-      assert.throws(() => renderMonoBrowserStrict(v1Song, poisonedEventsWasm), /Non-finite output/);
+      assert.throws(() => renderMonoHostStrict(v2Song, poisonedEventsWasm, ENGINE_SR), /Non-finite output/);
 
       // Poisoned render_project output must be rejected (not clamped by encodeWavStereo).
       const v2Packed = fs.readFileSync(path.join(workDir, 'hmp2V2Stereo.hmp2'));
@@ -822,7 +752,7 @@ async function main() {
       fs.mkdirSync(path.dirname(path.resolve(jsonOutPath)), { recursive: true });
       fs.writeFileSync(jsonOutPath, JSON.stringify(report, null, 2) + '\n');
     }
-    console.log('\nISSUE 14 PASSED (native vs WASM parity, non-finite rejection, channel mapping, browser mono bridge distinguished)');
+    console.log('\nISSUE 14 PASSED (native vs WASM parity, convolution, non-finite rejection, channel mapping)');
   } finally {
     try { hem(['daemon', 'stop']); } catch {}
     fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
