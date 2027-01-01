@@ -410,49 +410,28 @@ check('fromStrudel: hap conversion with Fraction-like spans, gain, note/n, drums
 check('fromStrudel: pitch, rest and alias precedence', () => {
   const p = daw.project({ tempo: 120, bars: 2 });
   p.channel('lead').channel('dr');
-  const span = (begin, end, value) => ({ whole: { begin: begin, end: end }, value: value });
+  const span = (begin, end, value) => ({ whole: { begin, end }, value });
   const build = (name, haps, channel) => {
     p.pattern(name, { bars: 2 }).fromStrudel(channel || 'lead', { queryArc: () => haps });
     return p.toIR().patterns[name].notes;
   };
-  const pitched = build('pitch', [
-    span(0, 0.25, { note: 'c4', n: 'e4' }),
-    span(0, 0.25, { n: 'a3' }),
-    span(0, 0.25, { note: 'c4', midi: 72, freq: 220 }),
-    span(0, 0.25, { midi: 64, n: 'c4' }),
-    span(0, 0.25, { freq: 0, midi: 65, note: 'c4' }),
-    span(0, 0.25, { freq: NaN, midi: 66 }),
-    span(0, 0.25, { freq: -1, midi: 67 }),
-    span(0, 0.25, { freq: '220', midi: 70 }),
-    span(0, 0.25, { midi: null, note: 'b3' }),
-    span(0, 0.25, 'd4'),
-    span(0, 0.25, 67),
-    span(0, 0.25, { note: 'bd' }),
-    span(0, 0.25, { note: 'bd', n: 'c4' }),
-    span(0, 0.25, { n: 'c4' }),
-    span(0, 0.25, { note: 'q9' })
-  ]);
-  assert.deepEqual(pitched.map((n) => [n.midi, n.freq]), [
-    [60, 0], [57, 0], [null, 220], [64, 0], [65, 0], [66, 0], [67, 0],
-    [70, 0], [59, 0], [62, 0], [67, 0], [null, 0], [null, 0], [60, 0], [null, 0]
-  ]);
+  const cases = [
+    [{ note: 'c4', n: 'e4' }, 60], [{ n: 'a3' }, 57],
+    [{ note: 'c4', midi: 72, freq: 220 }, null, 220],
+    [{ midi: 64, n: 'c4' }, 64], [{ midi: null, note: 'b3' }, 59],
+    ...[0, NaN, -1, '220'].map(freq => [{ freq, midi: 65, note: 'c4' }, 65]),
+    ['d4', 62], [67, 67], [{ note: 'bd' }, null], [{ note: 'bd', n: 'c4' }, null],
+    [{ n: 'c4' }, 60], [{ note: 'q9' }, null],
+  ];
+  const pitched = build('pitch', cases.map(([value]) => span(0, 0.25, value)));
+  assert.deepEqual(pitched.map(n => [n.midi, n.freq]), cases.map(([, midi, freq = 0]) => [midi, freq]));
 
-  const rests = build('rests', [
-    span(0, 0.25, { note: '~' }),
-    span(0, 0.25, { n: ' rest ' }),
-    span(0, 0.25, { n: '-' }),
-    span(0, 0.25, '~'),
-    span(0, 0.25, ''),
-    span(0, 0.25, 'REST'),
-    span(0, 0.25, { s: 'bd', sound: '~' }),
-    span(0, 0.25, { s: '~', sound: 'hh' }),
-    span(0, 0.25, { note: '~', n: 'c4' }),
-    span(0, 0.25, { n: 'c4', note: 'bd' })
-  ], 'dr');
-  assert.equal(rests.length, 2);
-  assert.deepEqual(rests.map((n) => [n.midi, n.freq, n.vel, n.accent]), [
-    [null, 0, 0.9, false], [null, 0, 0.9, false]
-  ]);
+  // Distinct start times identify which aliases produced the two drum hits.
+  const rests = [{ note: '~' }, { n: ' rest ' }, { n: '-' }, '~', '', 'REST',
+    { s: 'bd', sound: '~' }, { s: '~', sound: 'hh' },
+    { note: '~', n: 'c4' }, { n: 'c4', note: 'bd' }];
+  const hits = build('rests', rests.map((value, i) => span(i / 8, (i + 1) / 8, value)), 'dr');
+  assert.deepEqual(hits.map(n => [n.beat, n.midi, n.freq]), [[3.5, null, 0], [4.5, null, 0]]);
 
   const spans = build('spans', [
     { whole: { begin: 0, end: 0.25 }, part: { begin: 0.5, end: 0.75 }, value: 'c4' },
