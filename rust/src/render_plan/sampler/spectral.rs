@@ -5,23 +5,9 @@ const HOP: usize = 480;
 const LIMIT: usize = 24 * 1024 * 1024;
 const BANDS: [f64; 9] = [90., 450., 850., 1500., 2400., 3700., 5500., 8000., 11200.];
 pub(super) fn load(root: &Path, v: &Value) -> Result<Vec<u8>, String> {
-    let m = v.as_object().ok_or("expected spectral sampler")?;
-    let path = Path::new(v["spectral"].as_str().ok_or("missing spectral file")?);
-    let pcm = path.extension().and_then(|x| x.to_str()) == Some("s16le");
-    let limit = if pcm {
-        check_keys(m, &["spectral", "floor", "cutoffHz"], "phase")?;
-        64_000_000
-    } else {
-        check_keys(
-            m,
-            &["spectral", "side", "noise", "width", "tilt"],
-            "spectral",
-        )?;
-        if path.extension().and_then(|x| x.to_str()) != Some("hsp") {
-            return Err("expected relative .hsp or .s16le path".into());
-        }
-        LIMIT
-    };
+    let (rel, pcm) = validate_spectral_keys(v)?;
+    let path = Path::new(rel);
+    let limit = if pcm { 64_000_000 } else { LIMIT };
     let mut file = root.canonicalize().map_err(|e| e.to_string())?;
     for c in path.components() {
         let Component::Normal(name) = c else {
@@ -161,13 +147,7 @@ pub(super) fn render(
     plan: &RenderPlan,
     i: usize,
 ) -> Result<Vec<f32>, String> {
-    let mut events = plan.events.iter().filter(|e| e.channel as usize == i);
-    let e = events
-        .next()
-        .ok_or("spectral sampler needs one C4 trigger")?;
-    if events.next().is_some() || (e.freq - 261.62558).abs() > 0.05 || plan.channels[i].tune != 0. {
-        return Err("spectral sampler accepts one untuned C4 trigger".into());
-    }
+    let e = validate_spectral_trigger(plan, i)?;
     if v["spectral"]
         .as_str()
         .is_some_and(|s| s.ends_with(".s16le"))

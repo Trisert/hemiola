@@ -484,7 +484,7 @@ impl SpectralSpec {
     }
 }
 
-fn validate_spectral_keys(v: &Value) -> Result<(String, bool), String> {
+fn validate_spectral_keys(v: &Value) -> Result<(&str, bool), String> {
     let m = v.as_object().ok_or("expected spectral sampler")?;
     let rel = v["spectral"].as_str().ok_or("missing spectral file")?;
     let path = Path::new(rel);
@@ -501,7 +501,7 @@ fn validate_spectral_keys(v: &Value) -> Result<(String, bool), String> {
             return Err("expected relative .hsp or .s16le path".into());
         }
     }
-    Ok((rel.to_string(), is_pcm))
+    Ok((rel, is_pcm))
 }
 
 fn parse_spectral_spec(v: &Value, is_pcm: bool) -> Result<SpectralSpec, String> {
@@ -678,7 +678,7 @@ pub(super) fn prepare(
                 return Err("spectral project exceeds 64M frames".into());
             }
             let (rel, is_pcm) = validate_spectral_keys(sval)?;
-            let (data, hash) = if let Some(cached) = spectral_assets.get(&rel) {
+            let (data, hash) = if let Some(cached) = spectral_assets.get(rel) {
                 reuse::record_spectral_asset_hit();
                 cached.clone()
             } else {
@@ -688,7 +688,7 @@ pub(super) fn prepare(
                 reuse::record_spectral_load(t0.elapsed().as_nanos() as u64);
                 if loaded.capacity() <= spectral_bytes_left {
                     spectral_bytes_left -= loaded.capacity();
-                    spectral_assets.insert(rel, (loaded.clone(), hash));
+                    spectral_assets.insert(rel.to_string(), (loaded.clone(), hash));
                 }
                 (loaded, hash)
             };
