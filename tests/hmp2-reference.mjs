@@ -323,3 +323,18 @@ test('a voice ending on frame 41 frees its slot before the frame 42 trigger', as
     assert.ok(actual.every((x, i) => Object.is(x, expected[i])), 'stolen voice at frame ' + frame);
   }
 });
+
+test('reused VA and percussion slots start with fresh oscillator phases', async () => {
+  const wasm = process.env.HMP2_WASM || path.join(root, 'engine/engine.wasm');
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(wasm), {});
+  const voice = { attack:0, decay:0, sustain:1, release:0 };
+  const channels = [voice, { ...voice, gain:0 }];
+  const render = events => renderHmp2(instance, packHmp2({ frames:4097, flags:2, channels, events }));
+  for (const [from, to] of [[11, 7], [7, 11], [4, 6], [6, 5]]) {
+    const prior = { channel:1, startFrame:0, lengthFrames:37, freqHz:337, gain:1, presetOverride:from, seed:42 };
+    const next = { channel:0, startFrame:128, lengthFrames:3800, freqHz:1234, gain:0.6, presetOverride:to, seed:9 };
+    const fresh = await render([next]);
+    assert.ok(fresh.some(x => x !== 0));
+    assert.deepEqual(await render([prior, next]), fresh, `phase leaked from preset ${from} to ${to}`);
+  }
+});
