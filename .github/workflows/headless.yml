@@ -58,10 +58,27 @@ jobs:
         run: rustup toolchain install "${RUST_VERSION}" --profile minimal --no-self-update
 
       - name: Install Blood build dependencies
-        if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang lld
+            if ! command -v wasm-ld >/dev/null 2>&1; then
+              lld_bin="$(dirname "$(find /usr/lib/llvm-* -type f -name wasm-ld 2>/dev/null | head -n 1)")"
+              if [ -x "$lld_bin/wasm-ld" ]; then
+                echo "$lld_bin" >> "$GITHUB_PATH"
+                export PATH="$lld_bin:$PATH"
+              fi
+            fi
+          else
+            if ! command -v wasm-ld >/dev/null 2>&1; then
+              brew install lld
+              lld_bin="$(brew --prefix lld)/bin"
+              echo "$lld_bin" >> "$GITHUB_PATH"
+              export PATH="$lld_bin:$PATH"
+            fi
+          fi
+          command -v wasm-ld
+          wasm-ld --version
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         run: |
@@ -75,6 +92,20 @@ jobs:
           echo "$version"
           [[ "$version" == *"${BLOOD_VERSION}"* ]] || { echo "unexpected Blood version: $version" >&2; exit 1; }
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      - name: Build fresh frozen WASM engine
+        working-directory: engine
+        run: |
+          version="$(blood --version)"
+          echo "$version"
+          [[ "$version" == *"${BLOOD_VERSION}"* ]] || { echo "unexpected Blood version: $version" >&2; exit 1; }
+          before="$(cat package.lock)"
+          blood pkg fetch
+          blood check
+          blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm --frozen
+          after="$(cat package.lock)"
+          test "$before" = "$after"
+          test -s engine.wasm
 
       - name: Build native host
         working-directory: rust
@@ -93,6 +124,7 @@ jobs:
           (cd runtime && bun install --frozen-lockfile --ignore-scripts)
           export HMP2_WASM="$PWD/engine/engine.wasm"
           test -s "$HMP2_WASM"
+          node engine/test-wasm.mjs
           bun test --timeout 120000 ./tests/hmp2-reference.mjs
           bun tests/daw-dsl.mjs
           bun tests/cli.mjs

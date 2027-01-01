@@ -55,21 +55,145 @@ for (let i = 0; i < 8; i++) {
 const packed = new Uint8Array(evs.length * 64);
 evs.forEach((ev, i) => packed.set(packEvent(ev), i * 64));
 
-function render() {
-  const evPtr = e.blood_alloc(packed.length, 16);
-  const outPtr = e.blood_alloc(frames * 4, 16);
+function renderPacked(packedEvents, frameCount, guardFloats = 0) {
+  const totalFrames = frameCount + guardFloats;
+  const evAlloc = Math.max(1, packedEvents.length);
+  const outAlloc = Math.max(1, totalFrames) * 4;
+  const evPtr = e.blood_alloc(evAlloc, 16);
+  const outPtr = e.blood_alloc(outAlloc, 16);
   if (!evPtr || !outPtr) throw new Error('alloc failed');
-  new Uint8Array(e.memory.buffer, evPtr, packed.length).set(packed);
-  const rc = e.render_events(evPtr, packed.length, outPtr, frames, sr);
-  if (rc !== 0) throw new Error('render_events failed rc=' + rc);
-  const out = new Float32Array(e.memory.buffer, outPtr, frames).slice();
-  e.blood_free(evPtr, packed.length);
-  e.blood_free(outPtr, frames * 4);
-  return out;
+  try {
+    if (packedEvents.length > 0) new Uint8Array(e.memory.buffer, evPtr, packedEvents.length).set(packedEvents);
+    if (totalFrames > 0) new Float32Array(e.memory.buffer, outPtr, totalFrames).fill(0);
+    const rc = e.render_events(evPtr, packedEvents.length, outPtr, frameCount, sr);
+    if (rc !== 0) throw new Error('render_events failed rc=' + rc);
+    const out = new Float32Array(e.memory.buffer, outPtr, totalFrames).slice();
+    return { pcm: out.subarray(0, frameCount), guard: out.subarray(frameCount) };
+  } finally {
+    e.blood_free(evPtr, evAlloc);
+    e.blood_free(outPtr, outAlloc);
+  }
 }
 
-const pcm = render();
-const pcm2 = render();
+function renderEvent(event, frameCount, guardFloats = 0) {
+  return renderPacked(packEvent(event), frameCount, guardFloats);
+}
+
+const softLimit = (x) => {
+  if (!(x > 0) && !(x < 0)) return 0;
+  return Math.max(-0.98, Math.min(0.98, x / (1 + 0.35 * Math.abs(x))));
+};
+const invSoftLimit = (y) => y / (1 - 0.35 * Math.abs(y));
+function assert(ok, message) {
+  if (!ok) throw new Error('engine postprocess test FAILED: ' + message);
+}
+
+// render_events postprocessing: echo bypass, exactly 4 echo taps, and output end bounds.
+function testEchoBypass() {
+  const frameCount = 2400;
+  const base = { start: 0, dur: 480 / sr, freq: 8000, gain: 0.05, timbre: 3, delay: 0, delayFeedback: 0.6, delayMix: 0.5 };
+  const dry = renderEvent(base, frameCount).pcm;
+  let dryPeak = 0;
+  for (const v of dry) dryPeak = Math.max(dryPeak, Math.abs(v));
+  assert(dryPeak > 0.001, 'dry reference must be audible, peak=' + dryPeak);
+  const variants = [
+    ['delay=0', { ...base, delay: 0 }],
+    ['delay<=5ms threshold', { ...base, delay: 0.004 }],
+    ['negative delay', { ...base, delay: -1 }],
+    ['delayMix=0', { ...base, delay: 0.015625, delayMix: 0 }],
+    ['negative delayMix', { ...base, delay: 0.015625, delayMix: -0.5 }],
+  ];
+  for (const [name, ev] of variants) {
+    const out = renderEvent(ev, frameCount).pcm;
+    let diff = 0;
+    for (let i = 0; i < frameCount; i++) diff = Math.max(diff, Math.abs(out[i] - dry[i]));
+    assert(diff === 0, `echo bypass (${name}) changed dry output by ${diff}`);
+  }
+}
+
+function testFourEchoTaps() {
+  const delayFrames = 750; // 750 / 48000 = 0.015625 is exact in f32.
+  const delaySec = delayFrames / sr;
+  const delayFeedback = 0.5;
+  const delayMix = 0.5;
+  const frameCount = 6000;
+  const dur = 480;
+  const base = { start: 0, dur: dur / sr, freq: 8000, gain: 0.05, timbre: 3, delay: 0, delayFeedback, delayMix };
+  const dry = renderEvent(base, frameCount).pcm;
+  const wet = renderEvent({ ...base, delay: delaySec }, frameCount).pcm;
+  let dryPeak = 0;
+  for (let i = 0; i < dur; i++) dryPeak = Math.max(dryPeak, Math.abs(dry[i]));
+  assert(dryPeak > 0.001 && dryPeak < 0.1, 'dry reference peak out of range: ' + dryPeak);
+  for (let i = 0; i < dur; i++) {
+    const diff = Math.abs(wet[i] - dry[i]);
+    assert(diff === 0, `dry region changed by echo at ${i}: ${diff}`);
+  }
+  for (let tap = 1; tap <= 4; tap++) {
+    const gain = delayMix * Math.pow(delayFeedback, tap - 1);
+    let maxErr = 0;
+    let tapPeak = 0;
+    for (let i = 0; i < dur; i++) {
+      const raw = invSoftLimit(dry[i]);
+      const expected = softLimit(raw * gain);
+      const actual = wet[tap * delayFrames + i];
+      maxErr = Math.max(maxErr, Math.abs(actual - expected));
+      tapPeak = Math.max(tapPeak, Math.abs(actual));
+    }
+    assert(maxErr < 1e-6, `echo tap ${tap} mismatch: maxErr=${maxErr}`);
+    assert(tapPeak > 1e-5, `echo tap ${tap} missing: peak=${tapPeak}`);
+    const gapStart = tap * delayFrames + dur;
+    const gapEnd = (tap + 1) * delayFrames;
+    for (let i = gapStart; i < Math.min(gapEnd, frameCount); i++) {
+      assert(Math.abs(wet[i]) < 1e-7, `non-silent gap after tap ${tap} at ${i}: ${wet[i]}`);
+    }
+  }
+  for (let i = 5 * delayFrames; i < frameCount; i++) {
+    assert(Math.abs(wet[i]) < 1e-7, `unexpected sample beyond 4 echo taps at ${i}: ${wet[i]}`);
+  }
+}
+
+function testEchoEndBounds() {
+  const delayFrames = 750;
+  const delaySec = delayFrames / sr;
+  const delayFeedback = 0.5;
+  const delayMix = 0.5;
+  const start = 100;
+  const dur = 40;
+  const guardFloats = 1024;
+  const base = { start: start / sr, dur: dur / sr, freq: 8000, gain: 0.05, timbre: 3, delay: 0, delayFeedback, delayMix };
+  for (let boundaryTap = 1; boundaryTap <= 4; boundaryTap++) {
+    // The boundary tap starts exactly at the output end and must be skipped.
+    const frameCount = start + delayFrames * boundaryTap;
+    const dryRes = renderEvent(base, frameCount, guardFloats);
+    const wetRes = renderEvent({ ...base, delay: delaySec }, frameCount, guardFloats);
+    for (let i = 0; i < guardFloats; i++) {
+      assert(dryRes.guard[i] === 0, `dry guard modified at ${i}`);
+      assert(wetRes.guard[i] === 0, `echo guard modified at ${i} for boundary tap ${boundaryTap}`);
+    }
+    const raw = new Float64Array(dur);
+    for (let i = 0; i < dur; i++) raw[i] = invSoftLimit(dryRes.pcm[start + i]);
+    const expected = new Float64Array(frameCount);
+    for (let i = 0; i < dur; i++) {
+      expected[start + i] += raw[i];
+      for (let tap = 1; tap < boundaryTap; tap++) {
+        const gain = delayMix * Math.pow(delayFeedback, tap - 1);
+        expected[start + tap * delayFrames + i] += raw[i] * gain;
+      }
+    }
+    for (let i = 0; i < frameCount; i++) {
+      const diff = Math.abs(wetRes.pcm[i] - softLimit(expected[i]));
+      assert(diff < 1e-6, `end bound tap ${boundaryTap} mismatch at ${i}: diff=${diff}`);
+    }
+    for (let tap = 1; tap < boundaryTap; tap++) {
+      let peak = 0;
+      for (let i = 0; i < dur; i++) peak = Math.max(peak, Math.abs(wetRes.pcm[start + tap * delayFrames + i]));
+      assert(peak > 1e-5, `expected tap ${tap} missing before boundary ${boundaryTap}`);
+    }
+  }
+}
+
+const pcm = renderPacked(packed, frames).pcm;
+const pcm2 = renderPacked(packed, frames).pcm;
 let peak = 0;
 let nonzero = 0;
 let finite = true;
@@ -87,6 +211,11 @@ if (!finite || peak > 1.0 || nonzero < frames * 0.05 || maxDiff !== 0 || pcm[fra
   console.error('engine self-test FAILED');
   process.exit(1);
 }
+
+testEchoBypass();
+testFourEchoTaps();
+testEchoEndBounds();
+console.log('mono render_events postprocessing PASSED (bypass, 4 echo taps, end bounds)');
 
 // write 16-bit mono WAV
 function writeWav(file, samples, rate) {
