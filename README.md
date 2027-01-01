@@ -101,7 +101,6 @@ hem render songs/demo.js -o out/demo.wav --json out/demo.json
 hem analyze out/demo.wav
 
 # 5. browser workspace
-hem serve 8140                            # open http://127.0.0.1:8140/?song=songs/demo.js for a saved song, or / for the demo
 ```
 
 ### Development tools
@@ -118,35 +117,33 @@ bun test --timeout 120000 ./tests/hmp2-reference.mjs
 
 ```sh
 # rebuild engine wasm (uses Blood pkg/audio; blood pkg fetch installs the locked audio package)
-(cd engine && blood pkg fetch && blood check && blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm && bun test-wasm.mjs)
+(cd engine && blood pkg fetch && blood check && blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm --frozen && bun test-wasm.mjs)
 
 # rebuild runtime guest + browser bundle
 (cd runtime && bun scripts/build-guest.mjs && bun run-demo.mjs && bun build src/browser-entry.js --bundle --target browser --format iife --outfile song-runtime.js)
 
 # tests
-bun tests/cli.mjs && bun tests/daemon-mcp.mjs && bun tests/e2e.mjs && bun tests/rust-host.mjs
+bun tests/cli.mjs && bun tests/daemon-mcp.mjs && bun tests/rust-host.mjs
 ```
 
 ## What works
 
-A **PsychoScript** song script using **Strudel** pattern combinators and real **mini-notation** → JSON events → **Blood** synth (native cdylib in the Rust host, wasm32 in the browser) → 48 kHz PCM (mono for legacy scripts, stereo for native HMP2 projects) → either:
+Native PsychoScript projects compile to ProjectIR and render through Blood at 48 kHz. The legacy JavaScript runtime and the WASM bridge remain available for compatibility tests.
 
-- **browser workspace** (minimal dark UI): Pattern/Song transport, playlist, step sequencer, piano roll, mixer, channel controls and WAV export. Running a script replaces the current arrangement. Visual edits stay in memory and do not rewrite the script. Open `/?song=songs/<name>.js` to load a saved song (the default `/` loads the demo; scripts can also be pasted into the editor);
 - **headless CLI render** (`hem render`) → WAV + JSON report;
 - **warm daemon + MCP** (`hem daemon`, `hem session`, `hem mcp`): sessions, snapshots/rollback, cached PCM renders, agent tools.
 
 ## Layout
 
-- `engine/` — Blood synth package (`engine.blood`) using `pkg/audio` voices (FM lead, PluckVoice bass, CinemaDrum kick, ChipOsc hat), built to `engine.wasm` (~38 KB, zero imports, 48 kHz), `test-wasm.mjs`, `ABI.md`
+- `engine/` — Blood synth package (`engine.blood`) using `pkg/audio` voices (FM lead, PluckVoice bass, CinemaDrum kick, ChipOsc hat), built to `engine.wasm` (zero imports, 48 kHz), `test-wasm.mjs`, `ABI.md`
 - `runtime/` — PsychoScript + vendored Strudel (`@strudel/pattern`, patched `@strudel/mini`, `controls.mjs`), `src/run.js`, browser bundle `song-runtime.js`, `examples/demo-song.js`, `run-demo.mjs`
-- `web/` — static browser frontend (`index.html`, `style.css`, `app.js`), minimal dark theme: warm monochrome palette, Inter + IBM Plex Mono (`web/assets/fonts/`), hairline borders, restrained semantic accents
-- `rust/` — **native Rust host**: `hem` embeds the Rust `psychoscript` crate (like Baku) and links the Blood native engine cdylib; full CLI, daemon/sessions/snapshots, MCP stdio server and static serve — see `rust/README.md`
+- `rust/` — **native Rust host**: `hem` embeds the Rust `psychoscript` crate (like Baku) and links the Blood native engine cdylib; full CLI, daemon/sessions/snapshots, MCP stdio server — see `rust/README.md`
 - `lib/guide.mjs` — in-tool guide source for `hem guide`/`hemiola_guide`; `rust/scripts/gen-guide.mjs` generates `rust/src/guide.rs` so both hosts return identical guide text
 - `rust/src/daemon.rs` and `rust/src/mcp.rs` — sessions, snapshots, rollback, PCM cache and MCP. See `daemon/README.md`.
 - `examples/` — extra song scripts (`minimal.js`, `ambient.js`, `breakbeat.js`, `groove.js`, `v2-headless.js`)
 - `spikes/` — `mini-ps/` mini-notation PsychoScript patch + report; `audio-wasm/` Blood `pkg/audio` wasm32 spike
 - `skills/hemiola/` — agent skill (`SKILL.md` + `references/scripting.md`, `patterns.md`, `daemon-mcp.md`)
-- `tests/` — browser E2E (`e2e.mjs`), CLI E2E (`cli.mjs`), daemon+MCP E2E (`daemon-mcp.mjs`), screenshot, demo WAV
+- `tests/` — CLI, native host, daemon, MCP and audio regression tests
 - `shared/` — `converter.js` (single-source legacy v1 converter) and `daw.js` (ProjectIR v1 DSL builder)
 - `docs/ABI.md` — contracts between runtime, engine and UI; `docs/PROJECT_IR_V1.md` — v2 IR/DSL; `docs/ENGINE_V2.md` — stereo/mixer engine design
 
@@ -158,7 +155,7 @@ hem guide [topic]            # start, scripting, mini, patterns, cli, daemon, mc
 hem describe render          # details for a command or topic
 hem scaffold songs/my-track.js
 hem events songs/my-track.js --format summary
-hem plan songs/my-track.js   # v2 ProjectIR plan (v1 summary fallback)
+hem plan songs/my-track.js   # v2 ProjectIR plan
 hem check songs/my-track.js  # JSON validation, exit 1 with structured errors
 hem render songs/my-track.js -o out/my-track.wav --json out/my-track.json
 hem analyze out/my-track.wav
@@ -166,7 +163,7 @@ hem analyze out/my-track.wav
 
 ### Headless v2 projects (ProjectIR v1)
 
-The new code-first project DSL is headless (native Rust host): `// @hemiola 2`, only `daw`, `strudel`, `music` globals (no 883 Strudel top-level collisions), channels / patterns / playlist / automation / mixer. `hem plan` + `hem check` inspect and validate; `hem render` uses a native stereo HMP2 plan (`docs/PROJECT_IR_V1.md`, `examples/v2-headless.js`, engine design in `docs/ENGINE_V2.md`). Legacy v1 scripts remain compatible; the standalone browser editor accepts v1 scripts. Native shared sessions support both formats.
+Start with [the headless example](examples/v2-headless.js). Scripts use the `daw`, `strudel` and `music` globals. Use `hem plan` and `hem check` to inspect and validate a project before rendering stereo PCM. See [ProjectIR](docs/PROJECT_IR_V1.md) and [the engine design](docs/ENGINE_V2.md).
 
 ```sh
 hem check examples/v2-headless.js
@@ -184,26 +181,7 @@ The mixer supports up to 16 nested stereo buses and shared reverb, delay and cho
 
 
 
-### Studio: work on the same revision as an agent
-
-Use a current native build for both `hem serve` and the daemon. If an older daemon is running, save any session sources you need before restarting it. The original v0.1.0 binaries predate this feature.
-
-```sh
-# Use an isolated name for the example; this replaces that session's current source.
-hem session script examples/v2-headless.js --name studio-demo
-hem serve 8140
-# Open http://127.0.0.1:8140/?session=studio-demo
-```
-
-![Shared Studio session](tests/shared-studio.png)
-
-The URL printed by `hem serve` opens `?session=default`. Use the same session name and daemon socket for CLI, MCP and Studio. A visible tab checks for updates every 1.5 seconds. The daemon keeps the compiled events, original source and validated ProjectIR together. Play and WAV export use the last applied events, rendered by Blood WASM in the browser. The browser preview still uses the mono bridge and does not process buses, sends or automation; inspect them under **Project details**.
-
-- **Script** accepts v1 and v2. V1 shows a read-only grid in shared mode. For v2, edit steps, notes and channel levels or drag a clip with its repeats. Use the script for structural changes. **Apply** appends graphical edits as `daw.edit([...])` to the source, then compiles and commits the draft. The agent can read it with `song_source`. A failed compile leaves the previous revision intact.
-- If another client updates your revision while you edit, use **Save .js** to download the draft including graphical edits, then **Reload** and reconcile your changes. No automatic merge occurs. Save a **Snapshot** before larger changes. **Restore** changes the shared session for everyone. Sessions and snapshots live in daemon memory; download source before shutting it down.
-- `/` and `/?song=…` retain the standalone workspace. **Open session** opens a separate tab without uploading local edits.
-
-Run `HEM_STUDIO_BIN=./rust/target/release/hem bun tests/e2e.mjs` with Chromium to test both modes against a temporary daemon socket.
+The archived Chromium test in `tests/e2e.mjs` requires a historical Studio checkout with `hem serve`. The current headless test suite uses `tests/rust-host.mjs`.
 
 ### Warm daemon, sessions and MCP (Baku-style)
 
@@ -268,14 +246,13 @@ Hemiola is built to be learned from the tool, not only from the README:
 cd rust
 cargo build --release          # needs Rust 1.99.1, Blood 0.0.23 on PATH (build.rs builds libhem_engine.so)
 ./target/release/hem doctor
-./target/release/hem events ../runtime/examples/demo-song.js --format summary
-./target/release/hem render ../runtime/examples/demo-song.js -o ../out/demo-rs.wav
+./target/release/hem events ../examples/v2-headless.js --format summary
+./target/release/hem render ../examples/v2-headless.js -o ../out/demo-rs.wav
 ./target/release/hem guide
-./target/release/hem serve 8140
 # daemon, sessions and MCP:
 ./target/release/hem session status
 ./target/release/hem mcp
-cd .. && bun tests/rust-host.mjs   # parity + daemon + MCP + serve E2E (uses rust/target/debug/hem)
+cd .. && HEM_BIN="$PWD/rust/target/release/hem" bun tests/rust-host.mjs
 ```
 
 
@@ -283,10 +260,9 @@ cd .. && bun tests/rust-host.mjs   # parity + daemon + MCP + serve E2E (uses rus
 
 - `engine/test-wasm.mjs`: 2 s / 28 events at 48 kHz, peak 0.802, deterministic, finite.
 - `runtime/run-demo.mjs` + `scripts/render.mjs`: 124 events, 4 tracks, wasm render ~211 ms, peak 0.931, RMS 0.223, 768 KB WAV (384000 frames @ 48 kHz).
-- `tests/e2e.mjs`: Chromium headless — `wasmReady=true`, `runtimeReady=true`, `engineMode=wasm`, mini-notation 124 events, editor rerun, Play advances transport, AudioContext running, meter active, error path clean.
 - `tests/cli.mjs`: doctor → scaffold → events → render → analyze — **CLI PASSED**.
 - `tests/daemon-mcp.mjs`: auto-start, warm session, apply, failed rollback, snapshot restore, cached render, MCP initialize/tools/list/tools/call — **DAEMON + MCP PASSED**.
-- `tests/rust-host.mjs`: compares native events and PCM against the browser compiler and WASM, checks the generated guide, and exercises sessions, rollback, MCP and HTTP serving.
+- `tests/rust-host.mjs` exercises the native v2 host, sessions and MCP.
 - `spikes/mini-ps/run.mjs`: mini-notation in PsychoScript works.
 - `spikes/audio-wasm/test-wasm.mjs`: Blood `pkg/audio` compiles to wasm32 with zero imports.
 
