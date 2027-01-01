@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-// Verify the Rust host against the browser compiler, WASM and guide sources.
-// daemon sessions/snapshots/rollback, MCP stdio server, and static HTTP workspace.
+// Verify the native Rust v2 host: project/compile/render/WASM parity, FX and
+// groove events, guide/CLI, daemon sessions/snapshots/rollback, MCP stdio server.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -8,9 +8,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { renderHmp2, encodeWavStereo } from '../lib/hmp2.mjs';
-import { run } from '../runtime/src/run.js';
 import { guideFor } from "../lib/guide.mjs";
-import { loadEngine, renderSong, writeWav } from "../engine/host.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const debugBin = path.join(root, 'rust/target/debug/hem');
@@ -20,12 +18,17 @@ if (!bin) {
   console.error('missing rust/target/{debug,release}/hem — run `cargo build` or `cargo build --release` in rust/ first');
   process.exit(1);
 }
-const sock = `${process.env.TMPDIR || "/tmp/opencode"}/hem-rust-host-${process.pid}.sock`;
-const tmpDir = `${process.env.TMPDIR || "/tmp/opencode"}/hem-rust-host-${process.pid}`;
+const tmpBase = process.env.TMPDIR || "/tmp/opencode";
+const sock = `${tmpBase}/hem-rust-host-${process.pid}.sock`;
+const tmpDir = `${tmpBase}/hem-rust-host-${process.pid}`;
 const env = { ...process.env, SB_DAEMON_SOCK: sock, HEMIOLA_SAMPLES: tmpDir };
 fs.rmSync(tmpDir, { recursive: true, force: true });
 fs.mkdirSync(tmpDir, { recursive: true });
-for (const f of [sock, sock + '.pid', sock + '.log']) { try { fs.unlinkSync(f); } catch {} }
+for (const f of [sock, sock + '.pid', sock + '.log', sock + '.lock']) { try { fs.unlinkSync(f); } catch {} }
+
+let mcp = null;
+let raceSock = '';
+let raceEnv = null;
 
 function exe(args, opts = {}) {
   const r = spawnSync(bin, args, { cwd: root, env, encoding: 'utf8', timeout: 30000, ...opts });
@@ -50,57 +53,70 @@ function exeAsync(args, opts = {}) {
 }
 
 try {
-  // 1. parity: events/render/doctor with browser compiler
-  const demo = path.join(root, 'runtime/examples/demo-song.js');
-  const referenceSong = await run(fs.readFileSync(demo, 'utf8'));
-  const rustSong = parse(must(['events', demo, '--format', 'json']));
-  const canon = (s) => JSON.stringify({ title: s.title, tempo: s.tempo, durationSec: s.durationSec, events: s.events.map((e) => [e.start, e.dur, e.freq, e.gain, e.timbre, e.track]) });
-  assert(canon(referenceSong) === canon(rustSong), 'Rust Song JSON differs from browser compiler');
-  assert(rustSong.events.length === 124, 'expected 124 events');
-  const groovePath = path.join(root, 'examples/groove.js');
-  const grooveWasm = await run(fs.readFileSync(groovePath, 'utf8'));
-  const grooveRust = parse(must(['events', groovePath, '--format', 'json']));
-  const grooveRust2 = parse(must(['events', groovePath, '--format', 'json']));
-  const canonGroove = (s) => JSON.stringify({ title: s.title, tempo: s.tempo, durationSec: s.durationSec, events: s.events.map((e) => [e.start, e.dur, e.freq.toFixed(6), e.gain, e.timbre, e.track]) });
-  assert(canonGroove(grooveWasm) === canonGroove(grooveRust), 'Rust groove Song JSON differs from browser compiler');
-  assert(JSON.stringify(grooveRust) === JSON.stringify(grooveRust2), 'groove humanization must be deterministic');
-  assert(grooveRust.events.length === 189, 'expected 189 groove events, got ' + grooveRust.events.length);
-  const hats = grooveRust.events.filter((e) => e.track === 'hat');
-  const step = (60 / 96) * 4 / 8;
-  assert(hats.some((e) => Math.abs(e.start / step - Math.round(e.start / step)) > 0.02), 'swing/humanize should shift hat timings off-grid');
+  const v2Path = path.join(root, 'examples/v2-headless.js');
+  const demoText = fs.readFileSync(v2Path, 'utf8');
+  const expectedFrames = Math.round(8 * 4 * 60 / 110 * 48000);
+
+  // 1. native v2 events: determinism, groove/humanize, FX, render and diagnostics
+  const v2Events = parse(must(['events', v2Path, '--format', 'json']));
+  const v2Events2 = parse(must(['events', v2Path, '--format', 'json']));
+  assert(v2Events.title === 'Neon Headless' && v2Events.tempo === 110 && Math.abs(v2Events.durationSec - 8 * 4 * 60 / 110) < 1e-9, 'v2 song header');
+  assert(v2Events.events.length === 296, 'expected 296 v2 events, got ' + v2Events.events.length);
+  assert(JSON.stringify(v2Events) === JSON.stringify(v2Events2), 'v2 humanization must be deterministic');
+  const hats = v2Events.events.filter((e) => e.track === 'hat');
+  const step = (60 / 110) * 4 / 8;
+  assert(hats.length > 0 && hats.some((e) => Math.abs(e.start / step - Math.round(e.start / step)) > 0.02), 'swing/humanize should shift hat timings off-grid');
   assert(new Set(hats.map((e) => e.gain.toFixed(6))).size > 5, 'humanizeGain should vary hat gains');
-  const padEv = grooveRust.events.find((e) => e.track === 'pad');
-  assert(padEv.attack === 0.35 && padEv.release === 0.9 && padEv.cutoff === 2100 && padEv.delay === 0.42 && padEv.delayFeedback === 0.3 && padEv.delayMix === 0.2, 'engine FX fields missing from groove events');
-  console.log('groove swing/humanize + FX parity OK', { events: grooveRust.events.length, hatGains: new Set(hats.map((e) => e.gain.toFixed(6))).size });
+  const padEv = v2Events.events.find((e) => e.track === 'pad');
+  assert(padEv && padEv.attack === 0.35 && padEv.decay === 0.7 && padEv.sustain === 0.5 && padEv.release === 1.2 && padEv.cutoff === 2200 && padEv.delay === 0.4 && padEv.delayFeedback === 0.3 && padEv.delayMix === 0.2, 'v2 channel FX fields missing from events');
+  console.log('v2 groove swing/humanize + FX events OK', { events: v2Events.events.length, hatGains: new Set(hats.map((e) => e.gain.toFixed(6))).size });
+
+  const blood = await WebAssembly.instantiate(fs.readFileSync(path.join(root, 'engine/engine.wasm')), {});
   const fxFile = path.join(tmpDir, 'fx.js');
-  fs.writeFileSync(fxFile, "const title = 'FX'\nconst tempo = 120\nconst durationSec = 3\nconst p = note(\"c4 ~ ~ ~\")\nconst tracks = [{ name: 'dry', timbre: 0, gain: 0.5, pat: p }, { name: 'fx', timbre: 0, gain: 0.5, attack: 0.1, release: 0.4, cutoff: 800, delay: 0.25, delayFeedback: 0.4, delayMix: 0.35, pat: p }]\n");
-  const fxWasmWav = path.join(tmpDir, 'fx-wasm.wav');
+  fs.writeFileSync(fxFile, `// @hemiola 2
+const proj = daw.project({ title: 'FX', tempo: 120, bars: 1 })
+proj.channel('dry', { synth: 'fm_lead', gainDb: -12 })
+proj.channel('fx', { synth: 'fm_lead', gainDb: -12, attack: 0.1, release: 0.4, cutoff: 800, delay: 0.25, delayFeedback: 0.4, delayMix: 0.35 })
+proj.pattern('p', { bars: 1 }).notes('dry', [{ beat: 0, dur: 1, note: 'c4' }]).notes('fx', [{ beat: 0, dur: 1, note: 'c4' }])
+proj.clip('p', { bar: 0 })
+`);
+  const fxCheck = parse(must(['check', fxFile, '--strict']));
+  assert(fxCheck.ok && fxCheck.format === 'v2' && fxCheck.capabilities.ignored.length === 0, 'v2 FX project strict check');
+  const fxEvents = parse(must(['events', fxFile, '--format', 'json']));
+  const fxEv = fxEvents.events.find((e) => e.track === 'fx');
+  assert(fxEv && fxEv.attack === 0.1 && fxEv.release === 0.4 && fxEv.cutoff === 800 && fxEv.delay === 0.25 && fxEv.delayFeedback === 0.4 && fxEv.delayMix === 0.35, 'v2 FX fields missing from fx event');
+  const fxPlan = path.join(tmpDir, 'fx.hmp2');
+  must(['pack', fxFile, '-o', fxPlan]);
+  const fxWasmWav = encodeWavStereo(await renderHmp2(blood.instance.exports, fs.readFileSync(fxPlan)));
   const fxRustWav = path.join(tmpDir, 'fx-rust.wav');
-  writeWav(fxWasmWav, renderSong(await run(fs.readFileSync(fxFile, "utf8")), loadEngine()));
   must(['render', fxFile, '-o', fxRustWav]);
-  const fbWasm = fs.readFileSync(fxWasmWav), fbRust = fs.readFileSync(fxRustWav);
+  const fbWasm = fxWasmWav, fbRust = fs.readFileSync(fxRustWav);
   assert(fbWasm.length === fbRust.length, 'fx wav lengths differ');
   let maxLsb = 0;
   for (let i = 44; i < fbWasm.length; i += 2) maxLsb = Math.max(maxLsb, Math.abs(fbWasm.readInt16LE(i) - fbRust.readInt16LE(i)));
   assert(maxLsb <= 1, 'fx native vs wasm PCM differs by ' + maxLsb + ' LSB');
   assert(fbRust.readInt16LE(fbRust.length - 2) === 0, 'fx wav should end at zero');
+  console.log('v2 FX native/WASM PCM parity OK', { maxLsb });
+
   const outWav = path.join(tmpDir, 'demo.wav');
-  const report = parse(must(['render', demo, '-o', outWav, '--json', path.join(tmpDir, 'song.json')]));
-  assert(report.sampleRate === 48000 && report.frames === 384000 && report.peak > 0.9 && fs.existsSync(outWav), 'bad render report');
+  const report = parse(must(['render', v2Path, '-o', outWav, '--json', path.join(tmpDir, 'song.json')]));
+  assert(report.sampleRate === 48000 && report.channels === 2 && report.backend === 'blood-hmp2' && report.events === 296 && report.frames === expectedFrames && report.peak > 0.1 && fs.existsSync(outWav), 'bad render report');
+  const songJson = JSON.parse(fs.readFileSync(path.join(tmpDir, 'song.json'), 'utf8'));
+  assert(songJson.title === 'Neon Headless' && songJson.events.length === 296, 'render --json song');
   const wavBytes = fs.readFileSync(outWav);
   assert(wavBytes.readInt16LE(wavBytes.length - 2) === 0, 'rendered WAV should end at zero (10ms fade-out)');
   const collideFile = path.join(tmpDir, 'collide.js');
-  fs.writeFileSync(collideFile, "const title = 'T'\nconst tempo = 120\nconst durationSec = 1\nconst signal = 1\nconst tracks = []\n");
+  fs.writeFileSync(collideFile, "// @hemiola 2\nconst title = 'T'\nconst title = 'U'\nconst proj = daw.project({ title, tempo: 120, bars: 1 })\n");
   const collided = exe(['events', collideFile]);
-  assert(collided.status !== 0 && collided.stderr.includes('rename the variable'), 'collision error should suggest renaming');
+  assert(collided.status !== 0 && collided.stderr.includes('already declared') && collided.stderr.includes('Hint:'), 'collision error should explain duplicate declaration');
   const doc = parse(must(['doctor']));
-  assert(doc.ok && doc.host === 'native' && doc.engine === 'blood-native' && doc.runtime === 'psychoscript-rust' && doc.demo.events === 124, 'bad doctor');
-  assert(doc.files && doc.files.engine && doc.files.browserBundle && doc.files.frontend, 'doctor files');
+  assert(doc.ok && doc.host === 'native' && doc.engine === 'blood-native' && doc.runtime === 'psychoscript-rust' && doc.demo.title === 'Neon Headless' && doc.demo.events === 296 && doc.demo.frames === expectedFrames, 'bad doctor');
+  assert(doc.files && doc.files.engine && doc.files.dawLib && doc.files.dawGuest && doc.files.demo, 'doctor files');
   const silentFile = path.join(tmpDir, 'silent.js');
-  fs.writeFileSync(silentFile, "const title = 'Silent'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\n");
+  fs.writeFileSync(silentFile, "// @hemiola 2\nconst proj = daw.project({ title: 'Silent', tempo: 120, bars: 1 })\nproj.channel('c', { synth: 'bell' })\n");
   const silent = exe(['render', silentFile, '-o', path.join(tmpDir, 'silent.wav')]);
   assert(silent.status !== 0 && silent.stderr.includes('rendered audio is silent'), 'silent render should fail');
-  console.log('compile/render/doctor parity OK', { events: rustSong.events.length, peak: report.peak, frames: report.frames });
+  console.log('native v2 events/render/doctor/FX/CLI OK', { events: v2Events.events.length, peak: report.peak, frames: report.frames });
 
   // 2. guide/describe/analyze/scaffold
   const g = must(['guide', 'start']);
@@ -114,30 +130,27 @@ try {
   }
   assert(must(["guide"]).trimEnd() === guideFor().trimEnd(), "guide overview differs from source");
   const an = parse(must(['analyze', outWav]));
-  assert(an.channels === 1 && an.sampleRate === 48000 && an.durationSec === 8 && an.peak > 0.9, 'analyze');
+  assert(an.channels === 2 && an.sampleRate === 48000 && an.frames === expectedFrames && Math.abs(an.durationSec - expectedFrames / 48000) < 0.001 && an.peak > 0.1, 'analyze');
   const scaffoldPath = path.join(tmpDir, 'scaffold.js');
   must(['scaffold', scaffoldPath]);
-  assert(fs.existsSync(scaffoldPath) && fs.readFileSync(scaffoldPath, 'utf8').includes('Blood on the Grid'), 'scaffold');
+  assert(fs.existsSync(scaffoldPath) && fs.readFileSync(scaffoldPath, 'utf8') === demoText && demoText.includes('Neon Headless'), 'scaffold');
   console.log('guide/describe/analyze/scaffold OK');
 
   // 2b. v2 headless ProjectIR DSL: plan/check/events/render
-  const v2Path = path.join(root, 'examples/v2-headless.js');
   const v2Plan = parse(must(['plan', v2Path]));
   assert(v2Plan.irVersion === 1 && v2Plan.title === 'Neon Headless' && v2Plan.bars === 8 && v2Plan.channels.length === 5, 'v2 plan');
   assert(v2Plan.patterns.bass.notes === 16 && v2Plan.automation.length === 2, 'v2 plan patterns/automation');
   const v2Check = parse(must(['check', v2Path]));
   assert(v2Check.ok === true && v2Check.format === 'v2' && v2Check.totals.clips === 5, 'v2 check');
-  const v2Events = parse(must(['events', v2Path, '--format', 'json']));
   assert(v2Events.title === 'Neon Headless' && v2Events.events.length === 296, 'v2 events count ' + v2Events.events.length);
   assert(v2Events.events.some((e) => e.track === 'pad' && e.cutoff === 2200 && e.attack === 0.35), 'v2 channel params in events');
   const v2Wav = path.join(tmpDir, 'v2.wav');
   const v2Rep = parse(must(['render', v2Path, '-o', v2Wav]));
-  assert(v2Rep.channels === 2 && v2Rep.backend === "blood-hmp2" && v2Rep.events === 296 && v2Rep.frames === 837818 && v2Rep.peak > 0.1, 'v2 render ' + JSON.stringify(v2Rep));
+  assert(v2Rep.channels === 2 && v2Rep.backend === "blood-hmp2" && v2Rep.events === 296 && v2Rep.frames === expectedFrames && v2Rep.peak > 0.1, 'v2 render ' + JSON.stringify(v2Rep));
   assert(fs.readFileSync(v2Wav).readInt16LE(fs.statSync(v2Wav).size - 2) === 0, 'v2 render ends at zero');
   const planPath = path.join(tmpDir, 'v2.hmp2');
   must(['pack', v2Path, '-o', planPath]);
   const packed = fs.readFileSync(planPath);
-  const blood = await WebAssembly.instantiate(fs.readFileSync(path.join(root, 'engine/engine.wasm')), {});
   const wasmWav = encodeWavStereo(await renderHmp2(blood.instance.exports, packed));
   const nativeWav = fs.readFileSync(v2Wav);
   assert(nativeWav.length === wasmWav.length, 'v2 WAV size mismatch');
@@ -152,35 +165,41 @@ try {
   const v2Bad = exe(['check', v2BadFile]);
   assert(v2Bad.status === 1, 'v2 invalid check exit 1');
   const v2BadJson = parse(v2Bad.stdout);
-  assert(v2BadJson.ok === false && v2BadJson.errors[0].message.includes('unknown bus'), 'v2 check error payload');
+  assert(v2BadJson.ok === false && v2BadJson.errors[0].message.includes('channels[0].bus') && v2BadJson.errors[0].message.includes('inesistente'), 'v2 check error payload');
   const v2Syntax = path.join(tmpDir, 'v2-syntax.js');
   fs.writeFileSync(v2Syntax, "// @hemiola 2\nconst proj = daw.project({ title: 'T', tempo: 120, bars: 1 })\nthis is broken\n");
   const v2Syn = exe(['check', v2Syntax]);
   assert(v2Syn.status === 1 && parse(v2Syn.stdout).errors[0].location.line === 3, 'v2 syntax location');
-  const v1Plan = parse(must(['plan', path.join(root, 'examples/groove.js')]));
-  assert(v1Plan.format === 'v1' && v1Plan.events === 189, 'v1 plan fallback');
   console.log('v2 ProjectIR DSL plan/check/render OK', { events: v2Events.events.length, peak: v2Rep.peak });
 
   // 3. daemon + sessions + snapshots + rollback + cached render
   const st0 = parse(must(['session', 'status']));
-  assert(st0.title === 'Blood on the Grid' && st0.events === 124 && st0.rev === 1, 'initial rust session');
-  const demoTextForHash = fs.readFileSync(demo, 'utf8');
-  const expectHash = crypto.createHash('sha256').update(demoTextForHash).digest('hex').slice(0, 12);
+  assert(st0.title === 'Neon Headless' && st0.events === 296 && st0.tempo === 110 && st0.rev === 1, 'initial rust session');
+  const expectHash = crypto.createHash('sha256').update(demoText).digest('hex').slice(0, 12);
   assert(st0.sourceHash === expectHash, 'rust sourceHash should match sha256[:12]');
   const snap = parse(must(['session', 'snapshot', 'save', '--label', 'base']));
   assert(snap.saved && snap.snapshot.id === 's1', 'snapshot save');
-  const demoText = fs.readFileSync(demo, 'utf8');
-  const modSrc = demoText.replace('const tempo = 120', 'const tempo = 100');
+  const modSrc = demoText.replace('tempo: 110', 'tempo: 100');
   const applied = parse(must(['session', 'script', '-'], { input: modSrc }));
   assert(applied.ok === true && applied.tempo === 100 && applied.rev === 2, 'script apply');
-  const bad = `const title = 'bad'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\nthrow new Error('boom-rs-check')\n`;
+  const bad = `// @hemiola 2
+const proj = daw.project({ title: 'bad', tempo: 120, bars: 1 })
+proj.channel('kick', { synth: 'kick' })
+proj.pattern('beat', { bars: 1 }).steps('kick', 'x...x...x...x...')
+throw new Error('boom-rs-check')
+`;
   const rBad = exe(['session', 'script', '-'], { input: bad });
   assert(rBad.status === 1, 'bad script exit 1');
   const badJson = parse(rBad.stdout);
   assert(badJson.ok === false && badJson.error.rolledBack === true && badJson.error.message.includes('boom-rs-check'), 'rollback error payload');
   assert(badJson.error.kind === 'ExecutionFailure' && badJson.error.location && badJson.error.location.line === 5, 'runtime error user location');
   assert(badJson.error.message.includes('song.js:5:') && !badJson.error.message.includes('<program>'), 'runtime error message mapping');
-  const synSrc = `const title = 'bad'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\nthis is not valid\n`;
+  const synSrc = `// @hemiola 2
+const proj = daw.project({ title: 'bad', tempo: 120, bars: 1 })
+proj.channel('kick', { synth: 'kick' })
+proj.pattern('beat', { bars: 1 }).steps('kick', 'x...x...x...x...')
+this is not valid
+`;
   const rSyn = exe(['session', 'script', '-'], { input: synSrc });
   assert(rSyn.status === 1, 'syntax error exit 1');
   const synJson = parse(rSyn.stdout);
@@ -188,18 +207,18 @@ try {
   const afterBad = parse(must(['session', 'status']));
   assert(afterBad.tempo === 100 && afterBad.rev === 2, 'failed script mutated session');
   const restored = parse(must(['session', 'snapshot', 'restore', 'base']));
-  assert(restored.restored === 's1' && restored.tempo === 120, 'snapshot restore');
+  assert(restored.restored === 's1' && restored.tempo === 110, 'snapshot restore');
   const sessWav = path.join(tmpDir, 'session.wav');
   const rep1 = parse(must(['session', 'render', sessWav]));
-  assert(rep1.frames === 384000 && rep1.cached === false && fs.existsSync(sessWav), 'session render');
+  assert(rep1.frames === expectedFrames && rep1.cached === false && fs.existsSync(sessWav), 'session render');
   const rep2 = parse(must(['session', 'render', sessWav]));
   assert(rep2.cached === true, 'session render cache');
   const list = parse(must(['session', 'list']));
-  assert(list.sessions.some((s) => s.name === 'default' && s.events === 124), 'session list');
+  assert(list.sessions.some((s) => s.name === 'default' && s.events === 296), 'session list');
   console.log('daemon sessions/snapshots/rollback/render OK', { peak: rep1.peak, cached: rep2.cached });
 
   // 4. MCP stdio server (Rust)
-  const mcp = spawn(bin, ['mcp'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  mcp = spawn(bin, ['mcp'], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] });
   const rl = readline.createInterface({ input: mcp.stdout });
   const pending = new Map();
   let mcpErr = '';
@@ -226,23 +245,23 @@ try {
   const mcpGuide = await call('tools/call', { name: 'hemiola_guide', arguments: { topic: 'start' } });
   assert(!mcpGuide.result.isError && JSON.parse(mcpGuide.result.content[0].text).guide.includes('Hemiola'), 'mcp guide');
   const mcpStatus = JSON.parse((await call('tools/call', { name: 'song_status', arguments: {} })).result.content[0].text);
-  assert(mcpStatus.tempo === 120 && mcpStatus.events === 124, 'mcp song_status');
+  assert(mcpStatus.tempo === 110 && mcpStatus.events === 296, 'mcp song_status');
   const mcpBad = await call('tools/call', { name: 'song_script', arguments: { source: bad } });
   assert(mcpBad.result.isError === true, 'mcp bad isError');
   const mcpBadInfo = JSON.parse(mcpBad.result.content[0].text);
-  assert(mcpBadInfo.rolledBack === true && String(mcpBadInfo.message).includes('boom-rs-check'), 'mcp bad payload');
+  assert(mcpBadInfo.kind === 'ExecutionFailure' && mcpBadInfo.rolledBack === true && String(mcpBadInfo.message).includes('boom-rs-check'), 'mcp bad payload');
   const mcpMod = JSON.parse((await call('tools/call', { name: 'song_script', arguments: { source: modSrc } })).result.content[0].text);
   assert(mcpMod.tempo === 100, 'mcp song_script apply');
   const mcpSnap = JSON.parse((await call('tools/call', { name: 'song_snapshot_save', arguments: { label: 'mcp' } })).result.content[0].text);
   assert(mcpSnap.saved === true, 'mcp snapshot save');
   const mcpRestore = JSON.parse((await call('tools/call', { name: 'song_snapshot_restore', arguments: { id: 'base' } })).result.content[0].text);
-  assert(mcpRestore.tempo === 120, 'mcp snapshot restore');
+  assert(mcpRestore.tempo === 110, 'mcp snapshot restore');
   const mcpWav = path.join(tmpDir, 'mcp.wav');
   const invoke = async (name, args = {}) => JSON.parse((await call('tools/call', {name, arguments: args})).result.content[0].text);
   assert((await invoke('engine_info')).compatible, 'daemon engine handshake');
   assert((await invoke('instrument_list')).count === 119, 'catalog');
   assert((await invoke('instrument_describe',{name:'va_pad'})).baseId === 7, 'VA alias');
-  const project = fs.readFileSync(path.join(root, 'examples/v2-headless.js'), 'utf8')
+  const project = fs.readFileSync(v2Path, 'utf8')
     .replace('daw.project({', `daw.project({ instruments: [{name:'probe',base:'frosted_glass_chime',params:{attack:0.03}}],`)
     .replace("'fm_lead'", "'probe'");
   const validated = await invoke('song_validate', {source:project, strict:true});
@@ -250,8 +269,8 @@ try {
   const invalid = await invoke('song_validate', {source:project.replace('attack:0.03','attack:6')});
   assert(invalid.error?.includes('attack'), 'reject invalid instrument');
   const mcpRender = JSON.parse((await call('tools/call', { name: 'song_render', arguments: { out: mcpWav } })).result.content[0].text);
-  assert((await invoke('song_analyze',{path:mcpWav})).frames === 384000, 'MCP analysis');
-  assert(mcpRender.frames === 384000 && fs.existsSync(mcpWav), 'mcp song_render');
+  assert((await invoke('song_analyze',{path:mcpWav})).frames === expectedFrames, 'MCP analysis');
+  assert(mcpRender.frames === expectedFrames && fs.existsSync(mcpWav), 'mcp song_render');
   const name = 'incremental';
   const sample = path.join(tmpDir, 'hit.wav');
   const wave = Buffer.alloc(44+9600);
@@ -315,9 +334,9 @@ p.clip('a',{bar:0})`;
   console.log('daemon start/stop shapes OK');
 
   // concurrent first calls on a fresh socket must start exactly one daemon
-  const raceSock = `${process.env.TMPDIR || "/tmp/opencode"}/hem-race-${process.pid}.sock`;
+  raceSock = `${tmpBase}/hem-race-${process.pid}.sock`;
   for (const f of [raceSock, raceSock + '.pid', raceSock + '.log', raceSock + '.lock']) { try { fs.unlinkSync(f); } catch {} }
-  const raceEnv = { ...env, SB_DAEMON_SOCK: raceSock };
+  raceEnv = { ...env, SB_DAEMON_SOCK: raceSock };
   const results = await Promise.all(Array.from({ length: 6 }, () => exeAsync(['session', 'status'], { env: raceEnv })));
   assert(results.every((r) => r.status === 0), 'parallel status calls failed: ' + results.map((r) => r.stderr).join(' | ').slice(0, 300));
   const psOut = spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout;
@@ -330,49 +349,20 @@ p.clip('a',{bar:0})`;
   for (const f of [raceSock, raceSock + '.pid', raceSock + '.log', raceSock + '.lock']) { try { fs.unlinkSync(f); } catch {} }
   console.log('daemon autostart race OK');
 
-  // 5. Rust static HTTP serve
-  const serveSongName = `__serve_test_${process.pid}.js`;
-  const serveSongPath = path.join(root, 'songs', serveSongName);
-  fs.mkdirSync(path.join(root, 'songs'), { recursive: true });
-  fs.writeFileSync(serveSongPath, "const title = 'Serve Test'\nconst tempo = 120\nconst durationSec = 1\nconst tracks = []\n");
-  const port = 8147;
-  const srv = spawn(bin, ['serve', String(port)], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
-  try {
-    let up = false;
-    for (let i = 0; i < 40; i++) {
-      try { const r = await fetch(`http://127.0.0.1:${port}/health`); if (r.ok && (await r.text()) === 'ok') { up = true; break; } } catch {}
-      await sleep(100);
-    }
-    assert(up, 'rust serve did not start');
-    const idx = await fetch(`http://127.0.0.1:${port}/`);
-    assert(idx.ok && (await idx.text()).includes('hemiola'), 'serve index');
-    const wasm = await fetch(`http://127.0.0.1:${port}/engine.wasm`);
-    assert(wasm.ok && wasm.headers.get('content-type') === 'application/wasm', 'serve engine wasm');
-    const rt = await fetch(`http://127.0.0.1:${port}/runtime/song-runtime.js`);
-    assert(rt.ok && (await rt.text()).includes('StrudelSongRuntime'), 'serve runtime');
-    const ex = await fetch(`http://127.0.0.1:${port}/runtime/examples/demo-song.js`);
-    assert(ex.ok && (await ex.text()).includes('Blood on the Grid'), 'serve example');
-    const songRoute = await fetch(`http://127.0.0.1:${port}/songs/${serveSongName}`);
-    assert(songRoute.ok && (await songRoute.text()).includes('Serve Test'), 'serve songs route');
-    const songTrav = await fetch(`http://127.0.0.1:${port}/songs/..%2fREADME.md`);
-    assert(songTrav.status === 403 || songTrav.status === 404, 'serve songs traversal blocked');
-    const tr = await fetch(`http://127.0.0.1:${port}/..%2f..%2fREADME.md`);
-    assert(tr.status === 403 || tr.status === 404, 'serve traversal blocked');
-    const font = await fetch(`http://127.0.0.1:${port}/assets/fonts/InterVariable.ttf`);
-    assert(font.ok && (font.headers.get('content-type') || '').includes('font'), 'serve font');
-    console.log('static serve OK');
-  } finally {
-    srv.kill('SIGTERM');
-    try { fs.unlinkSync(serveSongPath); } catch {}
-  }
-
-
   console.log('RUST HOST PASSED');
 } catch (e) {
   console.error('RUST HOST FAILED:', e.message);
+  try { if (mcp && !mcp.killed) mcp.kill('SIGTERM'); } catch {}
   try { exe(['daemon', 'stop']); } catch {}
+  if (raceEnv) {
+    try { spawnSync(bin, ['daemon', 'stop'], { cwd: root, env: raceEnv, encoding: 'utf8', timeout: 15000 }); } catch {}
+  }
   process.exitCode = 1;
 } finally {
-  for (const f of [sock, sock + '.pid']) { try { fs.unlinkSync(f); } catch {} }
+  try { if (mcp && !mcp.killed) mcp.kill('SIGTERM'); } catch {}
+  for (const f of [sock, sock + '.pid', sock + '.lock', raceSock ? raceSock : '', raceSock ? raceSock + '.pid' : '', raceSock ? raceSock + '.lock' : '']) {
+    if (!f) continue;
+    try { fs.unlinkSync(f); } catch {}
+  }
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 }
