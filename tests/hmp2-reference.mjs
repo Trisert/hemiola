@@ -298,3 +298,22 @@ test('nested bus, compressor, delay and ADSR affect existing fixture; cycles fai
     await changed(4,32+64*ch+28,200);
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('a voice ending on frame 41 frees its slot before the frame 42 trigger', async () => {
+  const wasm = process.env.HMP2_WASM || path.join(root, 'engine/engine.wasm');
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(wasm), {});
+  const voice = { preset:4, brightness:0.7, attack:0, decay:0, sustain:1, release:0 };
+  const channels = [voice, { ...voice, gain:0 }];
+  const note = (channel, startFrame, lengthFrames, freqHz, gain) =>
+    ({ channel, startFrame, lengthFrames, freqHz, gain, presetOverride:4, seed:1 });
+  const held = note(0, 0, 256, 220, 0.7);
+  const muted = [note(1, 0, 1, 300, 0.5), ...Array(1022).fill(note(1, 0, 256, 450, 0.5))];
+  const render = events => renderHmp2(instance, packHmp2({ frames:256, flags:2, channels, events }));
+  for (const frame of [42, 43]) {
+    const next = note(0, frame, 256, 500, 0.1);
+    const expected = await render([held, next]);
+    const actual = await render([held, ...muted, next]);
+    assert.ok(expected.some(x => x !== 0));
+    assert.ok(actual.every((x, i) => Object.is(x, expected[i])), 'stolen voice at frame ' + frame);
+  }
+});

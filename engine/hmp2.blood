@@ -414,6 +414,10 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
                             if voices[q].hv_active() {
                                 let ch: u32 = slot_ch[q]
                                 chan_sample[ch.to_u64()] += voices[q].hv_step()
+                                if !voices[q].hv_active() {
+                                    slot_active[q] = false
+                                    active_bits[wi] = active_bits[wi] & ~(1u64 << bit)
+                                }
                             } else {
                                 slot_active[q] = false
                                 active_bits[wi] = active_bits[wi] & ~(1u64 << bit)
@@ -424,6 +428,9 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
                     }
                 }
                 wi += 1u64
+            }
+            while max_active_word > 0u64 && active_bits[max_active_word] == 0u64 {
+                max_active_word -= 1u64
             }
             let ch: u32 = 0
             while ch < channels {
