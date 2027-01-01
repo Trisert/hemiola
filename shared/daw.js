@@ -452,41 +452,19 @@ function createDaw() {
           if (e <= b) continue;
           const val = hap.value;
           let gain = 1;
-          let noteRaw;
-          let hasNote = false;
-          let midiRaw;
-          let hasMidi = false;
-          let freqRaw;
-          let hasFreq = false;
+          let noteRaw = null;
+          let midiRaw = null;
+          let freqRaw = null;
           let soundRaw;
-          let hasSound = false;
           if (typeof val === 'number' || typeof val === 'string') {
             noteRaw = val;
-            hasNote = true;
           } else if (val && typeof val === 'object') {
-            if (val.note !== undefined && val.note !== null) {
-              noteRaw = val.note;
-              hasNote = true;
-            } else if (val.n !== undefined && val.n !== null) {
-              noteRaw = val.n;
-              hasNote = true;
-            }
-            if (val.midi !== undefined && val.midi !== null) {
-              midiRaw = val.midi;
-              hasMidi = true;
-            }
-            if (val.freq !== undefined && val.freq !== null) {
-              freqRaw = val.freq;
-              hasFreq = true;
-            }
-            if (val.s !== undefined) {
-              soundRaw = val.s;
-              hasSound = true;
-            }
-            if (val.sound !== undefined) {
-              soundRaw = val.sound;
-              hasSound = true;
-            }
+            if (val.note !== undefined && val.note !== null) noteRaw = val.note;
+            else if (val.n !== undefined && val.n !== null) noteRaw = val.n;
+            if (val.midi !== undefined && val.midi !== null) midiRaw = val.midi;
+            if (val.freq !== undefined && val.freq !== null) freqRaw = val.freq;
+            if (val.s !== undefined) soundRaw = val.s;
+            if (val.sound !== undefined) soundRaw = val.sound;
             if (val.gain !== undefined) {
               const g = num(val.gain);
               if (Number.isFinite(g)) gain = gain * g;
@@ -494,42 +472,24 @@ function createDaw() {
           } else {
             continue;
           }
-          if (hasSound && typeof soundRaw === 'string') {
-            const dn = soundRaw.trim().toLowerCase();
-            if (hasOwn(REST_NAMES, dn)) continue;
-          }
+          if (soundRaw !== undefined && typeof soundRaw === 'string' &&
+              hasOwn(REST_NAMES, soundRaw.trim().toLowerCase())) continue;
           if (!Number.isFinite(gain) || gain <= 0) continue;
-          let vel = baseVel * gain;
-          if (vel > 1) vel = 1;
+          let vel = Math.min(1, baseVel * gain);
           vel = Math.round(vel * 1000000) / 1000000;
           if (vel <= 0) continue;
           let midi = null;
           let freq = 0;
-          let rest = false;
-          if (hasFreq && isNum(freqRaw) && freqRaw > 0) {
-            midi = null;
+          if (freqRaw !== null && isNum(freqRaw) && freqRaw > 0) {
             freq = freqRaw;
-          } else if (hasMidi && isNum(midiRaw)) {
+          } else if (midiRaw !== null && isNum(midiRaw)) {
             midi = midiRaw;
-            freq = 0;
-          } else if (hasNote) {
-            if (typeof noteRaw === 'string') {
-              const nn = noteRaw.trim().toLowerCase();
-              if (hasOwn(REST_NAMES, nn)) rest = true;
-            }
-            if (!rest) {
-              const m = tryNoteToMidi(noteRaw);
-              if (Number.isFinite(m)) {
-                midi = m;
-                freq = 0;
-              } else {
-                // Unparseable names (bd, sd, hh, ...) are drum hits.
-                midi = null;
-                freq = 0;
-              }
-            }
+          } else if (noteRaw !== null) {
+            // Rest names are skipped; unparseable names (bd, sd, hh, ...) are drum hits.
+            if (typeof noteRaw === 'string' && hasOwn(REST_NAMES, noteRaw.trim().toLowerCase())) continue;
+            const m = tryNoteToMidi(noteRaw);
+            if (Number.isFinite(m)) midi = m;
           }
-          if (rest) continue;
           pat.notes.push({
             ch: ch,
             beat: b * 4,
