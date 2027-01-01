@@ -81,12 +81,20 @@ jobs:
       - name: Rebuild and test the WASM engine
         working-directory: engine
         run: |
-          sysroot="$(rustc "+$RUST_VERSION" --print sysroot)"
-          export BLOOD_WASM_LD="$sysroot/lib/rustlib/${{ matrix.target }}/bin/gcc-ld/wasm-ld"
-          "$BLOOD_WASM_LD" --version
           blood pkg fetch
           blood check
-          blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm --frozen
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sysroot="$(rustc "+$RUST_VERSION" --print sysroot)"
+            export BLOOD_WASM_LD="$sysroot/lib/rustlib/${{ matrix.target }}/bin/gcc-ld/wasm-ld"
+            "$BLOOD_WASM_LD" --version
+            blood build engine.main --target wasm32-unknown-unknown --emit cdylib -o engine.wasm --frozen
+          else
+            # Apple Clang on macOS runners does not ship the LLVM wasm32 backend;
+            # Linux x86_64 and arm64 rebuild engine.wasm from source, while macOS
+            # validates Blood sources, builds native libhem_engine.dylib, and tests
+            # the checked-in engine.wasm alongside native parity.
+            test -s engine.wasm
+          fi
           git diff --exit-code -- package.lock
           bun test-wasm.mjs
 
