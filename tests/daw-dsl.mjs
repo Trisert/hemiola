@@ -407,6 +407,191 @@ check('fromStrudel: hap conversion with Fraction-like spans, gain, note/n, drums
   failMsg(() => p.pattern('noq3', { bars: 1 }).fromStrudel('ghost', fakePattern), /unknown channel/);
 });
 
+check('fromStrudel: pitch, rest and alias precedence', () => {
+  const p = daw.project({ tempo: 120, bars: 2 });
+  p.channel('lead').channel('dr');
+  const span = (begin, end, value) => ({ whole: { begin: begin, end: end }, value: value });
+  const build = (name, haps, channel) => {
+    p.pattern(name, { bars: 2 }).fromStrudel(channel || 'lead', { queryArc: () => haps });
+    return p.toIR().patterns[name].notes;
+  };
+  const pitched = build('pitch', [
+    span(0, 0.25, { note: 'c4', n: 'e4' }),
+    span(0, 0.25, { n: 'a3' }),
+    span(0, 0.25, { note: 'c4', midi: 72, freq: 220 }),
+    span(0, 0.25, { midi: 64, n: 'c4' }),
+    span(0, 0.25, { freq: 0, midi: 65, note: 'c4' }),
+    span(0, 0.25, { freq: NaN, midi: 66 }),
+    span(0, 0.25, { freq: -1, midi: 67 }),
+    span(0, 0.25, { freq: '220', midi: 70 }),
+    span(0, 0.25, { midi: null, note: 'b3' }),
+    span(0, 0.25, 'd4'),
+    span(0, 0.25, 67),
+    span(0, 0.25, { note: 'bd' }),
+    span(0, 0.25, { note: 'bd', n: 'c4' }),
+    span(0, 0.25, { n: 'c4' }),
+    span(0, 0.25, { note: 'q9' })
+  ]);
+  assert.deepEqual(pitched.map((n) => [n.midi, n.freq]), [
+    [60, 0], [57, 0], [null, 220], [64, 0], [65, 0], [66, 0], [67, 0],
+    [70, 0], [59, 0], [62, 0], [67, 0], [null, 0], [null, 0], [60, 0], [null, 0]
+  ]);
+
+  const rests = build('rests', [
+    span(0, 0.25, { note: '~' }),
+    span(0, 0.25, { n: ' rest ' }),
+    span(0, 0.25, { n: '-' }),
+    span(0, 0.25, '~'),
+    span(0, 0.25, ''),
+    span(0, 0.25, 'REST'),
+    span(0, 0.25, { s: 'bd', sound: '~' }),
+    span(0, 0.25, { s: '~', sound: 'hh' }),
+    span(0, 0.25, { note: '~', n: 'c4' }),
+    span(0, 0.25, { n: 'c4', note: 'bd' })
+  ], 'dr');
+  assert.equal(rests.length, 2);
+  assert.deepEqual(rests.map((n) => [n.midi, n.freq, n.vel, n.accent]), [
+    [null, 0, 0.9, false], [null, 0, 0.9, false]
+  ]);
+
+  const spans = build('spans', [
+    { whole: { begin: 0, end: 0.25 }, part: { begin: 0.5, end: 0.75 }, value: 'c4' },
+    { part: { begin: 0.5, end: 0.75 }, value: 'd4' },
+    { whole: { begin: -1, end: 0.25 }, value: 'e4' },
+    { whole: { begin: 1.75, end: 3 }, value: 'f4' },
+    { whole: { begin: 1, end: 1 }, value: 'g4' },
+    { whole: { begin: 2, end: 1 }, value: 'g4' },
+    { whole: { begin: NaN, end: 1 }, part: { begin: 0, end: 0.25 }, value: 'g4' },
+    { whole: null, part: { begin: 0, end: 0.25 }, value: 'a4' },
+    { whole: { begin: '0.25', end: '0.5' }, value: 'b4' },
+    span(0.5, 0.75, { note: 'c4', gain: 0 }),
+    span(0.5, 0.75, { note: 'c4', gain: -1 }),
+    span(0.5, 0.75, { note: 'c4', gain: NaN }),
+    span(0.5, 0.75, { note: 'c4', gain: Infinity })
+  ]);
+  assert.deepEqual(spans.map((n) => [n.beat, n.dur, n.midi, n.vel]), [
+    [0, 1, 60, 0.9],
+    [2, 1, 62, 0.9],
+    [0, 1, 64, 0.9],
+    [7, 1, 65, 0.9],
+    [0, 1, 69, 0.9],
+    [1, 1, 71, 0.9],
+    [2, 1, 60, 0.9],
+    [2, 1, 60, 0.9]
+  ]);
+});
+
+check('validation order and atomic errors: clip, steps, fromStrudel', () => {
+  const p = daw.project({ tempo: 120, bars: 1 });
+  p.channel('dr');
+  const b = p.pattern('ord', { bars: 1 });
+
+  // fromStrudel: channel -> queryArc -> options -> vel -> accent -> queryArc result.
+  let queried = 0;
+  const counter = { queryArc() { queried += 1; return []; } };
+  failMsg(() => b.fromStrudel('ghost', null, 42), /unknown channel "ghost"/);
+  failMsg(() => b.fromStrudel('dr', null, 42), /queryArc/);
+  failMsg(() => b.fromStrudel('dr', {}, 42), /queryArc/);
+  failMsg(() => b.fromStrudel('dr', counter, 42), /options must be a plain object/);
+  failMsg(() => b.fromStrudel('dr', counter, null), /options must be a plain object/);
+  failMsg(() => b.fromStrudel('dr', counter, { vel: 2 }), /vel must be a number in 0\.\.1/);
+  failMsg(() => b.fromStrudel('dr', counter, { vel: NaN }), /vel must be a number in 0\.\.1/);
+  failMsg(() => b.fromStrudel('dr', counter, { accent: 'yes' }), /accent must be a boolean/);
+  assert.equal(queried, 0);
+  failMsg(() => b.fromStrudel('dr', { queryArc() { return null; } }), /must return an array of haps/);
+  failMsg(() => b.fromStrudel('dr', { queryArc() { return {}; } }), /must return an array of haps/);
+  failMsg(() => b.fromStrudel('dr', { queryArc() { return 7; } }), /must return an array of haps/);
+  p.pattern('skip', { bars: 1 }).fromStrudel('dr', {
+    queryArc() {
+      return [null, undefined, 'x', {}, { whole: null, value: 'c4' },
+        { whole: { begin: NaN, end: 1 }, value: 'c4' },
+        { whole: { begin: 1, end: 1 }, value: 'c4' },
+        { whole: { begin: 2, end: 1 }, value: 'c4' },
+        { whole: { begin: 0, end: 1 }, value: null },
+        { whole: { begin: 0, end: 1 }, value: false },
+        { whole: { begin: 0, end: 1 }, value: { note: 'c4', gain: 0 } },
+        { whole: { begin: 0, end: 1 }, value: { note: 'c4', gain: -2 } }];
+    }
+  });
+  assert.equal(p.toIR().patterns.skip.notes.length, 0);
+
+  // steps: channel -> stepString type -> length -> options -> dur/vel/accent/pitch -> characters.
+  failMsg(() => b.steps('ghost', 123), /unknown channel "ghost"/);
+  failMsg(() => b.steps('dr', 123), /stepString must be a string/);
+  failMsg(() => b.steps('dr', 'x', { vel: 2 }), /stepString length must be 16/);
+  failMsg(() => b.steps('dr', 'x', 42), /stepString length must be 16/);
+  const bad = 'z' + '.'.repeat(15);
+  failMsg(() => b.steps('dr', bad, 42), /options must be a plain object/);
+  failMsg(() => b.steps('dr', bad, { dur: 0, vel: 2, accent: 'x', note: 'zz' }), /dur must be a number > 0/);
+  failMsg(() => b.steps('dr', bad, { vel: 2, accent: 'x', note: 'zz' }), /vel must be a number in 0\.\.1/);
+  failMsg(() => b.steps('dr', bad, { accent: 'x', note: 'zz' }), /accent must be a boolean/);
+  failMsg(() => b.steps('dr', bad, { note: 'zz' }), /invalid note/);
+  failMsg(() => b.steps('dr', bad), /invalid step character "z" at index 0/);
+  failMsg(() => b.steps('dr', '................', { freq: Infinity }), /freq must be a finite number >= 0/);
+  failMsg(() => b.steps('dr', '................', { midi: '60' }), /midi must be a finite number/);
+  failMsg(() => b.steps('dr', '................', { note: null, freq: 'x' }), /freq must be a finite number >= 0/);
+  assert.equal(p.toIR().patterns.ord.notes.length, 0);
+
+  // clip: pattern identity -> options -> bar -> repeat -> transpose -> gainDb -> mute.
+  failMsg(() => p.clip('missing', 42), /unknown pattern "missing"/);
+  failMsg(() => p.clip({ name: 'ord' }, 42), /unknown pattern "ord"/);
+  failMsg(() => p.clip(b, 42), /options must be a plain object/);
+  failMsg(() => p.clip('ord', null), /options must be a plain object/);
+  failMsg(() => p.clip('ord', { bar: -1, repeat: 0 }), /bar must be an integer >= 0/);
+  failMsg(() => p.clip('ord', { bar: 0.5 }), /bar must be an integer >= 0/);
+  failMsg(() => p.clip('ord', { repeat: 0, transpose: 0.5 }), /repeat must be an integer >= 1/);
+  failMsg(() => p.clip('ord', { repeat: 1.5 }), /repeat must be an integer >= 1/);
+  failMsg(() => p.clip('ord', { transpose: 0.5, gainDb: 'x' }), /transpose must be an integer/);
+  failMsg(() => p.clip('ord', { gainDb: Infinity, mute: 'yes' }), /gainDb must be a finite number/);
+  failMsg(() => p.clip('ord', { gainDb: NaN }), /gainDb must be a finite number/);
+  failMsg(() => p.clip('ord', { mute: 'yes' }), /mute must be a boolean/);
+  failMsg(() => p.clip('ord', { mute: 0 }), /mute must be a boolean/);
+  assert.equal(p.toIR().playlist.length, 0);
+});
+
+check('false and default fields: clip, steps, fromStrudel, channel', () => {
+  const p = daw.project({ tempo: 120, bars: 1 });
+  p.channel('dr', { mute: false, solo: false });
+  const ch = p.toIR().channels[0];
+  assert.equal(ch.mute, false);
+  assert.equal(ch.solo, false);
+
+  const b = p.pattern('pat', { bars: 1 }).steps('dr', 'x...x...x...x...');
+  p.clip('pat', {}).clip('pat', undefined).clip(b, { bar: 0, repeat: 1, transpose: 0, gainDb: 0, mute: false });
+  const list = p.toIR().playlist;
+  assert.equal(list.length, 3);
+  for (const c of list) assert.deepEqual(c, { pattern: 'pat', bar: 0, repeat: 1, transpose: 0, gainDb: 0, mute: false });
+
+  const def = p.toIR().patterns.pat.notes;
+  p.pattern('same', { bars: 1 }).steps('dr', 'x...x...x...x...', {
+    dur: 0.25, vel: 0.9, accent: false, note: null, freq: null, midi: null
+  });
+  assert.deepEqual(p.toIR().patterns.same.notes, def);
+
+  // steps pitch precedence note > freq > midi; vel 0 is valid on steps.
+  p.pattern('pn', { bars: 1 }).steps('dr', 'x...............', { note: 'c4', freq: 220, midi: 70 });
+  p.pattern('pf', { bars: 1 }).steps('dr', 'x...............', { freq: 220, midi: 70 });
+  p.pattern('pm', { bars: 1 }).steps('dr', 'x...............', { midi: 70 });
+  p.pattern('zero', { bars: 1 }).steps('dr', 'x...............', { vel: 0, accent: false });
+  const irPatterns = p.toIR().patterns;
+  assert.deepEqual(irPatterns.pn.notes.map((n) => [n.midi, n.freq]), [[60, 0]]);
+  assert.deepEqual(irPatterns.pf.notes.map((n) => [n.midi, n.freq]), [[null, 220]]);
+  assert.deepEqual(irPatterns.pm.notes.map((n) => [n.midi, n.freq]), [[70, 0]]);
+  assert.deepEqual(irPatterns.zero.notes.map((n) => [n.vel, n.accent]), [[0, false]]);
+
+  // fromStrudel defaults match explicit false/default vel; vel 0 drops hits.
+  const q = (name, opt) => {
+    p.pattern(name, { bars: 1 }).fromStrudel('dr', {
+      queryArc() { return [{ whole: { begin: 0, end: 0.25 }, value: { note: 'c4' } }]; }
+    }, opt);
+    return p.toIR().patterns[name].notes;
+  };
+  const sd = q('sd');
+  assert.deepEqual(q('se', { vel: 0.9, accent: false }), sd);
+  assert.deepEqual(sd.map((n) => [n.vel, n.accent]), [[0.9, false]]);
+  assert.deepEqual(q('sz', { vel: 0 }), []);
+});
+
 check('clip / automate / cross-reference validation', () => {
   const p = daw.project({ tempo: 120, bars: 2 });
   p.channel('a').channel('b');
