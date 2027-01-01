@@ -302,7 +302,7 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
     let pool_len: u64 = 64u64
     let active_bits: Vec<u64> = Vec.filled(16u64, 0u64)
     let max_active_word: u64 = 0u64
-    let lanes: HLanes = lanes_new(buf, au_off, ac, channels.to_u64())
+    let lanes: HLanes = lanes_new(buf, au_off, ac, channels.to_u64(), mode, stem)
     let mixer: HMix = mix_new(buf, fx_off, channels.to_u64(),ext,buses)
     let key_prev: Vec<f32> = Vec.filled(channels.to_u64(),0.0)
     let envelope: Vec<f32> = Vec.filled(channels.to_u64(),0.0)

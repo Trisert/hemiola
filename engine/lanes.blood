@@ -109,7 +109,7 @@ fn ln_interp(mode: u32, sv: f32, tv: f32, start_f: u64, end_f: u64, f: u64, inv_
     if v < lo { lo } else if v > hi { hi } else { v }
 }
 
-pub fn lanes_new(buf: [u8], au_off: u64, ac: u64, channels: u64) -> HLanes {
+pub fn lanes_new(buf: [u8], au_off: u64, ac: u64, channels: u64, replay_mode: u32, stem: i32) -> HLanes {
     let far: u64 = 1u64 << 60
     let num_lanes: u64 = channels * 11u64 + 8u64
     let active_lanes: Vec<u64> = Vec.new()
@@ -175,16 +175,26 @@ pub fn lanes_new(buf: [u8], au_off: u64, ac: u64, channels: u64) -> HLanes {
                     same = false
                 }
             }
-            cursor[slot] = start_ai
-            end_idx[slot] = ai
-            next_frame[slot] = first_frame
-            if has_hmp2 {
-                start_val[slot] = base[slot]
-                has_start[slot] = true
+            // Keep only lanes consumed by this render path: master replay
+            // needs master gain only; stems need their channel plus master.
+            let include: bool = true
+            if replay_mode == 2u32 {
+                include = target == 65535u32 && param == 11u32
+            } else if stem >= 0 {
+                include = target == 65535u32 || target == stem.to_u32()
             }
-            active_lanes.push(slot)
-            if first_frame < next_event_frame {
-                next_event_frame = first_frame
+            if include {
+                cursor[slot] = start_ai
+                end_idx[slot] = ai
+                next_frame[slot] = first_frame
+                if has_hmp2 {
+                    start_val[slot] = base[slot]
+                    has_start[slot] = true
+                }
+                active_lanes.push(slot)
+                if first_frame < next_event_frame {
+                    next_event_frame = first_frame
+                }
             }
         } else {
             ai += 1u64
@@ -312,11 +322,10 @@ pub fn HLanes.sync_cur(mut s: HLanes) {
     while i < count {
         let slot: u64 = s.active_lanes[i]
         let m: u32 = s.mode[slot]
-        if m == 0u32 {
-            s.cur[slot] = s.base[slot]
-        } else if m == 1u32 {
+        // Mode 0 lanes are static and already hold base in cur from setup.
+        if m == 1u32 {
             s.cur[slot] = s.target_val[slot]
-        } else {
+        } else if m != 0u32 {
             let has_s: bool = s.has_start[slot]
             let sv: f32 = if has_s { s.start_val[slot] } else { s.base[slot] }
             s.cur[slot] = ln_interp(m, sv, s.target_val[slot], s.start_frame[slot], s.end_frame[slot], s.frame, s.inv_ramp[slot], s.log_ratio[slot], has_s)
