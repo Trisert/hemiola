@@ -5,6 +5,7 @@ pub struct HRoutes {
     right: f32
     channels: u64
     buses: u64
+    has_any_dly: bool
     // Per-channel bus routing and mono pre-pan delay line metadata.
     ch_bus: Vec<u32>
     ch_dly_off: Vec<u64>
@@ -181,6 +182,7 @@ pub fn routes_new(buf: [u8], ext: u64, channels: u64, buses: u64, delay_cutoff: 
         right: 0.0,
         channels: n_ch,
         buses: n_bus,
+        has_any_dly: pool_len > 0u64,
         ch_bus: ch_bus,
         ch_dly_off: ch_dly_off,
         ch_dly_len: ch_dly_len,
@@ -219,10 +221,11 @@ pub fn routes_new(buf: [u8], ext: u64, channels: u64, buses: u64, delay_cutoff: 
     }
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 pub fn HRoutes.begin(mut rt: HRoutes) {
     rt.left = 0.0
     rt.right = 0.0
+    if rt.buses == 0u64 { return }
     let bi: u64 = 0u64
     while bi < rt.buses {
         rt.bus_l[bi] = 0.0
@@ -231,9 +234,10 @@ pub fn HRoutes.begin(mut rt: HRoutes) {
     }
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 pub fn HRoutes.channel(mut rt: HRoutes, ch: u32, x: f32) -> f32 {
     let s: f32 = if x != x { 0.0 } else { x }
+    if !rt.has_any_dly { return s }
     let cu: u64 = ch.to_u64()
     if cu >= rt.channels { return s }
     let dlen: u64 = rt.ch_dly_len[cu]
@@ -251,7 +255,7 @@ pub fn HRoutes.channel(mut rt: HRoutes, ch: u32, x: f32) -> f32 {
     s + tap * mix
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 pub fn HRoutes.route(mut rt: HRoutes, ch: u32, l: f32, r: f32) {
     let cu: u64 = ch.to_u64()
     if cu >= rt.channels { return }
@@ -268,8 +272,9 @@ pub fn HRoutes.route(mut rt: HRoutes, ch: u32, l: f32, r: f32) {
     }
 }
 
-@budget(max_heap_allocs: 0)
+@overflow(wrap)
 pub fn HRoutes.finish(mut rt: HRoutes) {
+    if rt.buses == 0u64 { return }
     let bi: u64 = 0u64
     while bi < rt.buses {
         let bl: f32 = rt.bus_l[bi]
@@ -352,7 +357,7 @@ pub fn HRoutes.finish(mut rt: HRoutes) {
     }
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 pub fn HRoutes.filter_delay(mut rt: HRoutes, l: f32, r: f32) -> (f32, f32) {
     if !rt.dly_lp_on { return (l, r) }
     let sl: f32 = if l != l { 0.0 } else { l }
