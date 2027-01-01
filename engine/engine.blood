@@ -30,6 +30,7 @@ fn edge_env(local: f32, dur_s: f32) -> f32 {
 }
 
 // Add one dry frame's echo to the 4 fixed taps (identical bounds/order/gains).
+@inline(always)
 @budget(max_heap_allocs: 0)
 fn add_delay_taps(mut out: [f32], f_i: u64, y: f32, del_frames: u64, d_mix: f32, d_fb: f32) {
     let out_len: u64 = out.len()
