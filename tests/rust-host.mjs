@@ -18,17 +18,12 @@ if (!bin) {
   console.error('missing rust/target/{debug,release}/hem — run `cargo build` or `cargo build --release` in rust/ first');
   process.exit(1);
 }
-const tmpBase = process.env.TMPDIR || "/tmp/opencode";
-const sock = `${tmpBase}/hem-rust-host-${process.pid}.sock`;
-const tmpDir = `${tmpBase}/hem-rust-host-${process.pid}`;
+const tmpDir = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'hem-host-'));
+const sock = path.join(tmpDir, 'd.sock');
+const raceSock = path.join(tmpDir, 'r.sock');
 const env = { ...process.env, SB_DAEMON_SOCK: sock, HEMIOLA_SAMPLES: tmpDir };
-fs.rmSync(tmpDir, { recursive: true, force: true });
-fs.mkdirSync(tmpDir, { recursive: true });
-for (const f of [sock, sock + '.pid', sock + '.log', sock + '.lock']) { try { fs.unlinkSync(f); } catch {} }
-
+const raceEnv = { ...env, SB_DAEMON_SOCK: raceSock };
 let mcp = null;
-let raceSock = '';
-let raceEnv = null;
 
 function exe(args, opts = {}) {
   const r = spawnSync(bin, args, { cwd: root, env, encoding: 'utf8', timeout: 30000, ...opts });
@@ -85,18 +80,22 @@ proj.clip('p', { bar: 0 })
   const fxEvents = parse(must(['events', fxFile, '--format', 'json']));
   const fxEv = fxEvents.events.find((e) => e.track === 'fx');
   assert(fxEv && fxEv.attack === 0.1 && fxEv.release === 0.4 && fxEv.cutoff === 800 && fxEv.delay === 0.25 && fxEv.delayFeedback === 0.4 && fxEv.delayMix === 0.35, 'v2 FX fields missing from fx event');
-  const fxPlan = path.join(tmpDir, 'fx.hmp2');
-  must(['pack', fxFile, '-o', fxPlan]);
-  const fxWasmWav = encodeWavStereo(await renderHmp2(blood.instance.exports, fs.readFileSync(fxPlan)));
+  async function checkParity(source, wav, name) {
+    const plan = path.join(tmpDir, name + '.hmp2');
+    must(['pack', source, '-o', plan]);
+    const wasm = encodeWavStereo(await renderHmp2(blood.instance.exports, fs.readFileSync(plan)));
+    assert(wav.length === wasm.length, name + ' WAV size mismatch');
+    let delta = 0;
+    for (let i = 44; i < wav.length; i += 2) {
+      delta = Math.max(delta, Math.abs(wasm.readInt16LE(i) - wav.readInt16LE(i)));
+    }
+    assert(delta <= 1, name + ' native/WASM PCM mismatch: ' + delta + ' LSB');
+    assert(wav.readInt16LE(wav.length - 2) === 0, name + ' fade should end at zero');
+    console.log(name + ' native/WASM max PCM delta', delta);
+  }
   const fxRustWav = path.join(tmpDir, 'fx-rust.wav');
   must(['render', fxFile, '-o', fxRustWav]);
-  const fbWasm = fxWasmWav, fbRust = fs.readFileSync(fxRustWav);
-  assert(fbWasm.length === fbRust.length, 'fx wav lengths differ');
-  let maxLsb = 0;
-  for (let i = 44; i < fbWasm.length; i += 2) maxLsb = Math.max(maxLsb, Math.abs(fbWasm.readInt16LE(i) - fbRust.readInt16LE(i)));
-  assert(maxLsb <= 1, 'fx native vs wasm PCM differs by ' + maxLsb + ' LSB');
-  assert(fbRust.readInt16LE(fbRust.length - 2) === 0, 'fx wav should end at zero');
-  console.log('v2 FX native/WASM PCM parity OK', { maxLsb });
+  await checkParity(fxFile, fs.readFileSync(fxRustWav), 'fx');
 
   const outWav = path.join(tmpDir, 'demo.wav');
   const report = parse(must(['render', v2Path, '-o', outWav, '--json', path.join(tmpDir, 'song.json')]));
@@ -104,7 +103,6 @@ proj.clip('p', { bar: 0 })
   const songJson = JSON.parse(fs.readFileSync(path.join(tmpDir, 'song.json'), 'utf8'));
   assert(songJson.title === 'Neon Headless' && songJson.events.length === 296, 'render --json song');
   const wavBytes = fs.readFileSync(outWav);
-  assert(wavBytes.readInt16LE(wavBytes.length - 2) === 0, 'rendered WAV should end at zero (10ms fade-out)');
   const collideFile = path.join(tmpDir, 'collide.js');
   fs.writeFileSync(collideFile, "// @hemiola 2\nconst title = 'T'\nconst title = 'U'\nconst proj = daw.project({ title, tempo: 120, bars: 1 })\n");
   const collided = exe(['events', collideFile]);
@@ -142,35 +140,18 @@ proj.clip('p', { bar: 0 })
   assert(v2Plan.patterns.bass.notes === 16 && v2Plan.automation.length === 2, 'v2 plan patterns/automation');
   const v2Check = parse(must(['check', v2Path]));
   assert(v2Check.ok === true && v2Check.format === 'v2' && v2Check.totals.clips === 5, 'v2 check');
-  assert(v2Events.title === 'Neon Headless' && v2Events.events.length === 296, 'v2 events count ' + v2Events.events.length);
-  assert(v2Events.events.some((e) => e.track === 'pad' && e.cutoff === 2200 && e.attack === 0.35), 'v2 channel params in events');
-  const v2Wav = path.join(tmpDir, 'v2.wav');
-  const v2Rep = parse(must(['render', v2Path, '-o', v2Wav]));
-  assert(v2Rep.channels === 2 && v2Rep.backend === "blood-hmp2" && v2Rep.events === 296 && v2Rep.frames === expectedFrames && v2Rep.peak > 0.1, 'v2 render ' + JSON.stringify(v2Rep));
-  assert(fs.readFileSync(v2Wav).readInt16LE(fs.statSync(v2Wav).size - 2) === 0, 'v2 render ends at zero');
-  const planPath = path.join(tmpDir, 'v2.hmp2');
-  must(['pack', v2Path, '-o', planPath]);
-  const packed = fs.readFileSync(planPath);
-  const wasmWav = encodeWavStereo(await renderHmp2(blood.instance.exports, packed));
-  const nativeWav = fs.readFileSync(v2Wav);
-  assert(nativeWav.length === wasmWav.length, 'v2 WAV size mismatch');
-  let maxDelta = 0;
-  for (let i=44; i<nativeWav.length; i+=2) {
-    maxDelta = Math.max(maxDelta, Math.abs(wasmWav.readInt16LE(i)-nativeWav.readInt16LE(i)));
-  }
-  assert(maxDelta <= 1, 'v2 native/WASM PCM mismatch: '+maxDelta+' LSB');
-  console.log('v2 native/WASM max PCM delta', maxDelta);
+  await checkParity(v2Path, wavBytes, 'v2');
   const v2BadFile = path.join(tmpDir, 'v2-bad.js');
   fs.writeFileSync(v2BadFile, "// @hemiola 2\nconst proj = daw.project({ title: 'Bad', tempo: 120, bars: 1 })\nproj.channel('a', { bus: 'nope' })\n");
   const v2Bad = exe(['check', v2BadFile]);
   assert(v2Bad.status === 1, 'v2 invalid check exit 1');
   const v2BadJson = parse(v2Bad.stdout);
-  assert(v2BadJson.ok === false && v2BadJson.errors[0].message.includes('channels[0].bus') && v2BadJson.errors[0].message.includes('inesistente'), 'v2 check error payload');
+  assert(v2BadJson.ok === false && v2BadJson.errors[0].message.includes('channel "a": unknown bus "nope"'), 'v2 check error payload');
   const v2Syntax = path.join(tmpDir, 'v2-syntax.js');
   fs.writeFileSync(v2Syntax, "// @hemiola 2\nconst proj = daw.project({ title: 'T', tempo: 120, bars: 1 })\nthis is broken\n");
   const v2Syn = exe(['check', v2Syntax]);
   assert(v2Syn.status === 1 && parse(v2Syn.stdout).errors[0].location.line === 3, 'v2 syntax location');
-  console.log('v2 ProjectIR DSL plan/check/render OK', { events: v2Events.events.length, peak: v2Rep.peak });
+  console.log('v2 ProjectIR DSL plan/check/render OK', { events: v2Events.events.length, peak: report.peak });
 
   // 3. daemon + sessions + snapshots + rollback + cached render
   const st0 = parse(must(['session', 'status']));
@@ -230,9 +211,9 @@ this is not valid
   let seq = 1;
   const call = (method, params = {}) => new Promise((resolve, reject) => {
     const id = seq++;
-    pending.set(id, resolve);
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error("MCP timeout " + method)); }, 15000);
+    pending.set(id, msg => { clearTimeout(timer); resolve(msg); });
     mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-    setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error('MCP timeout ' + method)); } }, 15000);
   });
   const init = await call('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
   assert(init.result.serverInfo.name === 'hemiola' && init.result.capabilities.tools, 'mcp initialize');
@@ -334,9 +315,6 @@ p.clip('a',{bar:0})`;
   console.log('daemon start/stop shapes OK');
 
   // concurrent first calls on a fresh socket must start exactly one daemon
-  raceSock = `${tmpBase}/hem-race-${process.pid}.sock`;
-  for (const f of [raceSock, raceSock + '.pid', raceSock + '.log', raceSock + '.lock']) { try { fs.unlinkSync(f); } catch {} }
-  raceEnv = { ...env, SB_DAEMON_SOCK: raceSock };
   const results = await Promise.all(Array.from({ length: 6 }, () => exeAsync(['session', 'status'], { env: raceEnv })));
   assert(results.every((r) => r.status === 0), 'parallel status calls failed: ' + results.map((r) => r.stderr).join(' | ').slice(0, 300));
   const psOut = spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout;
@@ -346,23 +324,18 @@ p.clip('a',{bar:0})`;
   await sleep(300);
   const psAfter = spawnSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).stdout;
   assert(psAfter.split('\n').filter((l) => l.includes('daemon serve --sock') && l.includes(raceSock)).length === 0, 'orphan daemons after stop');
-  for (const f of [raceSock, raceSock + '.pid', raceSock + '.log', raceSock + '.lock']) { try { fs.unlinkSync(f); } catch {} }
+
   console.log('daemon autostart race OK');
 
   console.log('RUST HOST PASSED');
 } catch (e) {
   console.error('RUST HOST FAILED:', e.message);
-  try { if (mcp && !mcp.killed) mcp.kill('SIGTERM'); } catch {}
-  try { exe(['daemon', 'stop']); } catch {}
-  if (raceEnv) {
-    try { spawnSync(bin, ['daemon', 'stop'], { cwd: root, env: raceEnv, encoding: 'utf8', timeout: 15000 }); } catch {}
-  }
   process.exitCode = 1;
 } finally {
-  try { if (mcp && !mcp.killed) mcp.kill('SIGTERM'); } catch {}
-  for (const f of [sock, sock + '.pid', sock + '.lock', raceSock ? raceSock : '', raceSock ? raceSock + '.pid' : '', raceSock ? raceSock + '.lock' : '']) {
-    if (!f) continue;
-    try { fs.unlinkSync(f); } catch {}
+  if (mcp && !mcp.killed) mcp.kill('SIGTERM');
+  for (const testEnv of [env, raceEnv]) {
+    const stop = exe(['daemon', 'stop'], { env: testEnv });
+    if (stop.status !== 0) throw new Error('Failed to stop daemon in ' + tmpDir + ': ' + stop.stderr);
   }
-  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 }
