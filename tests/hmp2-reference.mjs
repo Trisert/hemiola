@@ -338,3 +338,37 @@ test('reused VA and percussion slots start with fresh oscillator phases', async 
     assert.deepEqual(await render([prior, next]), fresh, `phase leaked from preset ${from} to ${to}`);
   }
 });
+
+test('late filter, drive, send and pan automation leaves earlier samples and other channels unchanged', async () => {
+  const wasm = process.env.HMP2_WASM || path.join(root, 'engine/engine.wasm');
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(wasm), {});
+  const channels = [
+    {
+      flags:12, pan:-0.5, cutoffHz:900, resonance:-1, brightness:0.5,
+      space:0.5, punch:0.5, drive:0.2, sendReverb:0.2, sendDelay:0.15, sendChorus:0.15,
+    },
+    { flags:12, pan:0.5, cutoffHz:3500, resonance:0.2, drive:0.15, sendReverb:0.1 },
+  ];
+  const fx = {
+    reverbReturn:0.8, delayTimeMs:25, delayFeedback:0.3, delayReturn:0.8,
+    chorusRate:1.2, chorusDepth:0.6, chorusMix:0.5, chorusReturn:0.8,
+  };
+  const events = channels.map((_, channel) => ({
+    channel, startFrame:0, lengthFrames:8192, freqHz:220 + 110*channel,
+    gain:0.25, presetOverride:5, seed:channel + 1,
+  }));
+  const render = (automations, stem) => renderHmp2(instance,
+    packHmp2({ frames:8192, flags:2, channels, fx, events, automations }), { stem });
+  const fixed = await render([], 0);
+  const other = await render([], 1);
+  for (const [param, value] of [
+    [1, 0.8], [2, 4000], [3, 0.8], [4, 0.9], [5, 0.95],
+    [6, 1], [7, 0.85], [8, 0.9], [9, 0.9], [10, 0.9],
+  ]) {
+    const automation = [{ frame:4096, target:0, param, value }];
+    const changed = await render(automation, 0);
+    assert.deepEqual(changed.subarray(0, 8192), fixed.subarray(0, 8192));
+    assert.ok(changed.subarray(8192).some((x, i) => x !== fixed[8192 + i]), `ignored lane ${param}`);
+    assert.deepEqual(await render(automation, 1), other);
+  }
+});

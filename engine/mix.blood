@@ -31,6 +31,7 @@ fn mx_cos01(phase: f32) -> f32 {
     mx_sin01(phase + 0.25)
 }
 
+@inline(always)
 fn mx_tanh7(x: f32) -> f32 {
     if x != x { return 0.0 }
     if x >= 3.5 { return 1.0 }
@@ -96,6 +97,164 @@ fn mx_soft_limit(x: f32, ceiling: f32) -> f32 {
     mx_clamp(y, -ceil, ceil)
 }
 
+struct HChState {
+    // Cytomic TPT SVF insert state and cached coefficients.
+    ic1: f32
+    ic2: f32
+    a1: f32
+    a2: f32
+    a3: f32
+    last_fc: f32
+    last_q: f32
+    q: f32
+    last_cut: f32
+    last_br: f32
+    last_res: f32
+    last_pu: f32
+    // Pan state and cached gains.
+    last_pan: f32
+    pan_l: f32
+    pan_r: f32
+    drive: f32
+    pre: f32
+    norm: f32
+    sr: f32
+    sd: f32
+    sc: f32
+    dyn_mask: u32
+}
+
+fn hch_new(dyn_mask: u32) -> HChState {
+    HChState {
+        ic1: 0.0,
+        ic2: 0.0,
+        a1: 1.0,
+        a2: 0.0,
+        a3: 0.0,
+        last_fc: -1.0,
+        last_q: -1.0,
+        q: -99.0,
+        last_cut: -99.0,
+        last_br: -99.0,
+        last_res: -99.0,
+        last_pu: -99.0,
+        last_pan: -99.0,
+        pan_l: 0.0,
+        pan_r: 0.0,
+        drive: 0.0,
+        pre: 1.0,
+        norm: 1.0,
+        sr: 0.0,
+        sd: 0.0,
+        sc: 0.0,
+        dyn_mask: dyn_mask,
+    }
+}
+
+@inline
+fn HChState.update_filter(mut s: HChState, cutoff: f32, res: f32, br: f32, pu: f32) {
+    if cutoff != s.last_cut || br != s.last_br || res != s.last_res || pu != s.last_pu {
+        let base_fc: f32 = if cutoff > 0.0 {
+            cutoff * audio.fast_exp2((br - 0.5) * 1.5)
+        } else {
+            180.0 * audio.fast_exp2(br * 6.3)
+        }
+        let fc: f32 = mx_clamp(base_fc, 20.0, 18000.0)
+        let r_norm: f32 = if res >= 0.0 { mx_clamp(res, 0.0, 1.0) } else { 0.18 + 0.14 * pu }
+        let q: f32 = mx_clamp(0.5 + 7.5 * r_norm * r_norm, 0.5, 8.0)
+        if (fc - s.last_fc).abs() > 0.5 || (q - s.last_q).abs() > 0.002 {
+            let g: f32 = mx_svf_g(fc)
+            let k: f32 = 1.0 / q
+            let a1: f32 = 1.0 / (1.0 + g * (g + k))
+            let a2: f32 = g * a1
+            let a3: f32 = g * a2
+            s.a1 = a1
+            s.a2 = a2
+            s.a3 = a3
+            s.last_fc = fc
+            s.last_q = q
+        }
+        s.last_cut = cutoff
+        s.last_br = br
+        s.last_res = res
+        s.last_pu = pu
+        s.q = q
+    }
+}
+
+@inline
+fn HChState.svf_step(mut s: HChState, x: f32, cf: u32) -> f32 {
+    let ic1: f32 = s.ic1
+    let ic2: f32 = s.ic2
+    let a1: f32 = s.a1
+    let a2: f32 = s.a2
+    let a3: f32 = s.a3
+    let v3: f32 = x - ic2
+    let v1: f32 = a1 * ic1 + a2 * v3
+    let v2: f32 = ic2 + a2 * ic1 + a3 * v3
+    s.ic1 = mx_clamp(mx_denorm(2.0 * v1 - ic1), -32.0, 32.0)
+    s.ic2 = mx_clamp(mx_denorm(2.0 * v2 - ic2), -32.0, 32.0)
+    if cf & 16u32 != 0u32 { x - v2 - v1 / s.q } else if cf & 32u32 != 0u32 { v1 } else { v2 }
+}
+
+fn HChState.update_controls(mut s: HChState, lanes: HLanes, base: u64, pan: f32, cf: u32, dm: u32) {
+    let init: bool = (dm & 16u32) != 0u32
+    let need_pu: bool = init || (dm & 3u32) != 0u32
+    let pu: f32 = if need_pu { mx_clamp(lanes.cur[base + 6u64], 0.0, 1.0) } else { 0.0 }
+    if (init || (dm & 1u32) != 0u32) && (cf & 4u32 != 0u32) {
+        let br: f32 = mx_clamp(lanes.cur[base + 4u64], 0.0, 1.0)
+        s.update_filter(lanes.cur[base + 2u64], lanes.cur[base + 3u64], br, pu)
+    }
+    if (init || (dm & 2u32) != 0u32) && (cf & 8u32 != 0u32) {
+        s.drive = mx_clamp(lanes.cur[base + 7u64], 0.0, 1.0)
+        if s.drive > 0.0 {
+            s.pre = 1.0 + 3.5 * s.drive * (0.85 + 0.30 * pu)
+            s.norm = mx_tanh7(s.pre)
+        }
+    }
+    if init || (dm & 4u32) != 0u32 {
+        let scale: f32 = 0.3 + 1.4 * mx_clamp(lanes.cur[base + 5u64], 0.0, 1.0)
+        s.sr = mx_clamp(lanes.cur[base + 8u64] * scale, 0.0, 1.0)
+        s.sd = mx_clamp(lanes.cur[base + 9u64] * scale, 0.0, 1.0)
+        s.sc = mx_clamp(lanes.cur[base + 10u64] * scale, 0.0, 1.0)
+    }
+    if init || (dm & 8u32) != 0u32 {
+        let p_norm: f32 = (mx_clamp(pan, -1.0, 1.0) + 1.0) * 0.125
+        if p_norm != s.last_pan {
+            s.pan_l = mx_cos01(p_norm)
+            s.pan_r = mx_sin01(p_norm)
+            s.last_pan = p_norm
+        }
+    }
+    if init {
+        let next_dm: u32 = dm & 15u32
+        if cf & 128u32 != 0u32 { next_dm = next_dm | 8u32 }
+        if cf & 4u32 == 0u32 { next_dm = next_dm & ~1u32 }
+        if cf & 8u32 == 0u32 { next_dm = next_dm & ~2u32 }
+        s.dyn_mask = next_dm
+    }
+}
+
+@inline
+fn HChState.process(mut s: HChState, x_in: f32, pan: f32, lanes: HLanes, base: u64, cf: u32) -> (f32, f32, f32, f32, f32, f32) {
+    let x: f32 = x_in
+    let dm: u32 = s.dyn_mask
+    if dm != 0u32 {
+        s.update_controls(lanes, base, pan, cf, dm)
+    }
+    if cf & 4u32 != 0u32 {
+        x = s.svf_step(x, cf)
+    }
+    let dr: f32 = s.drive
+    if dr > 0.0 {
+        let pre: f32 = s.pre
+        let norm: f32 = s.norm
+        let wet: f32 = if norm > 1.0e-5 { mx_tanh7(x * pre) / norm } else { x }
+        x = x + dr * (wet - x)
+    }
+    (x, s.pan_l, s.pan_r, s.sr, s.sd, s.sc)
+}
+
 pub struct HMix {
     routes: HRoutes
     left: f32
@@ -108,22 +267,7 @@ pub struct HMix {
     cho_in_l: f32
     cho_in_r: f32
     chorus_return: f32
-    // Per-channel Cytomic TPT SVF insert state and cached coefficients.
-    ch_ic1: Vec<f32>
-    ch_ic2: Vec<f32>
-    ch_a1: Vec<f32>
-    ch_a2: Vec<f32>
-    ch_a3: Vec<f32>
-    ch_last_fc: Vec<f32>
-    ch_last_q: Vec<f32>
-    ch_q: Vec<f32>
-    ch_last_pan: Vec<f32>
-    ch_pan_l: Vec<f32>
-    ch_pan_r: Vec<f32>
-    ch_last_cut: Vec<f32>
-    ch_last_br: Vec<f32>
-    ch_last_res: Vec<f32>
-    ch_last_pu: Vec<f32>
+    ch_state: Vec<HChState>
     // Stereo predelay (8192) + 4 allpass diffusers (4 x 512) + 8-line Householder FDN (8 x 8192).
     rev_pre_l: Vec<f32>
     rev_pre_r: Vec<f32>
@@ -157,9 +301,13 @@ pub struct HMix {
     comp_hp_l: f32
     comp_hp_r: f32
     comp_gr_db: f32
+    comp_last_thr: f32
+    comp_last_rat: f32
+    comp_thr: f32
+    comp_slope: f32
 }
 
-pub fn mix_new(buf: [u8], fx_off: u64, channels: u64, ext: u64, buses: u64) -> HMix {
+pub fn mix_new(lanes: HLanes, buf: [u8], fx_off: u64, channels: u64, ext: u64, buses: u64) -> HMix {
     let n_ch: u64 = if channels < 1u64 { 1u64 } else { channels }
     let init_decay: f32 = mx_clamp(read_f32(buf, fx_off), 0.2, 8.0)
     let init_predelay_ms: f32 = mx_clamp(read_f32(buf, fx_off + 8u64), 0.0, 150.0)
@@ -168,6 +316,30 @@ pub fn mix_new(buf: [u8], fx_off: u64, channels: u64, ext: u64, buses: u64) -> H
     let init_dly_ms: f32 = mx_clamp(read_f32(buf, fx_off + 16u64), 20.0, 1300.0)
     let chorus_return: f32 = mx_clamp(read_f32(buf, fx_off + 44u64), 0.0, 1.5)
     let rev_g: Vec<f32> = Vec.filled(8u64, 0.0)
+    let ch_state: Vec<HChState> = Vec.new()
+    let csi: u64 = 0u64
+    while csi < n_ch {
+        // Gain (lane 0) stays live for automation and sidechain ducking.
+        // Bit 4 (16) forces first-sample initialization of all static controls.
+        let dm: u32 = 16u32
+        if csi < lanes.channels {
+            let base: u64 = csi * 11u64
+            if lanes.end_idx[base + 2u64] != 0u64 || lanes.end_idx[base + 3u64] != 0u64 || lanes.end_idx[base + 4u64] != 0u64 || lanes.end_idx[base + 6u64] != 0u64 {
+                dm = dm | 1u32
+            }
+            if lanes.end_idx[base + 6u64] != 0u64 || lanes.end_idx[base + 7u64] != 0u64 {
+                dm = dm | 2u32
+            }
+            if lanes.end_idx[base + 5u64] != 0u64 || lanes.end_idx[base + 8u64] != 0u64 || lanes.end_idx[base + 9u64] != 0u64 || lanes.end_idx[base + 10u64] != 0u64 {
+                dm = dm | 4u32
+            }
+            if lanes.end_idx[base + 1u64] != 0u64 {
+                dm = dm | 8u32
+            }
+        }
+        ch_state.push(hch_new(dm))
+        csi += 1u64
+    }
     let rk: f32 = -9.96578428 / (48000.0 * init_decay)
     rev_g[0u64] = mx_clamp(audio.fast_exp2(rk * 1117.0), 0.0, 0.995)
     rev_g[1u64] = mx_clamp(audio.fast_exp2(rk * 1361.0), 0.0, 0.995)
@@ -189,21 +361,7 @@ pub fn mix_new(buf: [u8], fx_off: u64, channels: u64, ext: u64, buses: u64) -> H
         cho_in_l: 0.0,
         cho_in_r: 0.0,
         chorus_return: chorus_return,
-        ch_ic1: Vec.filled(n_ch, 0.0),
-        ch_ic2: Vec.filled(n_ch, 0.0),
-        ch_a1: Vec.filled(n_ch, 1.0),
-        ch_a2: Vec.filled(n_ch, 0.0),
-        ch_a3: Vec.filled(n_ch, 0.0),
-        ch_last_fc: Vec.filled(n_ch, -1.0),
-        ch_last_q: Vec.filled(n_ch, -1.0),
-        ch_q: Vec.filled(n_ch, -99.0),
-        ch_last_pan: Vec.filled(n_ch, -99.0),
-        ch_pan_l: Vec.filled(n_ch, 0.0),
-        ch_pan_r: Vec.filled(n_ch, 0.0),
-        ch_last_cut: Vec.filled(n_ch, -99.0),
-        ch_last_br: Vec.filled(n_ch, -99.0),
-        ch_last_res: Vec.filled(n_ch, -99.0),
-        ch_last_pu: Vec.filled(n_ch, -99.0),
+        ch_state: ch_state,
         rev_pre_l: Vec.filled(8192u64, 0.0),
         rev_pre_r: Vec.filled(8192u64, 0.0),
         rev_pre_pos: 0u64,
@@ -233,6 +391,10 @@ pub fn mix_new(buf: [u8], fx_off: u64, channels: u64, ext: u64, buses: u64) -> H
         comp_hp_l: 0.0,
         comp_hp_r: 0.0,
         comp_gr_db: 0.0,
+        comp_last_thr: -30.0,
+        comp_last_rat: 1.2,
+        comp_thr: -30.0,
+        comp_slope: 1.0 - 1.0 / 1.2,
     }
 }
 
@@ -242,89 +404,18 @@ pub fn HMix.channel(
     sample: f32,
     gain: f32,
     pan: f32,
-    bright: f32,
-    drive: f32,
-    punch: f32,
-    space: f32,
-    cutoff: f32,
-    res: f32,
-    rev: f32,
-    delay: f32,
-    chorus: f32,
+    lanes: HLanes,
     cf: u32
 ) {
     let cu: u64 = ch.to_u64()
     if cu >= m.channels { return }
-    let x: f32 = if sample != sample { 0.0 } else { mx_clamp(sample, -8.0, 8.0) }
-    let br: f32 = mx_clamp(bright, 0.0, 1.0)
-    let pu: f32 = mx_clamp(punch, 0.0, 1.0)
-    // Channel insert bit2: Cytomic TPT SVF low-pass filter.
-    if cf & 4u32 != 0u32 {
-        let q: f32 = m.ch_q[cu]
-        if cutoff != m.ch_last_cut[cu] || br != m.ch_last_br[cu] || res != m.ch_last_res[cu] || pu != m.ch_last_pu[cu] {
-            let base_fc: f32 = if cutoff > 0.0 {
-                cutoff * audio.fast_exp2((br - 0.5) * 1.5)
-            } else {
-                180.0 * audio.fast_exp2(br * 6.3)
-            }
-            let fc: f32 = mx_clamp(base_fc, 20.0, 18000.0)
-            let r_norm: f32 = if res >= 0.0 { mx_clamp(res, 0.0, 1.0) } else { 0.18 + 0.14 * pu }
-            q = mx_clamp(0.5 + 7.5 * r_norm * r_norm, 0.5, 8.0)
-            if (fc - m.ch_last_fc[cu]).abs() > 0.5 || (q - m.ch_last_q[cu]).abs() > 0.002 {
-                let g: f32 = mx_svf_g(fc)
-                let k: f32 = 1.0 / q
-                let a1: f32 = 1.0 / (1.0 + g * (g + k))
-                let a2: f32 = g * a1
-                let a3: f32 = g * a2
-                m.ch_a1[cu] = a1
-                m.ch_a2[cu] = a2
-                m.ch_a3[cu] = a3
-                m.ch_last_fc[cu] = fc
-                m.ch_last_q[cu] = q
-            }
-            m.ch_last_cut[cu] = cutoff
-            m.ch_last_br[cu] = br
-            m.ch_last_res[cu] = res
-            m.ch_last_pu[cu] = pu
-            m.ch_q[cu] = q
-        }
-        let ic1: f32 = m.ch_ic1[cu]
-        let ic2: f32 = m.ch_ic2[cu]
-        let a1: f32 = m.ch_a1[cu]
-        let a2: f32 = m.ch_a2[cu]
-        let a3: f32 = m.ch_a3[cu]
-        let v3: f32 = x - ic2
-        let v1: f32 = a1 * ic1 + a2 * v3
-        let v2: f32 = ic2 + a2 * ic1 + a3 * v3
-        m.ch_ic1[cu] = mx_clamp(mx_denorm(2.0 * v1 - ic1), -32.0, 32.0)
-        m.ch_ic2[cu] = mx_clamp(mx_denorm(2.0 * v2 - ic2), -32.0, 32.0)
-        x = if cf & 16u32 != 0u32 { x - v2 - v1 / q } else if cf & 32u32 != 0u32 { v1 } else { v2 }
-    }
-    // Channel insert bit3: normalized tanh7 waveshaper saturation.
-    if cf & 8u32 != 0u32 {
-        let dr: f32 = mx_clamp(drive, 0.0, 1.0)
-        if dr > 0.0 {
-            let pre: f32 = 1.0 + 3.5 * dr * (0.85 + 0.30 * pu)
-            let norm: f32 = mx_tanh7(pre)
-            let wet: f32 = if norm > 1.0e-5 { mx_tanh7(x * pre) / norm } else { x }
-            x = x + dr * (wet - x)
-        }
-    }
-    x = m.routes.channel(ch,x)
+    let x0: f32 = if sample != sample { 0.0 } else { mx_clamp(sample, -8.0, 8.0) }
+    let (x1, pan_l, pan_r, sr, sd, sc) = m.ch_state[cu].process(x0, pan, lanes, cu * 11u64, cf)
+    let x: f32 = if m.routes.has_any_dly { m.routes.channel(ch, x1) } else { x1 }
     let ch_gain: f32 = mx_clamp(gain, 0.0, 2.0)
-    let p_norm: f32 = (mx_clamp(pan, -1.0, 1.0) + 1.0) * 0.125
-    if p_norm != m.ch_last_pan[cu] {
-        m.ch_pan_l[cu] = mx_cos01(p_norm)
-        m.ch_pan_r[cu] = mx_sin01(p_norm)
-        m.ch_last_pan[cu] = p_norm
-    }
-    let xl: f32 = x * ch_gain * m.ch_pan_l[cu]
-    let xr: f32 = x * ch_gain * m.ch_pan_r[cu]
-    m.routes.route(ch,xl,xr)
-    let sp_scale: f32 = 0.3 + 1.4 * mx_clamp(space, 0.0, 1.0)
-    let sr: f32 = mx_clamp(rev * sp_scale, 0.0, 1.0)
-    let sd: f32 = mx_clamp(delay * sp_scale, 0.0, 1.0)
-    let sc: f32 = mx_clamp(chorus * sp_scale, 0.0, 1.0)
+    let xl: f32 = x * ch_gain * pan_l
+    let xr: f32 = x * ch_gain * pan_r
+    m.routes.route(ch, xl, xr)
     m.rev_in_l += xl * sr
     m.rev_in_r += xr * sr
     m.dly_in_l += xl * sd
@@ -578,9 +669,15 @@ pub fn HMix.master(mut m: HMix,mg: f32,threshold: f32,ratio: f32,ceiling: f32,by
         m.comp_hp_r = sc_r
         let env: f32 = mx_sqrt(0.5 * (sc_l * sc_l + sc_r * sc_r) + 1.0e-12)
         let db: f32 = mx_log2(env) * 6.02059991
-        let thr: f32 = mx_clamp(threshold, -30.0, 0.0)
-        let rat: f32 = mx_clamp(ratio, 1.2, 12.0)
-        let slope: f32 = 1.0 - 1.0 / rat
+        if threshold != m.comp_last_thr || ratio != m.comp_last_rat {
+            m.comp_thr = mx_clamp(threshold, -30.0, 0.0)
+            let rat: f32 = mx_clamp(ratio, 1.2, 12.0)
+            m.comp_slope = 1.0 - 1.0 / rat
+            m.comp_last_thr = threshold
+            m.comp_last_rat = ratio
+        }
+        let thr: f32 = m.comp_thr
+        let slope: f32 = m.comp_slope
         let over: f32 = db - thr
         let target_gr: f32 = if over <= -3.0 {
             0.0
