@@ -15,10 +15,80 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const PREPEND_REL: &[&str] = &[".cargo/bin", ".blood/toolchains/v0.0.23", ".local/bin"];
+const PATH_BEFORE_BLOOD_REL: &str = ".cargo/bin";
+const PATH_AFTER_BLOOD_REL: &str = ".local/bin";
+const LOCK_REF_MARKER: &str = "ref: \"refs/tags/v";
 const MCP_TIMEOUT: Duration = Duration::from_secs(15);
 
 const MAX_ERR_BYTES: usize = 1024;
+
+fn is_numeric_semver(version: &str) -> bool {
+    let mut parts = version.split('.');
+    let (Some(major), Some(minor), Some(patch), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    [major, minor, patch]
+        .iter()
+        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn parse_blood_version(lock_text: &str) -> Result<String, String> {
+    for line in lock_text.lines() {
+        let Some(pos) = line.find(LOCK_REF_MARKER) else {
+            continue;
+        };
+        let rest = &line[pos + LOCK_REF_MARKER.len()..];
+        let version = rest.split('"').next().unwrap_or_default();
+        if is_numeric_semver(version) {
+            return Ok(version.to_string());
+        }
+        return Err(format!(
+            "engine/package.lock has invalid Blood ref `refs/tags/v{version}`; expected numeric semver vX.Y.Z"
+        ));
+    }
+    Err(
+        "engine/package.lock does not pin Blood with `ref: \"refs/tags/vX.Y.Z\"`; cannot determine the required Blood toolchain"
+            .to_string(),
+    )
+}
+
+fn read_blood_version(lock_path: &Path) -> Result<String, String> {
+    let text = fs::read_to_string(lock_path).map_err(|e| {
+        format!(
+            "read {}: {e}; expected a Blood pin `ref: \"refs/tags/vX.Y.Z\"`",
+            lock_path.display()
+        )
+    })?;
+    parse_blood_version(&text).map_err(|e| {
+        format!(
+            "{}: {e}; cannot build the staged engine with a known Blood toolchain",
+            lock_path.display()
+        )
+    })
+}
+
+fn prepend_path_entries(home: &Path, blood_version: &str) -> Vec<PathBuf> {
+    vec![
+        home.join(PATH_BEFORE_BLOOD_REL),
+        home.join(".blood/toolchains").join(format!("v{blood_version}")),
+        home.join(PATH_AFTER_BLOOD_REL),
+    ]
+}
+
+fn compose_path(home: &Path, blood_version: &str, inherited: Option<&OsStr>) -> OsString {
+    let mut path_parts: Vec<OsString> = prepend_path_entries(home, blood_version)
+        .into_iter()
+        .map(PathBuf::into_os_string)
+        .collect();
+    if let Some(existing) = inherited
+        && !existing.is_empty()
+    {
+        path_parts.extend(std::env::split_paths(existing).map(PathBuf::into_os_string));
+    }
+    std::env::join_paths(path_parts).unwrap_or_default()
+}
 
 struct Paths {
     home: PathBuf,
@@ -138,6 +208,7 @@ fn apply_update(paths: &Paths, repo: &Path, local: bool) -> Result<Value, String
     }
 
     let stage = stage_archive(paths, repo, &target_sha)?;
+    let blood_version = read_blood_version(&stage.join("engine/package.lock"))?;
     let stage_name = stage
         .file_name()
         .and_then(|n| n.to_str())
@@ -147,7 +218,7 @@ fn apply_update(paths: &Paths, repo: &Path, local: bool) -> Result<Value, String
     let rust_dir = stage.join("rust");
 
     run_cmd(
-        build_cmd("cargo", &rust_dir, paths, Some(&sock), Some(&stage)).args([
+        build_cmd("cargo", &rust_dir, paths, Some(&sock), Some(&stage), &blood_version).args([
             "build",
             "--release",
             "--locked",
@@ -155,7 +226,7 @@ fn apply_update(paths: &Paths, repo: &Path, local: bool) -> Result<Value, String
         "cargo build",
     )?;
     run_cmd(
-        build_cmd("cargo", &rust_dir, paths, Some(&sock), Some(&stage)).args([
+        build_cmd("cargo", &rust_dir, paths, Some(&sock), Some(&stage), &blood_version).args([
             "test",
             "--release",
             "--locked",
@@ -165,18 +236,18 @@ fn apply_update(paths: &Paths, repo: &Path, local: bool) -> Result<Value, String
 
     let launcher = write_launcher(&stage, &sock)?;
     run_cmd(
-        build_cmd(&launcher, &stage, paths, Some(&sock), Some(&stage)).arg("doctor"),
+        build_cmd(&launcher, &stage, paths, Some(&sock), Some(&stage), &blood_version).arg("doctor"),
         "hem doctor",
     )?;
     run_cmd(
-        build_cmd(&launcher, &stage, paths, Some(&sock), Some(&stage)).args([
+        build_cmd(&launcher, &stage, paths, Some(&sock), Some(&stage), &blood_version).args([
             "check",
             "examples/v2-headless.js",
             "--strict",
         ]),
         "hem check",
     )?;
-    let dsp_version = verify_mcp(paths, &launcher, &stage, &sock, MCP_TIMEOUT)?;
+    let dsp_version = verify_mcp(paths, &launcher, &stage, &sock, MCP_TIMEOUT, &blood_version)?;
 
     if resolve_link(&paths.link)? != old_target
         || git(repo, &["rev-parse", "HEAD"])? != cur_sha
@@ -531,11 +602,12 @@ fn verify_mcp(
     stage: &Path,
     sock: &Path,
     timeout: Duration,
+    blood_version: &str,
 ) -> Result<Option<String>, String> {
     let err_path = stage.join("mcp-verify.stderr");
     let err_file =
         File::create(&err_path).map_err(|e| format!("create {}: {e}", err_path.display()))?;
-    let mut child = build_cmd(launcher, stage, paths, Some(sock), Some(stage))
+    let mut child = build_cmd(launcher, stage, paths, Some(sock), Some(stage), blood_version)
         .arg("mcp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -713,19 +785,15 @@ fn build_cmd(
     paths: &Paths,
     sock: Option<&Path>,
     root: Option<&Path>,
+    blood_version: &str,
 ) -> Command {
     let mut cmd = Command::new(program);
     cmd.current_dir(cwd).env_remove("CARGO_TARGET_DIR");
-    let mut path_parts: Vec<OsString> = PREPEND_REL
-        .iter()
-        .map(|rel| paths.home.join(rel).into_os_string())
-        .collect();
-    if let Some(existing) = std::env::var_os("PATH")
-        && !existing.is_empty()
-    {
-        path_parts.extend(std::env::split_paths(&existing).map(PathBuf::into_os_string));
-    }
-    let joined_path = std::env::join_paths(path_parts).unwrap_or_default();
+    let joined_path = compose_path(
+        &paths.home,
+        blood_version,
+        std::env::var_os("PATH").as_deref(),
+    );
     cmd.env("PATH", joined_path);
     if let Some(r) = root {
         cmd.env("CARGO_TARGET_DIR", r.join("rust/target"));
@@ -1019,5 +1087,72 @@ mod tests {
         assert_eq!(sh_quote("/tmp/hm-1/hem"), "/tmp/hm-1/hem");
         assert_eq!(sh_quote("/tmp/a b'c/hem"), "'/tmp/a b'\\''c/hem'");
         assert!(run("bogus").is_err());
+    }
+
+    #[test]
+    fn parse_blood_version_reads_semver_tags() {
+        for version in ["0.0.23", "0.0.30"] {
+            let lock = format!(
+                "Lock {{\n  deps: [\n    LockedDep {{\n      name: \"audio\"\n      ref: \"refs/tags/v{version}\"\n    }}\n  ]\n}}\n"
+            );
+            assert_eq!(parse_blood_version(&lock).unwrap(), version);
+        }
+    }
+
+    #[test]
+    fn parse_blood_version_rejects_malformed_locks() {
+        for lock in [
+            "",
+            "Lock { deps: [] }",
+            "ref: \"refs/tags/v\"",
+            "ref: \"refs/tags/v0.0\"",
+            "ref: \"refs/tags/v0.0.x\"",
+            "ref: \"refs/tags/v0.0.30-rc1\"",
+            "ref: \"refs/heads/main\"",
+        ] {
+            let err = parse_blood_version(lock).unwrap_err();
+            assert!(
+                err.contains("engine/package.lock") && err.contains("refs/tags/v"),
+                "unexpected error for {lock:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_blood_version_requires_lockfile() {
+        let dir = temp_dir("blood-lock");
+        let missing = dir.join("missing.lock");
+        let err = read_blood_version(&missing).unwrap_err();
+        assert!(err.contains("missing.lock"), "{err}");
+        let malformed = dir.join("package.lock");
+        fs::write(&malformed, "Lock { deps: [] }").unwrap();
+        let err = read_blood_version(&malformed).unwrap_err();
+        assert!(
+            err.contains("package.lock") && err.contains("refs/tags/v"),
+            "{err}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn path_prepends_cargo_then_locked_blood_toolchain_then_local_bin() {
+        let home = Path::new("/home/tester");
+        for version in ["0.0.23", "0.0.30"] {
+            assert_eq!(
+                prepend_path_entries(home, version),
+                vec![
+                    home.join(".cargo/bin"),
+                    home.join(format!(".blood/toolchains/v{version}")),
+                    home.join(".local/bin"),
+                ]
+            );
+        }
+        let path = compose_path(home, "0.0.30", Some(OsStr::new("/usr/bin:/bin")));
+        let parts: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert_eq!(parts[0], home.join(".cargo/bin"));
+        assert_eq!(parts[1], home.join(".blood/toolchains/v0.0.30"));
+        assert_eq!(parts[2], home.join(".local/bin"));
+        assert_eq!(parts[3], PathBuf::from("/usr/bin"));
+        assert_eq!(parts[4], PathBuf::from("/bin"));
     }
 }
