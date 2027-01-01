@@ -319,8 +319,10 @@ function createDaw() {
         }
       }
       if (o.params !== undefined) {
-        const p = clonePlain(o.params, where + ': params');
-        for (const k in p) if (hasOwn(p, k)) params[k] = p[k];
+        if (!isObj(o.params)) fail(where + ': params must be a plain object');
+        for (const k in o.params) {
+          if (hasOwn(o.params, k)) params[k] = cloneValue(o.params[k]);
+        }
         hasParams = true;
       }
       const mute = optBool(o, 'mute', where);
