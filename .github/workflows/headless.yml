@@ -17,7 +17,9 @@ defaults:
     shell: bash
 
 env:
-  BLOOD_VERSION: "0.0.23"
+  # Blood 0.0.30 requires Clang 18+ on Linux arm64 and Apple Clang 17+ (Xcode 16.3+)
+  # on macOS arm64; ubuntu-24.04/arm ships Clang 18 and macos-15 ships Xcode 16.4.
+  BLOOD_VERSION: "0.0.30"
   RUST_VERSION: "1.99.1"
   BUN_VERSION: "1.5.0"
 

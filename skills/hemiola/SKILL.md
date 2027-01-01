@@ -19,7 +19,7 @@ Use `hem version` and `hem update --check` or `engine_update_check` for status. 
 
 ## Setup check
 
-The default host is the **native Rust host**: `cd rust && cargo build --release --locked` (needs Rust 1.99.1 + Blood 0.0.23 on PATH) → `rust/target/release/hem`, symlinked as `hem`. No Node/npm needed at runtime; full CLI, daemon/sessions/MCP/serve.
+The default host is the **native Rust host**: `cd rust && cargo build --release --locked` (needs Rust 1.99.1 + Blood 0.0.30 on PATH) → `rust/target/release/hem`, symlinked as `hem`. No Node/npm needed at runtime; full CLI, daemon/sessions/MCP/serve.
 
 Use Bun 1.5.0 for development tools and browser builds. Run `(cd runtime && bun install --frozen-lockfile --ignore-scripts)` from the repository root.
 
@@ -87,7 +87,7 @@ proj.clip('k', { bar: 0, repeat: 8 })
 - Engine sample rate is fixed at **48000 Hz**.
 - Keep expanded event gain `vel * 10^(clipGainDb/20) * (accent ? 1.25 : 1) <= 1.25`.
 - Never use `s()`, `note()`, `slowcat()`, `sequence()`, `stack()`, `timbre: 0..3`, or `const tracks = [...]` — those do not exist in this engine.
-- Dependencies: native host needs Rust 1.99.1 + Blood 0.0.23 at build time (no Node/npm at runtime).
+- Dependencies: native host needs Rust 1.99.1 + Blood 0.0.30 at build time (no Node/npm at runtime).
 
 More detail: [references/scripting.md](references/scripting.md) · [references/patterns.md](references/patterns.md) · [references/daemon-mcp.md](references/daemon-mcp.md) · [references/project-ir.md](references/project-ir.md)
 - Native MCP: check `engine_info.compatible` before composing. Preserve old sessions on mismatch.

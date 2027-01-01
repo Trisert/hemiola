@@ -2,5 +2,5 @@ Package {
     name: "engine"
     entry: "engine.main"
     ffi: Ffi { symbols: ["render_events", "render_project", "render_staged", "hem_sfz", "hem_convolve"] }
-    deps: [Dep { name: "audio", source: .Blood, caps: [.Fs] }]
+    deps: [Dep { name: "audio", source: .Blood, caps: [] }]
 }

@@ -21,7 +21,7 @@ Native Rust implementation of the Hemiola host, following Baku's architecture: *
 
 ## Build
 
-Needs Rust 1.99.1 (`rust-toolchain.toml`, also at repo root), Blood **0.0.23** on PATH and the locked Blood `audio` package. `build.rs` fetches the exact lockfile entry, then builds with Blood's `--frozen` mode; fetch or build errors are fatal. Cargo rebuilds the cdylib when `engine/package.lock`, any local `.blood` source, the Blood executable, or `PATH` changes. Use a clean build directory when changing the compiler in place.
+Needs Rust 1.99.1 (`rust-toolchain.toml`, also at repo root), Blood **0.0.30** on PATH and the locked Blood `audio` package. On AArch64, Blood 0.0.30 requires Clang 18+ on Linux or Apple Clang 17+ (Xcode 16.3+) on macOS. `build.rs` fetches the exact lockfile entry, then builds with Blood's `--frozen` mode; fetch or build errors are fatal. Cargo rebuilds the cdylib when `engine/package.lock`, any local `.blood` source, the Blood executable, or `PATH` changes. Use a clean build directory when changing the compiler in place.
 
 ```sh
 cd rust
@@ -34,7 +34,7 @@ cargo build --release
 # to ~/.local/bin/hem.
 ```
 
-The release workflow pins Rust 1.99.1 and Blood 0.0.23 and runs each packaged
+The release workflow pins Rust 1.99.1 and Blood 0.0.30 and runs each packaged
 archive's smoke tests after extracting it outside the checkout. The package
 includes the matching native `libhem_engine` cdylib alongside the host binary.
 

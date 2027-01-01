@@ -18,7 +18,7 @@ Read https://github.com/Trisert/hemiola and set up Hemiola, a headless agent-fir
    mkdir -p ~/.local/bin && ln -sf "$PWD/hemiola-<platform>/rust/target/release/hem" ~/.local/bin/hem
    Only if there is no release or no matching asset for this platform, clone and build from source:
    git clone https://github.com/Trisert/hemiola.git && cd hemiola
-   # install Rust 1.99.1 (rustup reads rust/rust-toolchain.toml) and Blood 0.0.23 on PATH
+   # install Rust 1.99.1 (rustup reads rust/rust-toolchain.toml) and Blood 0.0.30 on PATH
    cd rust && cargo build --release --locked && cd ..   # builds libhem_engine.so + rust/target/release/hem
    mkdir -p ~/.local/bin && ln -sf "$PWD/rust/target/release/hem" ~/.local/bin/hem
 2. Add the skill (including its references/ folder, especially references/cookbook.md and references/update.md):
@@ -76,7 +76,7 @@ Use the extracted directory as the Hemiola root (or set `HEMIOLA_ROOT` to it if 
 
 ## Build from source (native Rust host)
 
-Requirements: **Rust 1.99.1** (pinned by `rust/rust-toolchain.toml`; rustup selects it automatically once installed) and **Blood 0.0.23** on PATH (matching `engine/package.lock`). `build.rs` fetches the locked Blood `audio` package and builds the native engine automatically. **No JavaScript runtime or package manager is required to run hem.**
+Requirements: **Rust 1.99.1** (pinned by `rust/rust-toolchain.toml`; rustup selects it automatically once installed) and **Blood 0.0.30** on PATH (matching `engine/package.lock`; on AArch64 it needs Clang 18+ on Linux or Apple Clang 17+ / Xcode 16.3+ on macOS). `build.rs` fetches the locked Blood `audio` package and builds the native engine automatically. **No JavaScript runtime or package manager is required to run hem.**
 
 ```sh
 git clone https://github.com/Trisert/hemiola.git
@@ -113,7 +113,7 @@ export HEM_BIN="$PWD/rust/target/release/hem" HMP2_WASM="$PWD/engine/engine.wasm
 bun test --timeout 120000 ./tests/hmp2-reference.mjs
 ```
 
-**Optional rebuild tools:** **Blood 0.0.23** (engine wasm) and **Bun** (browser runtime bundle). `engine.wasm`, `song-runtime.js` and the vendored runtime are committed, so a normal install does not need them.
+**Optional rebuild tools:** **Blood 0.0.30** (engine wasm) and **Bun** (browser runtime bundle). `engine.wasm`, `song-runtime.js` and the vendored runtime are committed, so a normal install does not need them.
 
 ```sh
 # rebuild engine wasm (uses Blood pkg/audio; blood pkg fetch installs the locked audio package)
@@ -244,7 +244,7 @@ Hemiola is built to be learned from the tool, not only from the README:
 
 ```sh
 cd rust
-cargo build --release          # needs Rust 1.99.1, Blood 0.0.23 on PATH (build.rs builds libhem_engine.so)
+cargo build --release          # needs Rust 1.99.1, Blood 0.0.30 on PATH (build.rs builds libhem_engine.so)
 ./target/release/hem doctor
 ./target/release/hem events ../examples/v2-headless.js --format summary
 ./target/release/hem render ../examples/v2-headless.js -o ../out/demo-rs.wav
@@ -274,7 +274,7 @@ DSP 2.4 also loads local SoundFont 2 banks. Discover patches with `soundfont_lis
 
 DSP 2.5 adds optional channel `expression` to native v2 projects: articulation, phrase dynamics, breathing gaps and delayed sampled vibrato. See the [performance controls](skills/hemiola/references/sampler.md#channel-expression-native-25-v2-projects).
 
-DSP 2.6 uses Blood 0.0.23 for [SFZ region import and sampled-channel convolution](skills/hemiola/references/sampler.md#sfz-and-convolution-native-26). See [audio integration notes](docs/BLOOD_AUDIO.md) for boundaries and verification.
+DSP 2.6 uses Blood 0.0.30 for [SFZ region import and sampled-channel convolution](skills/hemiola/references/sampler.md#sfz-and-convolution-native-26). See [audio integration notes](docs/BLOOD_AUDIO.md) for boundaries and verification.
 
 DSP 2.7 adds MCP `song_inspect` and `song_patch` for bounded, revision-checked edits. The serialized daemon keeps up to 128 MiB of sampled channel data after effects and 32 MiB of decoded WAV/embedded PCM payloads (LRU, separate from the final-mix cache). It fingerprints content, events and playback settings with BLAKE3, including external banks and IRs. Sample files are reread, so missing files still fail. See [agent examples](skills/hemiola/SKILL.md#native-27-compact-edits-and-incremental-rendering).
 

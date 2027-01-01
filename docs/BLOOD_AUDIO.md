@@ -1,6 +1,6 @@
-# Blood audio integration — 0.0.23
+# Blood audio integration — 0.0.30
 
-Scope: source inventory of the locked `pkg/audio` (f3fc22cb0bea), compared to the `audio.*` symbols used by engine/*.blood. Only the two new bindings and existing engine paths have runtime coverage here. The package is pre-alpha; regenerate the lock and test before switching compiler versions. Blood 0.0.23 uses a user cache, so a fresh checkout needs `blood pkg fetch` and `blood check` before a frozen build.
+Scope: source inventory of the locked `pkg/audio` (c28f09053cb2), compared to the `audio.*` symbols used by engine/*.blood. Only the two new bindings and existing engine paths have runtime coverage here. The package is pre-alpha; regenerate the lock and test before switching compiler versions. Blood 0.0.30 uses a user cache, so a fresh checkout needs `blood pkg fetch` and `blood check` before a frozen build.
 
 | Package area | Status and recommended ownership |
 |---|---|
