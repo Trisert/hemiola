@@ -309,6 +309,12 @@ test('a voice ending on frame 41 frees its slot before the frame 42 trigger', as
   const held = note(0, 0, 256, 220, 0.7);
   const muted = [note(1, 0, 1, 300, 0.5), ...Array(1022).fill(note(1, 0, 256, 450, 0.5))];
   const render = events => renderHmp2(instance, packHmp2({ frames:256, flags:2, channels, events }));
+  // Allocation precedes the final step on frame 41, so the oldest
+  // same-channel voice must still be stolen at this boundary.
+  const early = note(0, 41, 256, 500, 0.1);
+  const stolen = await render([held, ...muted, early]);
+  const full = await render([held, ...Array(1023).fill(muted[1]), early]);
+  assert.deepEqual(stolen, full);
   for (const frame of [42, 43]) {
     const next = note(0, frame, 256, 500, 0.1);
     const expected = await render([held, next]);
