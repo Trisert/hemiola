@@ -134,6 +134,34 @@ function createDaw() {
     return 440 * Math.pow(2, (midi - 69) / 12);
   };
 
+  const optionsOf = function (options, where) {
+    const o = options === undefined ? {} : options;
+    if (!isObj(o)) fail(where + ': options must be a plain object');
+    return o;
+  };
+  const optNum = function (o, key, def, prefix) {
+    if (o[key] === undefined) return def;
+    if (!isNum(o[key])) fail(prefix + key + ' must be a finite number');
+    return o[key];
+  };
+  const optInt = function (o, key, def, min, prefix) {
+    if (o[key] === undefined) return def;
+    if (!isInt(o[key]) || (min !== undefined && o[key] < min)) {
+      fail(prefix + key + ' must be an integer' + (min === undefined ? '' : ' >= ' + min));
+    }
+    return o[key];
+  };
+  const optStr = function (o, key, where) {
+    if (o[key] === undefined) return undefined;
+    if (typeof o[key] !== 'string' || o[key].trim() === '') fail(where + ': ' + key + ' must be a non-empty string');
+    return o[key];
+  };
+  const optBool = function (o, key, where, def) {
+    if (o[key] === undefined) return def;
+    if (typeof o[key] !== 'boolean') fail(where + ': ' + key + ' must be a boolean');
+    return o[key];
+  };
+
   const normVel = function (v, def, where) {
     const x = v === undefined ? def : v;
     if (!isNum(x) || x < 0 || x > 1) fail(where + ': vel must be a number in 0..1');
@@ -167,13 +195,8 @@ function createDaw() {
 
   function makeProject(opts) {
     if (!isObj(opts)) fail('project: options object is required');
-    let title = 'Untitled';
-    if (opts.title !== undefined) {
-      if (typeof opts.title !== 'string' || opts.title.trim() === '') {
-        fail('project: title must be a non-empty string');
-      }
-      title = opts.title;
-    }
+    const titleOpt = optStr(opts, 'title', 'project');
+    const title = titleOpt === undefined ? 'Untitled' : titleOpt;
     const tempo = opts.tempo;
     if (!isNum(tempo) || tempo <= 0) fail('project: tempo must be a number > 0');
     const bars = opts.bars;
@@ -210,14 +233,8 @@ function createDaw() {
         if (typeof opts.master.bypassComp !== 'boolean') fail('project: master.bypassComp must be boolean');
         bypassComp = opts.master.bypassComp;
       }
-      if (opts.master.gainDb !== undefined) {
-        if (!isNum(opts.master.gainDb)) fail('project: master.gainDb must be a finite number');
-        masterGainDb = opts.master.gainDb;
-      }
-      if (opts.master.ceilingDb !== undefined) {
-        if (!isNum(opts.master.ceilingDb)) fail('project: master.ceilingDb must be a finite number');
-        masterCeilingDb = opts.master.ceilingDb;
-      }
+      masterGainDb = optNum(opts.master, 'gainDb', 0, 'project: master.');
+      masterCeilingDb = optNum(opts.master, 'ceilingDb', -1, 'project: master.');
     }
 
     const state = {
@@ -246,8 +263,7 @@ function createDaw() {
       const sid = cleanId(id, 'send');
       const where = 'send "' + sid + '"';
       if (hasOwn(sendIds, sid)) fail(where + ': duplicate id');
-      const o = options === undefined ? {} : options;
-      if (!isObj(o)) fail(where + ': options must be a plain object');
+      const o = optionsOf(options, where);
       const type = o.type;
       if (typeof type !== 'string' || !hasOwn(SEND_TYPES, type)) {
         fail(where + ': type must be one of reverb, delay, chorus');
@@ -270,20 +286,10 @@ function createDaw() {
       const bid = cleanId(id, 'bus');
       const where = 'bus "' + bid + '"';
       if (hasOwn(busIds, bid)) fail(where + ': duplicate id');
-      const o = options === undefined ? {} : options;
-      if (!isObj(o)) fail(where + ': options must be a plain object');
-      let gainDb = 0;
-      if (o.gainDb !== undefined) {
-        if (!isNum(o.gainDb)) fail(where + ': gainDb must be a finite number');
-        gainDb = o.gainDb;
-      }
-      let pan = 0;
-      if (o.pan !== undefined) {
-        if (!isNum(o.pan)) fail(where + ': pan must be a finite number');
-        pan = o.pan;
-      }
-      let insert = {};
-      if (o.insert !== undefined) insert = clonePlain(o.insert, where + ': insert');
+      const o = optionsOf(options, where);
+      const gainDb = optNum(o, 'gainDb', 0, where + ': ');
+      const pan = optNum(o, 'pan', 0, where + ': ');
+      const insert = o.insert === undefined ? {} : clonePlain(o.insert, where + ': insert');
       busIds[bid] = true;
       const bus = { id: bid, gainDb: gainDb, pan: pan, insert: insert };
       if (o.bus !== undefined) bus.bus = cleanId(o.bus, 'parent bus');
@@ -295,40 +301,14 @@ function createDaw() {
       const cid = cleanId(id, 'channel');
       const where = 'channel "' + cid + '"';
       if (hasOwn(channelIds, cid)) fail(where + ': duplicate id');
-      const o = options === undefined ? {} : options;
-      if (!isObj(o)) fail(where + ': options must be a plain object');
-      let preset;
-      if (o.preset !== undefined) {
-        if (typeof o.preset !== 'string' || o.preset.trim() === '') fail(where + ': preset must be a non-empty string');
-        preset = o.preset;
-      }
-      let synth;
-      if (o.synth !== undefined) {
-        if (typeof o.synth !== 'string' || o.synth.trim() === '') fail(where + ': synth must be a non-empty string');
-        synth = o.synth;
-      }
-      let bus;
-      if (o.bus !== undefined) {
-        if (typeof o.bus !== 'string' || o.bus.trim() === '') fail(where + ': bus must be a non-empty string');
-        bus = o.bus;
-      }
-      let gainDb = 0;
-      if (o.gainDb !== undefined) {
-        if (!isNum(o.gainDb)) fail(where + ': gainDb must be a finite number');
-        gainDb = o.gainDb;
-      }
-      let pan = 0;
-      if (o.pan !== undefined) {
-        if (!isNum(o.pan)) fail(where + ': pan must be a finite number');
-        pan = o.pan;
-      }
-      let sends = {};
-      if (o.sends !== undefined) sends = clonePlain(o.sends, where + ': sends');
-      let groove;
-      if (o.groove !== undefined) {
-        if (!isObj(o.groove)) fail(where + ': groove must be a plain object');
-        groove = cloneValue(o.groove);
-      }
+      const o = optionsOf(options, where);
+      const preset = optStr(o, 'preset', where);
+      const synth = optStr(o, 'synth', where);
+      const bus = optStr(o, 'bus', where);
+      const gainDb = optNum(o, 'gainDb', 0, where + ': ');
+      const pan = optNum(o, 'pan', 0, where + ': ');
+      const sends = o.sends === undefined ? {} : clonePlain(o.sends, where + ': sends');
+      const groove = o.groove === undefined ? undefined : clonePlain(o.groove, where + ': groove');
       // Unknown opts are treated as macro params; explicit o.params wins.
       const params = {};
       let hasParams = false;
@@ -339,21 +319,15 @@ function createDaw() {
         }
       }
       if (o.params !== undefined) {
-        if (!isObj(o.params)) fail(where + ': params must be a plain object');
-        for (const k in o.params) {
-          if (hasOwn(o.params, k)) params[k] = cloneValue(o.params[k]);
-        }
+        const p = clonePlain(o.params, where + ': params');
+        for (const k in p) if (hasOwn(p, k)) params[k] = p[k];
         hasParams = true;
       }
+      const mute = optBool(o, 'mute', where);
+      const solo = optBool(o, 'solo', where);
       const ch = { id: cid };
-      if (o.mute !== undefined) {
-        if (typeof o.mute !== 'boolean') fail(where + ': mute must be a boolean');
-        ch.mute = o.mute;
-      }
-      if (o.solo !== undefined) {
-        if (typeof o.solo !== 'boolean') fail(where + ': solo must be a boolean');
-        ch.solo = o.solo;
-      }
+      if (mute !== undefined) ch.mute = mute;
+      if (solo !== undefined) ch.solo = solo;
       if (preset !== undefined) ch.preset = preset;
       if (synth !== undefined) ch.synth = synth;
       if (hasParams) ch.params = params;
@@ -396,8 +370,7 @@ function createDaw() {
         if (compact.length !== expected) {
           fail(sw + ': stepString length must be ' + expected + ' (' + bars + ' bars * 16), got ' + compact.length);
         }
-        const o = opt === undefined ? {} : opt;
-        if (!isObj(o)) fail(sw + ': options must be a plain object');
+        const o = optionsOf(opt, sw);
         let dur = 0.25;
         if (o.dur !== undefined) {
           if (!isNum(o.dur) || o.dur <= 0) fail(sw + ': dur must be a number > 0');
@@ -457,8 +430,7 @@ function createDaw() {
         if (!patternObject || typeof patternObject.queryArc !== 'function') {
           fail(fw + ': patternObject must have a queryArc(begin, end) method');
         }
-        const o = opt === undefined ? {} : opt;
-        if (!isObj(o)) fail(fw + ': options must be a plain object');
+        const o = optionsOf(opt, fw);
         const baseVel = normVel(o.vel, 0.9, fw);
         const accent = normAccent(o.accent, fw);
         const haps = patternObject.queryArc(0, bars);
@@ -606,33 +578,12 @@ function createDaw() {
         fail('clip: unknown pattern "' + label + '"');
       }
       const where = 'clip "' + name + '"';
-      const o = options === undefined ? {} : options;
-      if (!isObj(o)) fail(where + ': options must be a plain object');
-      let bar = 0;
-      if (o.bar !== undefined) {
-        if (!isInt(o.bar) || o.bar < 0) fail(where + ': bar must be an integer >= 0');
-        bar = o.bar;
-      }
-      let repeat = 1;
-      if (o.repeat !== undefined) {
-        if (!isInt(o.repeat) || o.repeat < 1) fail(where + ': repeat must be an integer >= 1');
-        repeat = o.repeat;
-      }
-      let transpose = 0;
-      if (o.transpose !== undefined) {
-        if (!isInt(o.transpose)) fail(where + ': transpose must be an integer');
-        transpose = o.transpose;
-      }
-      let gainDb = 0;
-      if (o.gainDb !== undefined) {
-        if (!isNum(o.gainDb)) fail(where + ': gainDb must be a finite number');
-        gainDb = o.gainDb;
-      }
-      let mute = false;
-      if (o.mute !== undefined) {
-        if (typeof o.mute !== 'boolean') fail(where + ': mute must be a boolean');
-        mute = o.mute;
-      }
+      const o = optionsOf(options, where);
+      const bar = optInt(o, 'bar', 0, 0, where + ': ');
+      const repeat = optInt(o, 'repeat', 1, 1, where + ': ');
+      const transpose = optInt(o, 'transpose', 0, undefined, where + ': ');
+      const gainDb = optNum(o, 'gainDb', 0, where + ': ');
+      const mute = optBool(o, 'mute', where, false);
       state.playlist.push({
         pattern: name,
         bar: bar,
