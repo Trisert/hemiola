@@ -12,15 +12,15 @@ Hemiola is a headless, agent-first music engine. Prioritize reproducible CLI and
 
 ## Working with agents
 
-Give Astra the outcome, context, constraints, verification method and stopping conditions. Let it choose the implementation and test alternatives. Keep durable rules here; put task-specific state in the issue. For long work, checkpoint the base SHA, changes, results and unresolved questions. Finish independent work if another part is blocked. Ask before substituting a materially different deliverable.
+Give each agent the outcome, context, constraints, verification method and stopping conditions. Let it choose the implementation and test alternatives. Keep durable rules here; put task-specific state in the issue. For long work, checkpoint the base SHA, changes, results and unresolved questions. Finish independent work if another part is blocked. Ask before substituting a materially different deliverable.
 
 Example: “Take issue #N on base SHA. Reproduce the failure on synthetic audio, preserve HMP2 compatibility and verify the fix against the baseline. Report the first failing stage and remaining uncertainty. No install or push.”
 
 Challenge assumptions when evidence conflicts with them. When tuning prompts, start from the existing prompt, remove one unnecessary instruction at a time and compare the same tasks at production reasoning settings. Keep required formats and project conventions.
 
-When delegation is authorized, use Gemini Helium High through AGY MCP/ACP for bounded development or independent review. Give each writer disjoint ownership. Ask reviewers for file/line evidence, counterexamples and a discriminating test. Inspect the returned diff or report and reproduce key claims independently. A completed tool call alone proves neither correctness nor delivery. Never pass private recordings, credentials or sensitive logs to external agents.
+When delegation is authorized, use subagents for bounded development or independent review. Give each writer disjoint ownership. Ask reviewers for file/line evidence, counterexamples and a discriminating test. Inspect the returned diff or report and reproduce key claims independently. A completed tool call alone proves neither correctness nor delivery. Never pass private recordings, credentials or sensitive logs to external agents.
 
-OpenAI references: [Astra prompting](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.3-astra#prompting-best-practices), [AGENTS.md](https://developers.openai.com/codex/agent-configuration/agents-md), [worktrees](https://developers.openai.com/codex/environments/git-worktrees). Model capabilities depend on the active runtime. Claim listening only when audio was actually available to the model or a listener.
+Model capabilities depend on the active runtime. Claim listening only when audio was actually available to the model or a listener.
 
 ## Engine boundaries
 
