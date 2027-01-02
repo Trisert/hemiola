@@ -244,12 +244,18 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
     let ch_ext_d: Vec<f32> = Vec.filled(chn, -1.0)
     let ch_ext_s: Vec<f32> = Vec.filled(chn, -1.0)
     let ch_ext_r: Vec<f32> = Vec.filled(chn, -1.0)
+    let audible_count: u64 = 0u64
+    let any_audible_sidechain: bool = false
     let dc: u64 = 0u64
     while dc < chn {
         let cp: u64 = ch_off + dc * 64u64
         let cfv: u32 = read_u16(buf, cp + 2u64)
         ch_cf[dc] = cfv
         ch_audible[dc] = (cfv & 1u32 == 0u32) && (!has_solo || cfv & 2u32 != 0u32) && (stem < 0 || dc.to_u32() == stem.to_u32())
+        if ch_audible[dc] {
+            audible_count += 1u64
+            if cfv & 64u32 != 0u32 { any_audible_sidechain = true }
+        }
         ch_preset[dc] = read_u16(buf, cp)
         let tune: f32 = read_f32(buf, cp + 48u64)
         ch_tune_mul[dc] = audio.fast_exp2(tune / 12.0)
@@ -279,6 +285,187 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
     let fx_threshold: f32 = read_f32(buf, fx_off + 52u64)
     let fx_ratio: f32 = read_f32(buf, fx_off + 56u64)
     let fx_ceiling: f32 = read_f32(buf, fx_off + 60u64)
+
+    // Chunked per-channel parallel path. It is used only when every proof
+    // guard holds; otherwise execution falls through to the unchanged
+    // sequential path below.
+    let par_static: bool = mode != 2u32 && stem < 0 && audible_count >= 2u64 && frames >= 4096u64 && !any_audible_sidechain
+    if par_static {
+        let par_done: bool = provide { std.tasks.PoolTasks } {
+            if std.tasks.Tasks.width() > 1u64 {
+                // Global voice stealing cannot occur when even a conservative
+                // active window [start, start + len + 480000] never spans more
+                // than 1024 events.
+                let steal_safe: bool = true
+                if ec > 1024u64 {
+                    let ei_s: u64 = 0u64
+                    while ei_s + 1024u64 < ec {
+                        let s0: u64 = read_u32(buf, ev_off + ei_s * 32u64).to_u64()
+                        let l0: u64 = read_u32(buf, ev_off + ei_s * 32u64 + 4u64).to_u64()
+                        let end0: u64 = s0 + l0 + 480000u64
+                        let s_next: u64 = read_u32(buf, ev_off + (ei_s + 1024u64) * 32u64).to_u64()
+                        if s_next <= end0 { steal_safe = false }
+                        ei_s += 1u64
+                    }
+                }
+                // Preset 10 (CinemaDrum) keeps internal polyphonic state that
+                // depends on cross-channel HVoice slot reuse in the sequential
+                // pool; keep such projects on the bit-exact sequential path.
+                let drum_risk: bool = false
+                if steal_safe {
+                    let ei_d: u64 = 0u64
+                    while ei_d < ec {
+                        let edp: u64 = ev_off + ei_d * 32u64
+                        let edch: u32 = read_u16(buf, edp + 16u64)
+                        let edu: u64 = edch.to_u64()
+                        if ch_audible[edu] {
+                            let epp: u32 = read_u16(buf, edp + 18u64)
+                            if epp == 10u32 || (epp == 65535u32 && ch_preset[edu] == 10u32) {
+                                drum_risk = true
+                            }
+                        }
+                        ei_d += 1u64
+                    }
+                }
+                if steal_safe && !drum_risk {
+                // Partition audible events once into channel CSR arrays.
+                let ch_ev_count: Vec<u64> = Vec.filled(chn, 0u64)
+                let pei: u64 = 0u64
+                while pei < ec {
+                    let pch: u32 = read_u16(buf, ev_off + pei * 32u64 + 16u64)
+                    let pcu: u64 = pch.to_u64()
+                    if ch_audible[pcu] { ch_ev_count[pcu] += 1u64 }
+                    pei += 1u64
+                }
+                let ch_ev_off: Vec<u64> = Vec.filled(chn + 1u64, 0u64)
+                let pacc: u64 = 0u64
+                let pci: u64 = 0u64
+                while pci < chn {
+                    ch_ev_off[pci] = pacc
+                    pacc += ch_ev_count[pci]
+                    pci += 1u64
+                }
+                ch_ev_off[chn] = pacc
+                let ch_ev_list: Vec<u32> = Vec.filled(pacc, 0u32)
+                let ch_ev_fill: Vec<u64> = Vec.filled(chn, 0u64)
+                let pe2: u64 = 0u64
+                while pe2 < ec {
+                    let pch2: u32 = read_u16(buf, ev_off + pe2 * 32u64 + 16u64)
+                    let pcu2: u64 = pch2.to_u64()
+                    if ch_audible[pcu2] {
+                        let ppos: u64 = ch_ev_off[pcu2] + ch_ev_fill[pcu2]
+                        ch_ev_list[ppos] = pe2.to_u32()
+                        ch_ev_fill[pcu2] += 1u64
+                    }
+                    pe2 += 1u64
+                }
+                let mlanes: HLanes = lanes_new_master(buf, au_off, ac, chn)
+                let pmix: HMix = mix_new(mlanes,buf, fx_off, chn,ext,buses)
+                let workers: Vec<HChWorker> = Vec.new()
+                let pch_i: u64 = 0u64
+                while pch_i < chn {
+                    if ch_audible[pch_i] {
+                        let ev_lo: u64 = ch_ev_off[pch_i]
+                        let ev_hi: u64 = ch_ev_off[pch_i + 1u64]
+                        let ev_list: Vec<u32> = Vec.new()
+                        let ek: u64 = ev_lo
+                        while ek < ev_hi {
+                            ev_list.push(ch_ev_list[ek])
+                            ek += 1u64
+                        }
+                        let wl: HLanes = lanes_new_ch(buf, au_off, ac, chn, pch_i.to_u32())
+                        let wd: HChDelay = routes_ch_delay(pmix.routes, pch_i.to_u32())
+                        let worker: HChWorker = hch_worker_new(
+                            buf,
+                            pch_i.to_u32(),
+                            ch_cf[pch_i],
+                            ch_preset[pch_i],
+                            ch_tune_mul[pch_i],
+                            ch_ext_a[pch_i],
+                            ch_ext_d[pch_i],
+                            ch_ext_s[pch_i],
+                            ch_ext_r[pch_i],
+                            ch_plane_off[pch_i],
+                            flags & 8u32 != 0u32,
+                            pages,
+                            planes,
+                            ch_lfo_inc[pch_i],
+                            ch_lfo_depth[pch_i],
+                            ev_off,
+                            move ev_list,
+                            move wl,
+                            move wd
+                        )
+                        workers.push(worker)
+                    }
+                    pch_i += 1u64
+                }
+                let pz: u64 = 0u64
+                while pz < samples { out[pz] = 0.0; pz += 1u64 }
+                let chunk_start: u64 = 0u64
+                while chunk_start < frames {
+                    let crem: u64 = frames - chunk_start
+                    let clen: u64 = if crem < CHUNK { crem } else { CHUNK }
+                    std.tasks.par_for_chunks_mut(mut workers, 1u64, |ci, slice| {
+                        slice[0].process_chunk(buf, chunk_start, clen)
+                    })
+                    let pt: u64 = 0u64
+                    while pt < clen {
+                        let pframe: u64 = chunk_start + pt
+                        mlanes.advance(buf, pframe)
+                        mlanes.sync_cur()
+                        pmix.routes.begin()
+                        for w in workers {
+                            let xl: f32 = w.out_l[pt]
+                            let xr: f32 = w.out_r[pt]
+                            let srl: f32 = if w.dyn_sends { w.out_sr[pt] } else { w.sr }
+                            let sdl: f32 = if w.dyn_sends { w.out_sd[pt] } else { w.sd }
+                            let scl: f32 = if w.dyn_sends { w.out_sc[pt] } else { w.sc }
+                            pmix.merge_worker(w.ch, xl, xr, srl, sdl, scl)
+                        }
+                        let pdecay: f32 = mlanes.cur[4u64]
+                        let pfeedback: f32 = mlanes.cur[6u64]
+                        let pdelay_ms: f32 = mlanes.cur[5u64]
+                        let pchorus_depth: f32 = mlanes.cur[7u64]
+                        let pchorus_mix: f32 = mlanes.cur[3u64]
+                        let preverb_return: f32 = mlanes.cur[1u64]
+                        let pdelay_return: f32 = mlanes.cur[2u64]
+                        pmix.finish(pdecay,fx_damp,pfeedback,pdelay_ms,fx_chorus_rate,pchorus_depth,pchorus_mix,preverb_return,pdelay_return)
+                        if mode == 1u32 {
+                            out[samples+pframe*2] = pmix.left
+                            out[samples+pframe*2+1] = pmix.right
+                        }
+                        let pmg: f32 = mlanes.cur[0u64]
+                        pmix.master(pmg,fx_threshold,fx_ratio,fx_ceiling,stem >= 0 || flags & 2u32 != 0u32)
+                        out[pframe*2] = pmix.left
+                        out[pframe*2+1] = pmix.right
+                        pt += 1u64
+                    }
+                    chunk_start += clen
+                }
+                true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+        if par_done {
+            if flags & 1u32 != 0u32 {
+                let fade: u64 = if frames < 480u64 { frames } else { 480u64 }
+                let fi: u64 = 0
+                while fi < fade {
+                    let ix: u64 = frames - fade + fi
+                    let g: f32 = (fade-fi-1u64).to_f32()/fade.to_f32()
+                    out[ix*2] *= g
+                    out[ix*2+1] *= g
+                    fi += 1
+                }
+            }
+            return 0
+        }
+    }
 
     // Dynamic shared pool: start with 64 slots, grow up to hard cap 1024 on
     // exhaustion, and avoid copies of HVoice. At cap, oldest voice of the
