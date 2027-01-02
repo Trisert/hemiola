@@ -1,4 +1,5 @@
 use super::RenderPlan;
+use rayon::prelude::*;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -81,6 +82,102 @@ impl Pages {
 }
 
 const MAX_WORK: usize = 192_000_000;
+const WORK_CHUNK: usize = 4096;
+
+/// Shared work budget enforcing `MAX_WORK` across sequential and concurrent
+/// sampler jobs. Counts only actually executed samples (never speculative
+/// reservations), so valid projects with total work `<= limit` can never be
+/// falsely rejected while concurrent jobs still abort promptly past `limit`.
+struct WorkBudget {
+    consumed: AtomicUsize,
+    limit: usize,
+}
+
+impl WorkBudget {
+    fn new(initial: usize) -> Self {
+        Self::with_limit(initial, MAX_WORK)
+    }
+
+    fn with_limit(initial: usize, limit: usize) -> Self {
+        Self {
+            consumed: AtomicUsize::new(initial),
+            limit,
+        }
+    }
+
+    fn batch_for(&self, cur: usize) -> usize {
+        let avail = self.limit.saturating_sub(cur);
+        if avail >= WORK_CHUNK * 32 {
+            WORK_CHUNK
+        } else if avail >= 256 * 32 {
+            256
+        } else {
+            1
+        }
+    }
+
+    fn lease(&self) -> WorkLease<'_> {
+        let cur = self.consumed.load(Ordering::Relaxed);
+        WorkLease {
+            budget: self,
+            pending: 0,
+            batch: self.batch_for(cur),
+            used: 0,
+        }
+    }
+}
+
+struct WorkLease<'a> {
+    budget: &'a WorkBudget,
+    pending: usize,
+    batch: usize,
+    used: usize,
+}
+
+impl WorkLease<'_> {
+    #[inline]
+    fn tick(&mut self) -> Result<(), String> {
+        self.pending += 1;
+        self.used += 1;
+        if self.pending >= self.batch {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    #[cold]
+    fn flush(&mut self) -> Result<(), String> {
+        let n = self.pending;
+        if n == 0 {
+            return Ok(());
+        }
+        self.pending = 0;
+        let total = self
+            .budget
+            .consumed
+            .fetch_add(n, Ordering::Relaxed)
+            .saturating_add(n);
+        self.batch = self.budget.batch_for(total);
+        if total > self.budget.limit {
+            return Err("sampler playback work limit exceeded".into());
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<usize, String> {
+        self.flush()?;
+        Ok(self.used)
+    }
+}
+
+impl Drop for WorkLease<'_> {
+    fn drop(&mut self) {
+        if self.pending > 0 {
+            self.budget.consumed.fetch_add(self.pending, Ordering::Relaxed);
+            self.pending = 0;
+        }
+    }
+}
 const SAMPLER_KEYS: &[&str] = &["zones", "synthMix", "gain", "attack", "release"];
 const ZONE_KEYS: &[&str] = &[
     "volumeDb",
@@ -380,7 +477,7 @@ fn play(
     s: &Sampler,
     sfz: bool,
     cache: &HashMap<String, reuse::Sample>,
-    work: &mut usize,
+    work: &mut WorkLease<'_>,
     mut add: impl FnMut(usize, f32) -> Result<(), String>,
 ) -> Result<(), String> {
     let frames = plan.frames as usize;
@@ -431,10 +528,7 @@ fn play(
             if !z.looped && pos >= len_f {
                 break;
             }
-            *work += 1;
-            if *work > MAX_WORK {
-                return Err("sampler playback work limit exceeded".to_string());
-            }
+            work.tick()?;
             let phase = if z.looped {
                 loop_position(pos, z.loop_start, len, z.ping_pong)
             } else {
@@ -760,10 +854,13 @@ pub(super) fn prepare(
         let before = work;
         let pcm = if let Some(s) = parsed {
             let mut buf = vec![0.; frames];
-            play(plan, i, &s, sfz, &cache, &mut work, |idx, x| {
+            let seq_budget = WorkBudget::new(work);
+            let mut lease = seq_budget.lease();
+            play(plan, i, &s, sfz, &cache, &mut lease, |idx, x| {
                 buf[idx] += x;
                 Ok(())
             })?;
+            work += lease.finish()?;
             if let Some(m) = motion {
                 super::vibrato::apply(&mut buf, &m.starts, m.cents, m.hz, m.delay);
             }
@@ -832,47 +929,35 @@ pub(super) fn prepare(
     if work > MAX_WORK {
         return Err("sampler playback work limit exceeded".into());
     }
+    let work_budget = WorkBudget::new(work);
     // Only Rust resampling runs concurrently; Blood and LRU stay on their owner thread.
-    let workers = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(4);
     let run =
         |(i, s, sfz, key): &(usize, Sampler, bool, Option<blake3::Hash>)| -> Result<_, String> {
             let mut pages = Pages::new(frames);
-            let mut cost = 0;
-            play(plan, *i, s, *sfz, &cache, &mut cost, |idx, x| {
+            let mut lease = work_budget.lease();
+            play(plan, *i, s, *sfz, &cache, &mut lease, |idx, x| {
                 if x != 0. {
                     pages.page(idx / PAGE, &budget)?[idx % PAGE] += x;
                 }
                 Ok(())
             })?;
+            let cost = lease.finish()?;
             Ok((*i as u16, pages.finish(&budget)?, cost, *key))
         };
-    for batch in jobs.chunks(workers) {
-        let results = std::thread::scope(|scope| -> Result<Vec<_>, String> {
-            let mut handles = Vec::new();
-            for job in &batch[1..] {
-                let f = &run;
-                handles.push(
-                    std::thread::Builder::new()
-                        .spawn_scoped(scope, move || f(job))
-                        .map_err(|e| e.to_string())?,
-                );
-            }
-            let mut results = vec![run(&batch[0])?];
-            for h in handles {
-                results.push(h.join().map_err(|_| "sample worker failed")??);
-            }
-            Ok(results)
-        })?;
-        for (ch, pcm, cost, key) in results {
-            work += cost;
-            if work > MAX_WORK {
-                return Err("sampler playback work limit exceeded".into());
-            }
-            reuse::put(key, &pcm, cost);
-            out.push((ch, pcm));
+    let results = if jobs.len() <= 1 {
+        jobs.iter().map(run).collect::<Result<Vec<_>, String>>()?
+    } else if let Some(pool) = crate::engine::worker_pool() {
+        pool.install(|| jobs.par_iter().map(run).collect::<Result<Vec<_>, String>>())?
+    } else {
+        jobs.iter().map(run).collect::<Result<Vec<_>, String>>()?
+    };
+    for (ch, pcm, cost, key) in results {
+        work += cost;
+        if work > MAX_WORK {
+            return Err("sampler playback work limit exceeded".into());
         }
+        reuse::put(key, &pcm, cost);
+        out.push((ch, pcm));
     }
     out.sort_by_key(|x| x.0);
     plan.events
@@ -1562,5 +1647,72 @@ mod tests {
                 .file,
             "s1"
         );
+    }
+
+    #[test]
+    fn work_budget_aborts_parallel_jobs_at_limit() {
+        let limit = 200_000usize;
+        let budget = WorkBudget::with_limit(0, limit);
+        let executed = AtomicUsize::new(0);
+        let run = |_| -> Result<(), String> {
+            let mut lease = budget.lease();
+            for _ in 0..50_000 {
+                lease.tick()?;
+                executed.fetch_add(1, Ordering::Relaxed);
+            }
+            lease.finish()?;
+            Ok(())
+        };
+        let res = match crate::engine::worker_pool() {
+            Some(pool) => pool.install(|| (0..12).into_par_iter().map(run).collect::<Result<Vec<_>, _>>()),
+            None => (0..12).map(run).collect::<Result<Vec<_>, _>>(),
+        };
+        assert!(res.is_err());
+        assert!(
+            executed.load(Ordering::Relaxed) <= limit + 16 * WORK_CHUNK,
+            "parallel jobs exceeded work limit bound: {} > {}",
+            executed.load(Ordering::Relaxed),
+            limit + 16 * WORK_CHUNK
+        );
+    }
+
+    #[test]
+    fn work_budget_never_falsely_rejects_at_exact_limit() {
+        // Discriminating test: live sibling lease near MAX_WORK must not starve
+        // another lease of valid remaining budget.
+        let budget = WorkBudget::new(MAX_WORK - 32);
+        let mut a = budget.lease();
+        let mut b = budget.lease();
+
+        a.tick().unwrap();
+        for _ in 0..30 {
+            b.tick().unwrap();
+        }
+        assert!(b.tick().is_ok());
+        assert_eq!(a.finish().unwrap(), 1);
+        assert_eq!(b.finish().unwrap(), 31);
+        let mut c = budget.lease();
+        assert!(c.tick().is_err());
+
+        // Concurrent exact-limit test across 12 workers repeated 10 times.
+        for _ in 0..10 {
+            let limit = 240_000usize;
+            let par_budget = WorkBudget::with_limit(0, limit);
+            let run = |idx: usize| -> Result<usize, String> {
+                let mut lease = par_budget.lease();
+                let n = if idx == 0 { 1 } else if idx == 1 { 39_999 } else { 20_000 };
+                for _ in 0..n {
+                    lease.tick()?;
+                }
+                lease.finish()
+            };
+            let totals = match crate::engine::worker_pool() {
+                Some(pool) => pool
+                    .install(|| (0..12).into_par_iter().map(run).collect::<Result<Vec<_>, _>>())
+                    .unwrap(),
+                None => (0..12).map(run).collect::<Result<Vec<_>, _>>().unwrap(),
+            };
+            assert_eq!(totals.iter().sum::<usize>(), limit);
+        }
     }
 }

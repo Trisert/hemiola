@@ -255,6 +255,307 @@ fn HChState.process(mut s: HChState, x_in: f32, pan: f32, lanes: HLanes, base: u
     (x, s.pan_l, s.pan_r, s.sr, s.sd, s.sc)
 }
 
+const CHUNK: u64 = 16384u64
+
+fn hch_init_mask(lanes: HLanes, base: u64) -> u32 {
+    let dm: u32 = 16u32
+    if lanes.end_idx[base + 2u64] != 0u64 || lanes.end_idx[base + 3u64] != 0u64 || lanes.end_idx[base + 4u64] != 0u64 || lanes.end_idx[base + 6u64] != 0u64 {
+        dm = dm | 1u32
+    }
+    if lanes.end_idx[base + 6u64] != 0u64 || lanes.end_idx[base + 7u64] != 0u64 {
+        dm = dm | 2u32
+    }
+    if lanes.end_idx[base + 5u64] != 0u64 || lanes.end_idx[base + 8u64] != 0u64 || lanes.end_idx[base + 9u64] != 0u64 || lanes.end_idx[base + 10u64] != 0u64 {
+        dm = dm | 4u32
+    }
+    if lanes.end_idx[base + 1u64] != 0u64 {
+        dm = dm | 8u32
+    }
+    dm
+}
+
+// Per-audible-channel worker state for chunked parallel rendering.
+pub struct HChWorker {
+    ch: u32
+    cf: u32
+    preset: u32
+    tune_mul: f32
+    ext_a: f32
+    ext_d: f32
+    ext_s: f32
+    ext_r: f32
+    dense_off: u64
+    paged: bool
+    pages: u64
+    planes: u64
+    ev_off: u64
+    ev_list: Vec<u32>
+    ev_cursor: u64
+    next_ev_frame: u64
+    voices: Vec<HVoice>
+    slot_start: Vec<u64>
+    slot_gate: Vec<u64>
+    active_bits: Vec<u64>
+    max_active_word: u64
+    state: HChState
+    lanes: HLanes
+    lfo: f32
+    lfo_inc: f32
+    lfo_depth: f32
+    delay: HChDelay
+    out_l: Vec<f32>
+    out_r: Vec<f32>
+    dyn_sends: bool
+    out_sr: Vec<f32>
+    out_sd: Vec<f32>
+    out_sc: Vec<f32>
+    sr: f32
+    sd: f32
+    sc: f32
+}
+
+pub fn hch_worker_new(
+    buf: [u8],
+    ch: u32,
+    cf: u32,
+    preset: u32,
+    tune_mul: f32,
+    ext_a: f32,
+    ext_d: f32,
+    ext_s: f32,
+    ext_r: f32,
+    dense_off: u64,
+    paged: bool,
+    pages: u64,
+    planes: u64,
+    lfo_inc: f32,
+    lfo_depth: f32,
+    ev_off: u64,
+    move ev_list: Vec<u32>,
+    move lanes: HLanes,
+    move delay: HChDelay
+) -> HChWorker {
+    let far: u64 = 1u64 << 60
+    let dm: u32 = hch_init_mask(lanes, 0u64)
+    let dyn_sends: bool = (dm & 4u32) != 0u32
+    let next_ev_frame: u64 = if ev_list.len() > 0u64 {
+        read_u32(buf, ev_off + ev_list[0u64].to_u64() * 32u64).to_u64()
+    } else {
+        far
+    }
+    let voices: Vec<HVoice> = Vec.new()
+    let slot_start: Vec<u64> = Vec.new()
+    let slot_gate: Vec<u64> = Vec.new()
+    let pre: u64 = if ev_list.len() < 16u64 { ev_list.len() } else { 16u64 }
+    let pi: u64 = 0u64
+    while pi < pre {
+        voices.push(hv_new())
+        slot_start.push(0u64)
+        slot_gate.push(0u64)
+        pi += 1u64
+    }
+    let out_sr: Vec<f32> = if dyn_sends { Vec.filled(CHUNK, 0.0) } else { Vec.new() }
+    let out_sd: Vec<f32> = if dyn_sends { Vec.filled(CHUNK, 0.0) } else { Vec.new() }
+    let out_sc: Vec<f32> = if dyn_sends { Vec.filled(CHUNK, 0.0) } else { Vec.new() }
+    HChWorker {
+        ch: ch,
+        cf: cf,
+        preset: preset,
+        tune_mul: tune_mul,
+        ext_a: ext_a,
+        ext_d: ext_d,
+        ext_s: ext_s,
+        ext_r: ext_r,
+        dense_off: dense_off,
+        paged: paged,
+        pages: pages,
+        planes: planes,
+        ev_off: ev_off,
+        ev_list: ev_list,
+        ev_cursor: 0u64,
+        next_ev_frame: next_ev_frame,
+        voices: voices,
+        slot_start: slot_start,
+        slot_gate: slot_gate,
+        active_bits: Vec.filled(16u64, 0u64),
+        max_active_word: 0u64,
+        state: hch_new(dm),
+        lanes: lanes,
+        lfo: 0.0,
+        lfo_inc: lfo_inc,
+        lfo_depth: lfo_depth,
+        delay: delay,
+        out_l: Vec.filled(CHUNK, 0.0),
+        out_r: Vec.filled(CHUNK, 0.0),
+        dyn_sends: dyn_sends,
+        out_sr: out_sr,
+        out_sd: out_sd,
+        out_sc: out_sc,
+        sr: 0.0,
+        sd: 0.0,
+        sc: 0.0,
+    }
+}
+
+fn HChWorker.trigger(mut w: HChWorker, buf: [u8], frame: u64, event_cursor: u64) {
+    let pool_len: u64 = w.voices.len()
+    let slot: u64 = pool_len
+    let swi: u64 = 0u64
+    while swi * 64u64 < pool_len && slot == pool_len {
+        let inv: u64 = ~w.active_bits[swi]
+        if inv != 0u64 {
+            let cand: u64 = swi * 64u64 + inv.trailing_zeros()
+            if cand < pool_len { slot = cand }
+        }
+        swi += 1u64
+    }
+    if slot == pool_len {
+        if pool_len < 1024u64 {
+            w.voices.push(hv_new())
+            w.slot_start.push(0u64)
+            w.slot_gate.push(0u64)
+        } else {
+            // Unreachable under the global no-steal eligibility proof; keep a
+            // bounded fallback so a malformed state cannot index out of range.
+            let oldest: u64 = 0u64
+            let scan: u64 = 1u64
+            while scan < pool_len {
+                if w.slot_start[scan] < w.slot_start[oldest] { oldest = scan }
+                scan += 1u64
+            }
+            slot = oldest
+        }
+    }
+    let ep: u64 = w.ev_off + event_cursor * 32u64
+    let pp: u32 = read_u16(buf, ep + 18u64)
+    let preset: u32 = if pp == 65535u32 { w.preset } else { pp }
+    let ev_freq: f32 = read_f32(buf, ep + 8u64)
+    let basef: f32 = if ev_freq > 0.0 { ev_freq } else if preset == 10u32 { 49.0 } else { 440.0 }
+    let freq: f32 = basef * w.tune_mul
+    let seed_raw: u32 = read_u32(buf, ep + 20u64)
+    let seed: u32 = if seed_raw == 0u32 { (event_cursor.to_u32()+1u32) ^ (frame.to_u32()<<5) ^ (w.ch<<24) } else { seed_raw }
+    let bright: f32 = w.lanes.cur[4u64]
+    let punch: f32 = w.lanes.cur[6u64]
+    let velocity: f32 = read_f32(buf, ep + 12u64)
+    w.voices[slot].hv_trigger(preset,freq,velocity,seed,bright,punch,w.ext_a,w.ext_d,w.ext_s,w.ext_r)
+    w.slot_start[slot] = frame
+    w.slot_gate[slot] = read_u32(buf, ep).to_u64() + read_u32(buf, ep + 4u64).to_u64()
+    let asw: u64 = slot >> 6u64
+    let asb: u64 = slot & 63u64
+    w.active_bits[asw] = w.active_bits[asw] | (1u64 << asb)
+    if asw > w.max_active_word { w.max_active_word = asw }
+}
+
+pub fn HChWorker.process_chunk(mut w: HChWorker, buf: [u8], chunk_start: u64, chunk_len: u64) {
+    let far: u64 = 1u64 << 60
+    let has_lanes: bool = w.lanes.active_lanes.len() > 0u64
+    let has_voices: bool = w.voices.len() > 0u64
+    let has_events: bool = w.ev_list.len() > 0u64
+    let paged: bool = w.paged
+    let page_base: u64 = w.ch.to_u64() * w.pages
+    let planes_off: u64 = w.planes
+    let dense_off: u64 = w.dense_off
+    let dyn_sends: bool = w.dyn_sends
+    let has_delay: bool = w.delay.on
+    let cf: u32 = w.cf
+    let lfo_inc: f32 = w.lfo_inc
+    let lfo_depth: f32 = w.lfo_depth
+    let page_ptr: u64 = 0u64
+    let last_sr: f32 = 0.0
+    let last_sd: f32 = 0.0
+    let last_sc: f32 = 0.0
+    let t: u64 = 0u64
+    while t < chunk_len {
+        let frame: u64 = chunk_start + t
+        if has_lanes {
+            w.lanes.advance(buf, frame)
+            w.lanes.sync_cur()
+        }
+        if has_events {
+            while w.ev_cursor < w.ev_list.len() && w.next_ev_frame == frame {
+                let event_cursor: u64 = w.ev_list[w.ev_cursor].to_u64()
+                w.trigger(buf, frame, event_cursor)
+                w.ev_cursor += 1u64
+                if w.ev_cursor < w.ev_list.len() {
+                    w.next_ev_frame = read_u32(buf, w.ev_off + w.ev_list[w.ev_cursor].to_u64() * 32u64).to_u64()
+                } else {
+                    w.next_ev_frame = far
+                }
+            }
+        }
+        let sample: f32 = 0.0
+        if has_voices {
+            let wi: u64 = 0u64
+            while wi <= w.max_active_word {
+                let w0: u64 = w.active_bits[wi]
+                if w0 != 0u64 {
+                    let wb: u64 = w0
+                    while wb != 0u64 {
+                        let bit: u64 = wb.trailing_zeros()
+                        let q: u64 = wi * 64u64 + bit
+                        wb = wb & (wb - 1u64)
+                        if frame == w.slot_gate[q] { w.voices[q].hv_release() }
+                        sample += w.voices[q].hv_step()
+                        if !w.voices[q].hv_active() {
+                            w.active_bits[wi] = w.active_bits[wi] & ~(1u64 << bit)
+                        }
+                    }
+                }
+                wi += 1u64
+            }
+            while w.max_active_word > 0u64 && w.active_bits[w.max_active_word] == 0u64 {
+                w.max_active_word -= 1u64
+            }
+        }
+        if dense_off != 0u64 {
+            sample += read_f32(buf, dense_off + frame * 4u64)
+        }
+        if paged {
+            // CHUNK (16384) aligns every chunk start to the 4096-frame page
+            // grid, so the page pointer only changes at t % 4096 == 0.
+            if (t & 4095u64) == 0u64 {
+                let page: u64 = page_base + frame / 4096u64
+                page_ptr = read_u32(buf, planes_off + page * 4u64).to_u64()
+            }
+            if page_ptr != 0u64 {
+                sample += read_f32(buf, page_ptr + (frame & 4095u64) * 4u64)
+            }
+        }
+        let gain: f32 = w.lanes.cur[0u64]
+        let pan0: f32 = w.lanes.cur[1u64]
+        let pan: f32 = if cf & 128u32 != 0u32 {
+            let p_next: f32 = pan0 + mx_sin01(w.lfo) * lfo_depth
+            w.lfo += lfo_inc
+            if w.lfo >= 1.0 { w.lfo -= 1.0 }
+            p_next
+        } else {
+            pan0
+        }
+        let x0: f32 = if sample != sample { 0.0 } else { mx_clamp(sample, -8.0, 8.0) }
+        let (x1, pan_l, pan_r, sr, sd, sc) = w.state.process(x0, pan, w.lanes, 0u64, cf)
+        let x: f32 = if has_delay { w.delay.step(x1) } else { x1 }
+        let ch_gain: f32 = mx_clamp(gain, 0.0, 2.0)
+        let xl: f32 = x * ch_gain * pan_l
+        let xr: f32 = x * ch_gain * pan_r
+        w.out_l[t] = xl
+        w.out_r[t] = xr
+        last_sr = sr
+        last_sd = sd
+        last_sc = sc
+        if dyn_sends {
+            w.out_sr[t] = sr
+            w.out_sd[t] = sd
+            w.out_sc[t] = sc
+        }
+        t += 1u64
+    }
+    if !dyn_sends {
+        w.sr = last_sr
+        w.sd = last_sd
+        w.sc = last_sc
+    }
+}
+
 pub struct HMix {
     routes: HRoutes
     left: f32
@@ -321,22 +622,7 @@ pub fn mix_new(lanes: HLanes, buf: [u8], fx_off: u64, channels: u64, ext: u64, b
     while csi < n_ch {
         // Gain (lane 0) stays live for automation and sidechain ducking.
         // Bit 4 (16) forces first-sample initialization of all static controls.
-        let dm: u32 = 16u32
-        if csi < lanes.channels {
-            let base: u64 = csi * 11u64
-            if lanes.end_idx[base + 2u64] != 0u64 || lanes.end_idx[base + 3u64] != 0u64 || lanes.end_idx[base + 4u64] != 0u64 || lanes.end_idx[base + 6u64] != 0u64 {
-                dm = dm | 1u32
-            }
-            if lanes.end_idx[base + 6u64] != 0u64 || lanes.end_idx[base + 7u64] != 0u64 {
-                dm = dm | 2u32
-            }
-            if lanes.end_idx[base + 5u64] != 0u64 || lanes.end_idx[base + 8u64] != 0u64 || lanes.end_idx[base + 9u64] != 0u64 || lanes.end_idx[base + 10u64] != 0u64 {
-                dm = dm | 4u32
-            }
-            if lanes.end_idx[base + 1u64] != 0u64 {
-                dm = dm | 8u32
-            }
-        }
+        let dm: u32 = if csi < lanes.channels && lanes.num_lanes >= csi * 11u64 + 11u64 { hch_init_mask(lanes, csi * 11u64) } else { 16u32 }
         ch_state.push(hch_new(dm))
         csi += 1u64
     }
@@ -422,6 +708,23 @@ pub fn HMix.channel(
     m.dly_in_r += xr * sd
     m.cho_in_l += xl * sc
     m.cho_in_r += xr * sc
+}
+
+@inline(always)
+pub fn HMix.merge_worker(mut m: HMix, ch: u32, xl: f32, xr: f32, sr: f32, sd: f32, sc: f32) {
+    m.routes.route(ch, xl, xr)
+    if sr != 0.0 || xl != xl || xr != xr {
+        m.rev_in_l += xl * sr
+        m.rev_in_r += xr * sr
+    }
+    if sd != 0.0 || xl != xl || xr != xr {
+        m.dly_in_l += xl * sd
+        m.dly_in_r += xr * sd
+    }
+    if sc != 0.0 || xl != xl || xr != xr {
+        m.cho_in_l += xl * sc
+        m.cho_in_r += xr * sc
+    }
 }
 
 @overflow(wrap)

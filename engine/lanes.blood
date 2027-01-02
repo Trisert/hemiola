@@ -223,6 +223,134 @@ pub fn lanes_new(buf: [u8], au_off: u64, ac: u64, channels: u64, replay_mode: u3
     }
 }
 
+// Compact subset constructor used by the parallel channel workers. Channel
+// lanes keep only params 0..10 for one target channel (slots 0..10); master
+// lanes keep only params 11..18 (slots 0..7). Values and interpolation are
+// identical to the full HLanes path.
+fn lanes_new_subset(buf: [u8], au_off: u64, ac: u64, channels: u64, target_sel: u32, is_master: bool) -> HLanes {
+    let far: u64 = 1u64 << 60
+    let num_lanes: u64 = if is_master { 8u64 } else { 11u64 }
+    let active_lanes: Vec<u64> = Vec.new()
+    let cursor: Vec<u64> = Vec.filled(num_lanes, 0u64)
+    let end_idx: Vec<u64> = Vec.filled(num_lanes, 0u64)
+    let next_frame: Vec<u64> = Vec.filled(num_lanes, far)
+    let mode: Vec<u32> = Vec.filled(num_lanes, 0u32)
+    let has_start: Vec<bool> = Vec.filled(num_lanes, false)
+    let start_val: Vec<f32> = Vec.filled(num_lanes, 0.0)
+    let target_val: Vec<f32> = Vec.filled(num_lanes, 0.0)
+    let start_frame: Vec<u64> = Vec.filled(num_lanes, 0u64)
+    let end_frame: Vec<u64> = Vec.filled(num_lanes, 0u64)
+    let inv_ramp: Vec<f32> = Vec.filled(num_lanes, 0.0)
+    let log_ratio: Vec<f32> = Vec.filled(num_lanes, 0.0)
+    let base: Vec<f32> = Vec.filled(num_lanes, 0.0)
+    let cur: Vec<f32> = Vec.filled(num_lanes, 0.0)
+    if is_master {
+        let mp: u32 = 11u32
+        while mp <= 18u32 {
+            let mslot: u64 = (mp - 11u32).to_u64()
+            let mv: f32 = ln_base_val(buf, channels, 65535u32, mp)
+            base[mslot] = mv
+            cur[mslot] = mv
+            mp += 1u32
+        }
+    } else {
+        let cp: u32 = 0u32
+        while cp <= 10u32 {
+            let cslot: u64 = cp.to_u64()
+            let cv: f32 = ln_base_val(buf, channels, target_sel, cp)
+            base[cslot] = cv
+            cur[cslot] = cv
+            cp += 1u32
+        }
+    }
+    let has_hmp2: bool = false
+    if channels <= 256u64 {
+        let fx_off: u64 = 32u64 + channels * 64u64
+        if au_off >= fx_off + 64u64 && buf.len() >= au_off + ac * 16u64 {
+            if read_u32(buf, 0u64) == 0x32504D48u32 && read_u16(buf, 4u64) == 1u32 && read_u32(buf, 8u64).to_u64() == buf.len() {
+                has_hmp2 = true
+            }
+        }
+    }
+    let next_event_frame: u64 = far
+    let ai: u64 = 0u64
+    while ai < ac {
+        let p: u64 = au_off + ai * 16u64
+        let target: u32 = read_u16(buf, p + 12u64)
+        let param: u32 = buf[p + 14u64].to_u32()
+        let slot: u64 = if is_master {
+            if target == 65535u32 && param >= 11u32 && param <= 18u32 {
+                (param - 11u32).to_u64()
+            } else {
+                far
+            }
+        } else {
+            if target == target_sel && param <= 10u32 {
+                param.to_u64()
+            } else {
+                far
+            }
+        }
+        if slot < num_lanes {
+            let start_ai: u64 = ai
+            let first_frame: u64 = read_u32(buf, p).to_u64()
+            ai += 1u64
+            let same: bool = true
+            while ai < ac && same {
+                let q: u64 = au_off + ai * 16u64
+                if read_u16(buf, q + 12u64) == target && buf[q + 14u64].to_u32() == param {
+                    ai += 1u64
+                } else {
+                    same = false
+                }
+            }
+            cursor[slot] = start_ai
+            end_idx[slot] = ai
+            next_frame[slot] = first_frame
+            if has_hmp2 {
+                start_val[slot] = base[slot]
+                has_start[slot] = true
+            }
+            active_lanes.push(slot)
+            if first_frame < next_event_frame {
+                next_event_frame = first_frame
+            }
+        } else {
+            ai += 1u64
+        }
+    }
+    HLanes {
+        channels: channels,
+        num_lanes: num_lanes,
+        au_off: au_off,
+        frame: 0u64,
+        next_event_frame: next_event_frame,
+        active_lanes: active_lanes,
+        cursor: cursor,
+        end_idx: end_idx,
+        next_frame: next_frame,
+        mode: mode,
+        has_start: has_start,
+        start_val: start_val,
+        target_val: target_val,
+        start_frame: start_frame,
+        end_frame: end_frame,
+        inv_ramp: inv_ramp,
+        log_ratio: log_ratio,
+        base: base,
+        cur: cur
+    }
+}
+
+pub fn lanes_new_ch(buf: [u8], au_off: u64, ac: u64, channels: u64, target: u32) -> HLanes {
+    lanes_new_subset(buf, au_off, ac, channels, target, false)
+}
+
+pub fn lanes_new_master(buf: [u8], au_off: u64, ac: u64, channels: u64) -> HLanes {
+    lanes_new_subset(buf, au_off, ac, channels, 0u32, true)
+}
+
+@inline
 pub fn HLanes.advance(mut s: HLanes, buf: [u8], frame: u64) {
     s.frame = frame
     if frame < s.next_event_frame { return }
@@ -315,6 +443,7 @@ pub fn HLanes.advance(mut s: HLanes, buf: [u8], frame: u64) {
     s.next_event_frame = new_min
 }
 
+@inline
 pub fn HLanes.sync_cur(mut s: HLanes) {
     let count: u64 = s.active_lanes.len()
     if count == 0u64 { return }

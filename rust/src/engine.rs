@@ -1,19 +1,25 @@
 //! Native Blood engine bridge (links libhem_engine from build.rs).
+use rayon::prelude::*;
 use serde_json::Value;
 use std::fs;
 use std::io::{BufWriter, Write};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::path::Path;
 use std::time::Instant;
 
 pub const ENGINE_SR: u32 = 48000;
 pub(crate) const MAX_PREMASTER_SAMPLES: usize = 16_777_216;
+/// Maximum aggregate stereo f32 PCM samples held in memory by `render_stems` (~512 MiB).
+pub const MAX_STEMS_PCM_SAMPLES: usize = 128_000_000;
 
 const MAX_FRAMES: usize = 43_200_000;
 const MAX_EVENTS: usize = 65_536;
 
 unsafe extern "C" {
     fn render_staged(buf:*const u8,len:usize,out:*mut f32,samples:usize,sr:u32,stem:i32,mode:u32)->u32;
+    fn blood_thread_enter() -> i32;
+    fn blood_thread_leave();
     fn blood_last_trap_code() -> i32;
     #[link_name = "render_project"]
     fn render_project_ffi(buf: *const u8, len: usize, out: *mut f32, samples: usize, sr: u32, stem: i32) -> u32;
@@ -100,6 +106,97 @@ pub fn render_packed(bytes: &[u8], stem: i32) -> Result<Rendered, String> {
     render_cached(bytes,stem,None)
 }
 
+/// Shared bounded worker pool. Every worker registers with the Blood runtime
+/// so native engine calls made from pool tasks enter a valid thread context.
+/// Returns `None` if the OS refuses thread creation so callers can fall back
+/// to sequential execution without panicking.
+pub(crate) fn worker_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(
+                std::thread::available_parallelism()
+                    .map_or(1, usize::from)
+                    .min(16),
+            )
+            .thread_name(|i| format!("hem-worker-{i}"))
+            .start_handler(|_| {
+                // SAFETY: Blood runtime thread hook; failure only leaves the
+                // worker on the runtime's fallback path.
+                unsafe {
+                    let _ = blood_thread_enter();
+                }
+            })
+            .exit_handler(|_| {
+                // SAFETY: balanced after a start handler on the same worker.
+                unsafe { blood_thread_leave(); }
+            })
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
+
+pub(crate) fn join_pair<A: Send, B: Send>(
+    a: impl FnOnce() -> A + Send,
+    b: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    match worker_pool() {
+        Some(pool) => pool.join(a, b),
+        None => (a(), b()),
+    }
+}
+
+fn parse_hmp2_header(bytes: &[u8]) -> Result<(usize, u16), String> {
+    let header = bytes.get(..32).ok_or("truncated HMP2 header")?;
+    if &header[..4] != b"HMP2" || bytes.len() > 272_000_000 {
+        return Err("invalid HMP2 buffer".into());
+    }
+    let frames = u32::from_le_bytes(header[12..16].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes(header[20..22].try_into().unwrap());
+    Ok((frames, count))
+}
+
+/// Render several stems (and the master mix with -1) in parallel through
+/// `worker_pool`, preserving input order, deterministic error reporting and an
+/// aggregate PCM memory cap.
+pub fn render_stems(bytes: &[u8], stems: &[i32]) -> Result<Vec<Rendered>, String> {
+    if stems.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (frames, count) = parse_hmp2_header(bytes)?;
+    for &stem in stems {
+        if !(1..=256).contains(&count) || !(-1..i32::from(count)).contains(&stem) {
+            return Err(format!("invalid channel count or stem {stem} for {count} channels"));
+        }
+    }
+    if !(1..=MAX_FRAMES).contains(&frames) {
+        return Err(format!("render requires 1..={MAX_FRAMES} frames (15 minutes at 48 kHz)"));
+    }
+    let total_samples = stems
+        .len()
+        .checked_mul(frames)
+        .and_then(|n| n.checked_mul(2))
+        .ok_or_else(|| format!("render_stems exceeds {MAX_STEMS_PCM_SAMPLES} stereo f32 samples"))?;
+    if total_samples > MAX_STEMS_PCM_SAMPLES {
+        return Err(format!(
+            "render_stems requires {total_samples} stereo f32 samples (limit {MAX_STEMS_PCM_SAMPLES})"
+        ));
+    }
+    if stems.len() == 1 {
+        return Ok(vec![render_packed(bytes, stems[0])?]);
+    }
+    match worker_pool() {
+        Some(pool) => pool.install(|| {
+            stems
+                .par_iter()
+                .map(|&s| render_packed(bytes, s))
+                .collect()
+        }),
+        None => stems.iter().map(|&s| render_packed(bytes, s)).collect(),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Premaster {
     key: Option<blake3::Hash>,
@@ -108,12 +205,7 @@ pub(crate) struct Premaster {
 }
 
 pub(crate) fn render_cached(bytes:&[u8],stem:i32,cache:Option<&mut Premaster>)->Result<Rendered,String>{
-    let header = bytes.get(..32).ok_or("truncated HMP2 header")?;
-    if &header[..4] != b"HMP2" || bytes.len() > 272_000_000 {
-        return Err("invalid HMP2 buffer".into());
-    }
-    let frames = u32::from_le_bytes(header[12..16].try_into().unwrap()) as usize;
-    let count = u16::from_le_bytes(header[20..22].try_into().unwrap());
+    let (frames, count) = parse_hmp2_header(bytes)?;
     if !(1..=256).contains(&count) || !(-1..i32::from(count)).contains(&stem) {
         return Err(format!("invalid channel count or stem {stem} for {count} channels"));
     }
@@ -273,6 +365,83 @@ pub fn round2(v: f64) -> f64 { (v * 100.0).round() / 100.0 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_stems_project() -> Vec<u8> {
+        let ir = serde_json::json!({
+            "irVersion": 1,
+            "meta": {"title": "stems", "tempo": 120, "bars": 1, "durationSec": 0.25},
+            "channels": [
+                {"id": "a", "synth": "bell", "gainDb": -3, "pan": -0.2},
+                {"id": "b", "synth": "pluck", "gainDb": -6, "pan": 0.35}
+            ],
+            "patterns": {"p": {"bars": 1, "notes": [
+                {"ch": "a", "beat": 0, "dur": 0.25, "midi": 60, "freq": 0, "vel": 0.8},
+                {"ch": "b", "beat": 0.125, "dur": 0.25, "midi": 67, "freq": 0, "vel": 0.6}
+            ]}},
+            "playlist": [{"pattern": "p", "bar": 0, "repeat": 1}],
+            "automation": []
+        });
+        crate::render_plan::pack_project(&ir).unwrap()
+    }
+
+    #[test]
+    fn render_stems_matches_sequential_render_packed_bit_exact() {
+        let bytes = test_stems_project();
+        let stems = [-1i32, 0, 1, 0, -1, 1];
+        let sequential: Vec<Rendered> = stems
+            .iter()
+            .map(|&s| render_packed(&bytes, s).unwrap())
+            .collect();
+        let parallel = render_stems(&bytes, &stems).unwrap();
+        assert_eq!(parallel.len(), sequential.len());
+        for (p, s) in parallel.iter().zip(&sequential) {
+            assert_eq!((p.channels, p.frames, p.sr), (s.channels, s.frames, s.sr));
+            assert_eq!(p.channels, 2);
+            assert!(p.peak > 0.0);
+            let p_bits: Vec<u32> = p.pcm.iter().map(|v| v.to_bits()).collect();
+            let s_bits: Vec<u32> = s.pcm.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(p_bits, s_bits);
+        }
+        // Master and individual stems must carry distinct audio.
+        assert_ne!(parallel[0].pcm, parallel[1].pcm);
+        assert_ne!(parallel[1].pcm, parallel[2].pcm);
+        assert!(render_stems(&bytes, &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn render_stems_rejects_invalid_stem_indices() {
+        let bytes = test_stems_project();
+        assert!(render_stems(&bytes, &[0, 2]).is_err());
+        assert!(render_stems(&bytes, &[-2, 0]).is_err());
+        assert!(render_stems(&bytes, &[0, i32::MIN]).is_err());
+        assert!(render_stems(&[0; 31], &[-1, 0]).is_err());
+        assert!(render_stems(&[0; 31], &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn render_stems_reports_first_invalid_stem_deterministically() {
+        let bytes = test_stems_project();
+        for _ in 0..8 {
+            let err = render_stems(&bytes, &[-1, -2, 17, 1]).err().unwrap();
+            assert!(err.contains("stem -2"), "unexpected error: {err}");
+            let err2 = render_stems(&bytes, &[0, 17, -2]).err().unwrap();
+            assert!(err2.contains("stem 17"), "unexpected error: {err2}");
+        }
+    }
+
+    #[test]
+    fn render_stems_rejects_excessive_aggregate_pcm_before_allocation() {
+        let mut header = [0u8; 32];
+        header[..4].copy_from_slice(b"HMP2");
+        header[12..16].copy_from_slice(&(MAX_FRAMES as u32).to_le_bytes());
+        header[20..22].copy_from_slice(&256u16.to_le_bytes());
+        // 2 stems * 43.2M frames * 2 channels = 172.8M f32 > MAX_STEMS_PCM_SAMPLES (128M).
+        let err = render_stems(&header, &[-1, 0]).err().unwrap();
+        assert!(err.contains("limit"), "unexpected error: {err}");
+        let many = vec![0i32; 256];
+        let err_many = render_stems(&header, &many).err().unwrap();
+        assert!(err_many.contains("limit"), "unexpected error: {err_many}");
+    }
 
     #[test]
     fn rejects_invalid_lengths_before_rendering() {

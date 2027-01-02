@@ -299,7 +299,52 @@ pub fn HRoutes.channel(mut rt: HRoutes, ch: u32, x: f32) -> f32 {
     s + tap * mix
 }
 
+// Per-channel copy of the mono pre-pan delay line for the parallel workers.
+pub struct HChDelay {
+    on: bool
+    len: u64
+    pos: u64
+    fb: f32
+    mix: f32
+    buf: Vec<f32>
+}
+
+pub fn routes_ch_delay(rt: HRoutes, ch: u32) -> HChDelay {
+    let cu: u64 = ch.to_u64()
+    if !rt.has_any_dly || cu >= rt.channels {
+        return HChDelay { on: false, len: 0u64, pos: 0u64, fb: 0.0, mix: 0.0, buf: Vec.new() }
+    }
+    let dlen: u64 = rt.ch_dly_len[cu]
+    let off: u64 = rt.ch_dly_off[cu]
+    let buf: Vec<f32> = Vec.filled(dlen, 0.0)
+    let i: u64 = 0u64
+    while i < dlen {
+        buf[i] = rt.dly_buf[off + i]
+        i += 1u64
+    }
+    HChDelay {
+        on: dlen > 0u64,
+        len: dlen,
+        pos: rt.ch_dly_pos[cu],
+        fb: rt.ch_dly_fb[cu],
+        mix: rt.ch_dly_mix[cu],
+        buf: buf,
+    }
+}
+
 @inline
+pub fn HChDelay.step(mut d: HChDelay, x: f32) -> f32 {
+    let s: f32 = if x != x { 0.0 } else { x }
+    if !d.on || d.len == 0u64 { return s }
+    let pos: u64 = d.pos
+    let tap: f32 = d.buf[pos]
+    d.buf[pos] = mx_clamp(mx_denorm(s + tap * d.fb), -32.0, 32.0)
+    let next_pos: u64 = if pos + 1u64 >= d.len { 0u64 } else { pos + 1u64 }
+    d.pos = next_pos
+    s + tap * d.mix
+}
+
+@inline(always)
 pub fn HRoutes.route(mut rt: HRoutes, ch: u32, l: f32, r: f32) {
     let cu: u64 = ch.to_u64()
     if cu >= rt.channels { return }

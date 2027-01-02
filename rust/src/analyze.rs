@@ -9,6 +9,11 @@ use std::sync::OnceLock;
 const BLOCK_BYTES: usize = 64 * 1024;
 const MIN_SAMPLE_RATE: u32 = 4_000;
 const MAX_SAMPLE_RATE: u32 = 384_000;
+// Only worth spawning two scoped workers for stereo files of at least one second.
+const PARALLEL_STEREO_MIN_FRAMES: u64 = 48_000;
+// 65_536 stereo frames = 256 KiB input buffer; two 512 KiB y^2 vectors keep
+// peak memory bounded regardless of file length while amortizing thread setup.
+const STEREO_CHUNK_FRAMES: usize = 65_536;
 
 // ITU-R BS.1770-4 K-weighting filter design parameters (Brecht De Man, 2018):
 // bilinear transform via K = tan(pi * f0 / fs).
@@ -432,7 +437,63 @@ fn fir4_peak(history: &mut VecDeque<f64>, sample: f64) -> f64 {
     peak
 }
 
+fn join_pair<A: Send, B: Send>(
+    a: impl FnOnce() -> A + Send,
+    b: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    crate::engine::join_pair(a, b)
+}
+
+struct ChannelDsp {
+    shelf: Biquad,
+    rlb: Biquad,
+    tp_history: VecDeque<f64>,
+    last: f64,
+    true_peak: f64,
+}
+
+impl ChannelDsp {
+    fn new(rate: f64) -> Self {
+        Self {
+            shelf: Biquad::high_shelf(rate),
+            rlb: Biquad::high_pass(rate),
+            tp_history: VecDeque::with_capacity(16),
+            last: 0.0,
+            true_peak: 0.0,
+        }
+    }
+
+    /// Per-channel DSP for one sample: FIR true peak, K-weighting and y^2.
+    /// Mirrors the exact operation order of the sequential reference loop.
+    fn process(&mut self, x: f64) -> f64 {
+        self.true_peak = self.true_peak.max(fir4_peak(&mut self.tp_history, x));
+        self.last = x;
+        let shelf = self.shelf.process(x);
+        let y = self.rlb.process(shelf);
+        y * y
+    }
+}
+
+fn process_channel_chunk(
+    state: &mut ChannelDsp,
+    chunk: &[u8],
+    align: usize,
+    channel: usize,
+) -> Vec<f64> {
+    let mut y_sq = Vec::with_capacity(chunk.len() / align);
+    for frame in chunk.chunks_exact(align) {
+        let raw = i16::from_le_bytes([frame[2 * channel], frame[2 * channel + 1]]);
+        let x = raw as f64 / 32768.0;
+        y_sq.push(state.process(x));
+    }
+    y_sq
+}
+
 pub fn analyze_wav(path: &Path) -> Result<Value, String> {
+    analyze_wav_impl(path, true)
+}
+
+fn analyze_wav_impl(path: &Path, allow_parallel: bool) -> Result<Value, String> {
     let mut f = File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let file_len = f
         .metadata()
@@ -519,81 +580,162 @@ pub fn analyze_wav(path: &Path) -> Result<Value, String> {
     let mut clipped = 0u64;
     let mut quiet = 0u64;
     let mut corr = [NeumaierSum::default(); 3];
-    let mut filters: Vec<(Biquad, Biquad)> = (0..channels)
-        .map(|_| {
-            (
-                Biquad::high_shelf(rate as f64),
-                Biquad::high_pass(rate as f64),
-            )
-        })
-        .collect();
     let mut meter = BlockEnergyMeter::new(rate);
     let mut loudness = LoudnessAccumulator::new();
-    // FIR reconstruction is still an estimate (finite window and 4x phase grid).
-    let mut tp_history: Vec<VecDeque<f64>> =
-        (0..channels).map(|_| VecDeque::with_capacity(16)).collect();
-    let mut last = [0.0; 2];
     let mut true_peak = 0f64;
-    let mut buf = vec![0u8; BLOCK_BYTES + (align as usize)];
-    let mut carry = 0usize;
-    let mut done = 0u64;
-    f.seek(SeekFrom::Start(data_pos))
-        .map_err(|e| e.to_string())?;
-    while done < frames {
-        let remaining = (frames - done) * align as u64;
-        let cap = remaining.min(BLOCK_BYTES as u64).max(1) as usize;
-        let n = f
-            .read(&mut buf[carry..carry + cap])
-            .map_err(|e| format!("cannot read WAV data: {e}"))?;
-        if n == 0 {
-            return Err("truncated WAV data".into());
-        }
-        let total = carry + n;
-        let usable = total - (total % align as usize);
-        for frame in buf[..usable].chunks_exact(align as usize) {
-            let mut x = [0f64; 2];
-            for c in 0..channels as usize {
-                let raw = i16::from_le_bytes([frame[2 * c], frame[2 * c + 1]]);
-                x[c] = raw as f64 / 32768.0;
-            }
-            let mut frame_energy = 0.0f64;
-            for c in 0..channels as usize {
-                let a = x[c].abs();
-                peak = peak.max(a);
-                sum_sq.add(x[c] * x[c]);
-                if c == 0 {
-                    dc0.add(x[c]);
+    let parallel_stereo = allow_parallel && channels == 2 && frames >= PARALLEL_STEREO_MIN_FRAMES;
+    if parallel_stereo {
+        let align_usize = align as usize;
+        let mut left = ChannelDsp::new(rate as f64);
+        let mut right = ChannelDsp::new(rate as f64);
+        let mut buf = vec![0u8; STEREO_CHUNK_FRAMES * align_usize];
+        let mut done = 0u64;
+        f.seek(SeekFrom::Start(data_pos))
+            .map_err(|e| e.to_string())?;
+        while done < frames {
+            let chunk_frames = ((frames - done) as usize).min(STEREO_CHUNK_FRAMES);
+            let want = chunk_frames * align_usize;
+            let mut read = 0usize;
+            while read < want {
+                let n = f
+                    .read(&mut buf[read..want])
+                    .map_err(|e| format!("cannot read WAV data: {e}"))?;
+                if n == 0 {
+                    return Err("truncated WAV data".into());
                 }
-                if raw_clipped(frame, c) {
+                read += n;
+            }
+            let chunk = &buf[..want];
+            let left_ref = &mut left;
+            let right_ref = &mut right;
+            let (left_y_sq, right_y_sq) = join_pair(
+                move || process_channel_chunk(left_ref, chunk, align_usize, 0),
+                move || process_channel_chunk(right_ref, chunk, align_usize, 1),
+            );
+            // Merge per-frame in the exact sequential order: L then R per frame,
+            // then stereo correlation terms, then the BS.1770 block meter.
+            for (i, frame) in chunk.chunks_exact(align_usize).enumerate() {
+                let raw_l = i16::from_le_bytes([frame[0], frame[1]]);
+                let raw_r = i16::from_le_bytes([frame[2], frame[3]]);
+                let xl = raw_l as f64 / 32768.0;
+                let xr = raw_r as f64 / 32768.0;
+
+                let al = xl.abs();
+                peak = peak.max(al);
+                sum_sq.add(xl * xl);
+                dc0.add(xl);
+                if raw_clipped(frame, 0) {
                     clipped += 1;
                 }
-                if a < 0.001 {
+                if al < 0.001 {
                     quiet += 1;
                 }
-                true_peak = true_peak.max(fir4_peak(&mut tp_history[c], x[c]));
-                last[c] = x[c];
-                let shelf = filters[c].0.process(x[c]);
-                let y = filters[c].1.process(shelf);
-                frame_energy += y * y;
+
+                let ar = xr.abs();
+                peak = peak.max(ar);
+                sum_sq.add(xr * xr);
+                if raw_clipped(frame, 1) {
+                    clipped += 1;
+                }
+                if ar < 0.001 {
+                    quiet += 1;
+                }
+
+                corr[0].add(xl * xl);
+                corr[1].add(xr * xr);
+                corr[2].add(xl * xr);
+
+                let mut frame_energy = 0.0f64;
+                frame_energy += left_y_sq[i];
+                frame_energy += right_y_sq[i];
+                meter.push(frame_energy, &mut loudness);
             }
-            if channels == 2 {
-                corr[0].add(x[0] * x[0]);
-                corr[1].add(x[1] * x[1]);
-                corr[2].add(x[0] * x[1]);
-            }
-            meter.push(frame_energy, &mut loudness);
-            done += 1;
+            done += chunk_frames as u64;
         }
-        carry = total - usable;
-        buf.copy_within(usable..total, 0);
-    }
-    if done != frames {
-        return Err("truncated WAV data".into());
-    }
-    if frames > 0 {
-        for c in 0..channels as usize {
+        if frames > 0 {
             for _ in 0..8 {
-                true_peak = true_peak.max(fir4_peak(&mut tp_history[c], last[c]));
+                left.true_peak = left.true_peak.max(fir4_peak(&mut left.tp_history, left.last));
+            }
+            for _ in 0..8 {
+                right.true_peak = right.true_peak.max(fir4_peak(&mut right.tp_history, right.last));
+            }
+        }
+        true_peak = left.true_peak.max(right.true_peak);
+    } else {
+        let mut filters: Vec<(Biquad, Biquad)> = (0..channels)
+            .map(|_| {
+                (
+                    Biquad::high_shelf(rate as f64),
+                    Biquad::high_pass(rate as f64),
+                )
+            })
+            .collect();
+        // FIR reconstruction is still an estimate (finite window and 4x phase grid).
+        let mut tp_history: Vec<VecDeque<f64>> = (0..channels)
+            .map(|_| VecDeque::with_capacity(16))
+            .collect();
+        let mut last = [0.0; 2];
+        let mut buf = vec![0u8; BLOCK_BYTES + (align as usize)];
+        let mut carry = 0usize;
+        let mut done = 0u64;
+        f.seek(SeekFrom::Start(data_pos))
+            .map_err(|e| e.to_string())?;
+        while done < frames {
+            let remaining = (frames - done) * align as u64;
+            let cap = remaining.min(BLOCK_BYTES as u64).max(1) as usize;
+            let n = f
+                .read(&mut buf[carry..carry + cap])
+                .map_err(|e| format!("cannot read WAV data: {e}"))?;
+            if n == 0 {
+                return Err("truncated WAV data".into());
+            }
+            let total = carry + n;
+            let usable = total - (total % align as usize);
+            for frame in buf[..usable].chunks_exact(align as usize) {
+                let mut x = [0f64; 2];
+                for c in 0..channels as usize {
+                    let raw = i16::from_le_bytes([frame[2 * c], frame[2 * c + 1]]);
+                    x[c] = raw as f64 / 32768.0;
+                }
+                let mut frame_energy = 0.0f64;
+                for c in 0..channels as usize {
+                    let a = x[c].abs();
+                    peak = peak.max(a);
+                    sum_sq.add(x[c] * x[c]);
+                    if c == 0 {
+                        dc0.add(x[c]);
+                    }
+                    if raw_clipped(frame, c) {
+                        clipped += 1;
+                    }
+                    if a < 0.001 {
+                        quiet += 1;
+                    }
+                    true_peak = true_peak.max(fir4_peak(&mut tp_history[c], x[c]));
+                    last[c] = x[c];
+                    let shelf = filters[c].0.process(x[c]);
+                    let y = filters[c].1.process(shelf);
+                    frame_energy += y * y;
+                }
+                if channels == 2 {
+                    corr[0].add(x[0] * x[0]);
+                    corr[1].add(x[1] * x[1]);
+                    corr[2].add(x[0] * x[1]);
+                }
+                meter.push(frame_energy, &mut loudness);
+                done += 1;
+            }
+            carry = total - usable;
+            buf.copy_within(usable..total, 0);
+        }
+        if done != frames {
+            return Err("truncated WAV data".into());
+        }
+        if frames > 0 {
+            for c in 0..channels as usize {
+                for _ in 0..8 {
+                    true_peak = true_peak.max(fir4_peak(&mut tp_history[c], last[c]));
+                }
             }
         }
     }
@@ -1066,5 +1208,103 @@ mod tests {
             s.add(x);
         }
         assert_eq!(s.total(), 2.0);
+    }
+
+    fn sequential_and_parallel(b: &[u8]) -> (Value, Value) {
+        let p = std::env::temp_dir().join(format!(
+            "hemiola-analyze-pair-{}-{}.wav",
+            std::process::id(),
+            C.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut f = File::create(&p).unwrap();
+        f.write_all(b).unwrap();
+        drop(f);
+        let seq = analyze_wav_impl(&p, false).unwrap();
+        let par = analyze_wav_impl(&p, true).unwrap();
+        let _ = std::fs::remove_file(&p);
+        // Compare both structured values and serialized JSON for bit-exact parity.
+        assert_eq!(seq, par);
+        assert_eq!(
+            serde_json::to_vec(&seq).unwrap(),
+            serde_json::to_vec(&par).unwrap()
+        );
+        (seq, par)
+    }
+
+    #[test]
+    fn parallel_stereo_matches_sequential_bit_exact() {
+        // Silence above threshold and spanning more than one full chunk.
+        let silence_frames = STEREO_CHUNK_FRAMES + 4_321;
+        let silence = vec![0i16; silence_frames * 2];
+        let (silence_seq, _) = sequential_and_parallel(&wav_with_rate(2, 48_000, &silence));
+        assert!(silence_seq["rmsDb"].is_null());
+        assert!(silence_seq["integratedLoudnessLufs"].is_null());
+        assert_eq!(silence_seq["truePeak"], 0.0);
+
+        // Clipping (both rails) above threshold.
+        let clip_frames = 50_000usize;
+        let mut clipping = Vec::with_capacity(clip_frames * 2);
+        for i in 0..clip_frames {
+            let v = ((i * 7919 % 65_535) as i32 - 32_768) as i16;
+            let l = if i % 113 == 0 {
+                i16::MAX
+            } else if i % 227 == 0 {
+                i16::MIN
+            } else {
+                v
+            };
+            let r = if i % 131 == 0 {
+                i16::MAX
+            } else if i % 251 == 0 {
+                i16::MIN
+            } else {
+                v.wrapping_neg()
+            };
+            clipping.push(l);
+            clipping.push(r);
+        }
+        let (clip_seq, _) = sequential_and_parallel(&wav_with_rate(2, 48_000, &clipping));
+        assert!(clip_seq["clippedSamples"].as_u64().unwrap() > 0);
+
+        // Pure stereo phase inversion (right = -left).
+        let inv_frames = 50_001usize;
+        let mut inverted = Vec::with_capacity(inv_frames * 2);
+        for i in 0..inv_frames {
+            let s = (2.0 * std::f64::consts::PI * 440.0 * i as f64 / 48_000.0).sin();
+            let l = (s * 20_000.0).round() as i16;
+            inverted.push(l);
+            inverted.push(l.wrapping_neg());
+        }
+        let (inv_seq, _) = sequential_and_parallel(&wav_with_rate(2, 48_000, &inverted));
+        assert!(inv_seq["stereoCorrelation"].as_f64().unwrap() < 0.0);
+
+        // Non-multiple chunk length with mixed content and a non-divisible block rate.
+        let rate = 11_025u32;
+        let frames = STEREO_CHUNK_FRAMES + 12_345;
+        let mut mixed = Vec::with_capacity(frames * 2);
+        let mut state = 0x1234_5678u32;
+        for i in 0..frames {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = ((state >> 16) as i16) as f64 / 32768.0;
+            let sine = (2.0 * std::f64::consts::PI * 997.0 * i as f64 / rate as f64).sin();
+            let l = if i % 997 == 0 {
+                32767
+            } else if i % 1499 == 0 {
+                i16::MIN
+            } else {
+                ((sine * 0.7 + noise * 0.1) * 32768.0) as i16
+            };
+            let r = if i % 1009 == 0 {
+                32767
+            } else if i % 1999 == 0 {
+                i16::MIN
+            } else {
+                ((sine * 0.5 - noise * 0.08) * 32768.0) as i16
+            };
+            mixed.push(l);
+            mixed.push(r);
+        }
+        let (mixed_seq, _) = sequential_and_parallel(&wav_with_rate(2, rate, &mixed));
+        assert!(!mixed_seq["integratedLoudnessLufs"].is_null());
     }
 }
