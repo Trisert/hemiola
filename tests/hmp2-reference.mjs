@@ -371,4 +371,16 @@ test('late filter, drive, send and pan automation leaves earlier samples and oth
     assert.ok(changed.subarray(8192).some((x, i) => x !== fixed[8192 + i]), `ignored lane ${param}`);
     assert.deepEqual(await render(automation, 1), other);
   }
+  // Verify punch (param 6) independently affects filter-only (flags:4, resonance:-1)
+  // and drive-only (flags:8, drive>0) channels so neither mask bit can regress alone.
+  for (const flags of [4, 8]) {
+    const soloCh = [{ flags, pan:0, cutoffHz:900, resonance:-1, brightness:0.5, punch:0.2, drive:0.4 }];
+    const soloEv = [events[0]];
+    const soloRender = automations => renderHmp2(instance,
+      packHmp2({ frames:8192, flags:2, channels:soloCh, events:soloEv, automations }), { stem:0 });
+    const base = await soloRender([]);
+    const moved = await soloRender([{ frame:4096, target:0, param:6, value:1 }]);
+    assert.deepEqual(moved.subarray(0, 8192), base.subarray(0, 8192));
+    assert.ok(moved.subarray(8192).some((x, i) => x !== base[8192 + i]), `ignored punch lane for flags=${flags}`);
+  }
 });
