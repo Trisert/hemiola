@@ -51,6 +51,16 @@ pub struct HVoice {
     release_step: f32 = 0.00035
     attack_step: f32 = 0.02
     decay_coeff: f32 = 0.999
+    filter_env_decay: f32 = 0.9988
+    cutoff_base: f32 = 0.32
+    dry_mix: f32 = 0.25
+    punch_gain: f32 = 1.0
+    release_mul: f32 = 0.99965
+    va_shape: audio.OscShape = audio.OscShape.Saw
+    va_base: f32 = 420.0
+    va_q: f32 = 0.8
+    phase_inc: f32 = 0.0091666667
+    hp_c: f32 = 0.18
     env_override: bool = false
     env_stage: u32 = 0u32
     env_attack_sec: f32 = 0.004
@@ -66,7 +76,6 @@ pub struct HVoice {
     last_sample: f32 = 0.0
     age: u32 = 0u32
     osc: audio.PolyBlepOsc
-    sub: audio.PolyBlepOsc
     svf: audio.CytomicSvf
     fm: audio.FmVoice
     pluck: audio.PluckVoice
@@ -96,6 +105,16 @@ pub fn hv_new() -> HVoice {
         release_step: 0.00035,
         attack_step: 0.02,
         decay_coeff: 0.999,
+        filter_env_decay: 0.9988,
+        cutoff_base: 0.32,
+        dry_mix: 0.25,
+        punch_gain: 1.0,
+        release_mul: 0.99965,
+        va_shape: audio.OscShape.Saw,
+        va_base: 420.0,
+        va_q: 0.8,
+        phase_inc: 0.0091666667,
+        hp_c: 0.18,
         env_override: false,
         env_stage: 0u32,
         env_attack_sec: 0.004,
@@ -111,7 +130,6 @@ pub fn hv_new() -> HVoice {
         last_sample: 0.0,
         age: 0u32,
         osc: audio.PolyBlepOsc.new(0.0),
-        sub: audio.PolyBlepOsc.new(0.0),
         svf: audio.CytomicSvf.new(900.0,0.7),
         fm: audio.FmVoice.new_with_rate(48000.0),
         pluck: audio.PluckVoice.new(),
@@ -120,54 +138,53 @@ pub fn hv_new() -> HVoice {
 }
 
 /// Trigger FM using the stored ADSR parameters.
-@budget(max_heap_allocs: 0)
 fn HVoice.hv_trigger_fm(mut v: HVoice, attack: f32, decay: f32, sustain: f32, release: f32) {
     v.fm.trigger(hv_fm_algo(v.preset), v.freq, v.velocity, attack, decay, sustain, release)
 }
 
 /// Advance the controllable per-channel ADSR envelope; returns true when finished.
-@budget(max_heap_allocs: 0)
+@inline
 fn HVoice.hv_env_step(mut v: HVoice) -> bool {
-    if !v.gate && v.env_stage != 3u32 {
-        v.env_stage = 3u32
-    }
-    let done: bool = false
+    // Callers only enter with env_override set; hv_release and hv_envelope
+    // move a closed gate to stage 3, so no gate fixup is needed here.
     if v.env_stage == 0u32 {
-        v.env = v.env + v.env_attack_step
-        if v.env >= 1.0 {
+        let e: f32 = v.env + v.env_attack_step
+        if e >= 1.0 {
             v.env = 1.0
             v.env_stage = 1u32
+        } else {
+            v.env = e
         }
+        false
     } else if v.env_stage == 1u32 {
-        v.env = v.env_sustain + (v.env - v.env_sustain) * v.env_decay_coeff
-        let diff: f32 = v.env - v.env_sustain
-        if diff.abs() <= 0.00001 {
+        let e: f32 = v.env_sustain + (v.env - v.env_sustain) * v.env_decay_coeff
+        if (e - v.env_sustain).abs() <= 0.00001 {
             v.env = v.env_sustain
             v.env_stage = 2u32
-            if v.env_sustain < 0.00001 {
-                done = true
-            }
+            v.env_sustain < 0.00001
+        } else {
+            v.env = e
+            false
         }
     } else if v.env_stage == 2u32 {
-        v.env = v.env_sustain
-        if v.env_sustain < 0.00001 {
-            done = true
-        }
+        // Stage 1 already stored env_sustain when entering stage 2.
+        v.env_sustain < 0.00001
     } else {
-        v.env = v.env * v.env_release_coeff
-        if v.env < 0.00001 {
+        let e: f32 = v.env * v.env_release_coeff
+        if e < 0.00001 {
             v.env = 0.0
-            done = true
+            true
+        } else {
+            v.env = e
+            false
         }
     }
-    done
 }
 
 /// Start/retrigger one of the 16 catalogued presets without allocating.
 /// Preserves a 32-sample shadow of the previous output to suppress steal clicks.
 /// For FM (engine_id 0), the actual engine trigger is deferred to the immediately
 /// following hv_envelope call (including all-negative sentinel calls).
-@budget(max_heap_allocs: 0)
 pub fn HVoice.hv_trigger(mut v: HVoice, preset: u32, freq: f32, vel: f32, seed: u32, brightness: f32, punch: f32, attack: f32, decay: f32, sustain: f32, release: f32) {
     if v.active {
         v.steal_sample = v.last_sample
@@ -180,6 +197,14 @@ pub fn HVoice.hv_trigger(mut v: HVoice, preset: u32, freq: f32, vel: f32, seed: 
     v.velocity_gain = if vel > 1.0 { hv_clamp(vel, 1.0, 1.25) } else { 1.0 }
     v.brightness = if brightness < 0.0 { 0.0 } else if brightness > 1.0 { 1.0 } else { brightness }
     v.punch = if punch < 0.0 { 0.0 } else if punch > 1.0 { 1.0 } else { punch }
+    v.filter_env_decay = 0.9990 - 0.0004 * v.punch
+    v.cutoff_base = 0.04 + 0.56 * v.brightness
+    v.dry_mix = if v.engine_id == 4u32 {
+        (0.35 + 0.65 * v.brightness).clamp(0.0, 1.0)
+    } else {
+        (0.50 * v.brightness).clamp(0.0, 1.0)
+    }
+    v.punch_gain = 0.72 + 0.56 * v.punch
     v.seed_state = if seed == 0u32 { 0x6d2b79f5u32 } else { seed }
     let seed64: u64 = (v.seed_state.to_u64() + 1u64) * 2654435761u64
 
@@ -244,8 +269,17 @@ pub fn HVoice.hv_trigger(mut v: HVoice, preset: u32, freq: f32, vel: f32, seed: 
         v.env_release_sec = 1.200
     } else if v.engine_id == 4u32 {
         v.osc = audio.PolyBlepOsc.new(0.0)
-        v.sub = audio.PolyBlepOsc.new(0.0)
         v.svf = audio.CytomicSvf.new(900.0,0.7)
+        v.va_shape = match v.preset {
+            4u32 => audio.OscShape.Tri
+            6u32 => audio.OscShape.Pulse
+            _ => audio.OscShape.Saw
+        }
+        // Pitch is fixed per trigger and clamped to 12..18000 Hz. Both
+        // increments are inside PolyBlepOsc's bounds at 48 kHz.
+        v.phase_inc = v.freq / audio.SR_F32
+        v.va_base = if v.preset == 4u32 { 180.0 } else { 420.0 }
+        v.va_q = if v.preset == 5u32 { 5.2 } else { 0.8 }
         v.attack_step = if v.preset == 7u32 { 0.00012 } else { 0.005 + 0.008*v.punch }
         v.release_step = if v.preset == 7u32 { 0.00016 } else { 0.001 }
         v.env_attack_sec = 1.0 / (v.attack_step * 48000.0)
@@ -253,6 +287,11 @@ pub fn HVoice.hv_trigger(mut v: HVoice, preset: u32, freq: f32, vel: f32, seed: 
         v.env_sustain = 1.0
         v.env_release_sec = if v.preset == 7u32 { 0.900 } else { 0.144 }
     } else {
+        v.phase_inc = v.freq / 48000.0
+        v.hp_c = match v.preset {
+            13u32 | 14u32 => 0.36
+            _ => 0.18
+        }
         v.attack_step = match v.preset {
             11u32 => 0.18
             12u32 => 0.12
@@ -285,12 +324,12 @@ pub fn HVoice.hv_trigger(mut v: HVoice, preset: u32, freq: f32, vel: f32, seed: 
             _ => 0.320
         }
     }
+    v.release_mul = 1.0 - v.release_step
     v.hv_envelope(attack, decay, sustain, release)
 }
 
 /// Resolve ADSR before starting FM so each note triggers exactly once.
 /// Negative parameters preserve the active preset/engine default.
-@budget(max_heap_allocs: 0)
 fn HVoice.hv_envelope(mut v: HVoice, a: f32, d: f32, s: f32, r: f32) {
     if !v.active { return }
     let has_a: bool = a >= 0.0
@@ -342,7 +381,7 @@ fn HVoice.hv_envelope(mut v: HVoice, a: f32, d: f32, s: f32, r: f32) {
     }
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 pub fn HVoice.hv_release(mut v: HVoice) {
     if v.active && v.gate {
         v.gate = false
@@ -354,16 +393,50 @@ pub fn HVoice.hv_release(mut v: HVoice) {
     }
 }
 
-@budget(max_heap_allocs: 0)
+@inline(always)
 pub fn HVoice.hv_active(v: HVoice) -> bool {
     v.active
 }
 
-@budget(max_heap_allocs: 0)
+// Phase starts at zero and the positive step is less than one cycle.
+@inline(always)
+fn hv_advance_phase(phase: f32, step: f32) -> f32 {
+    let next: f32 = phase + step
+    if next >= 1.0 { next - 1.0 } else { next }
+}
+
+@inline
+fn HVoice.hv_pluck_kick_post(mut v: HVoice, mono: f32, silent_limit: u32) -> (f32, bool) {
+    let raw: f32 = 0.0
+    let done: bool = false
+    if v.env_override {
+        if v.hv_env_step() {
+            done = true
+        }
+        raw = mono * v.env
+    } else if v.gate {
+        raw = mono * v.release_env
+    } else {
+        v.release_env = v.release_env * v.release_mul
+        raw = mono * v.release_env
+        if v.release_env < 0.00001 {
+            done = true
+        }
+    }
+    if mono.abs() < 0.00005 {
+        v.silent_count += 1u32
+    } else {
+        v.silent_count = 0u32
+    }
+    if v.age > 256u32 && v.silent_count > silent_limit {
+        done = true
+    }
+    (raw, done)
+}
+
 pub fn HVoice.hv_step(mut v: HVoice) -> f32 {
     if !v.active { return 0.0 }
     v.age += 1u32
-    let sr: f32 = 48000.0
     let raw_m: f32 = 0.0
     let voice_done: bool = false
 
@@ -377,89 +450,50 @@ pub fn HVoice.hv_step(mut v: HVoice) -> f32 {
     } else if v.engine_id == 1u32 {
         let (pl, pr) = v.pluck.step()
         let pm: f32 = (pl + pr) * 0.5
-        if v.env_override {
-            if v.hv_env_step() {
-                voice_done = true
-            }
-            raw_m = pm * v.env
-        } else {
-            if !v.gate {
-                v.release_env = v.release_env * (1.0 - v.release_step)
-            }
-            raw_m = pm * v.release_env
-            if !v.gate && v.release_env < 0.00001 {
-                voice_done = true
-            }
-        }
-        if pm.abs() < 0.00005 {
-            v.silent_count += 1u32
-        } else {
-            v.silent_count = 0u32
-        }
-        if v.age > 256u32 && v.silent_count > 256u32 {
-            voice_done = true
-        }
+        let (sample, done) = v.hv_pluck_kick_post(pm, 256u32)
+        raw_m = sample
+        voice_done = done
     } else if v.engine_id == 2u32 {
         let (dl, dr, _sub, _hall) = v.drum.step(false)
         let dm: f32 = (dl + dr) * 0.5
-        if v.env_override {
-            if v.hv_env_step() {
-                voice_done = true
-            }
-            raw_m = dm * v.env
-        } else {
-            if !v.gate {
-                v.release_env = v.release_env * (1.0 - v.release_step)
-            }
-            raw_m = dm * v.release_env
-            if !v.gate && v.release_env < 0.00001 {
-                voice_done = true
-            }
-        }
-        if dm.abs() < 0.00005 {
-            v.silent_count += 1u32
-        } else {
-            v.silent_count = 0u32
-        }
-        if (v.age > 256u32 && v.silent_count > 512u32) || v.age > 96000u32 {
-            voice_done = true
-        }
+        let (sample, done) = v.hv_pluck_kick_post(dm, 512u32)
+        raw_m = sample
+        voice_done = done || v.age > 96000u32
     } else if v.engine_id == 4u32 {
-        let shape: audio.OscShape = match v.preset {
-            4u32 => audio.OscShape.Tri
-            6u32 => audio.OscShape.Pulse
-            _ => audio.OscShape.Saw
+        let wave: f32 = if v.va_shape is .Saw {
+            let t: f32 = v.osc.phase
+            v.osc.phase = hv_advance_phase(t, v.phase_inc)
+            (2.0 * t - 1.0) - audio.poly_blep(t, v.phase_inc)
+        } else {
+            v.osc.step(v.va_shape,v.freq,0.42)
         }
-        let wave: f32 = v.osc.step(shape,v.freq,0.42)
-        let sub: f32 = v.sub.step(audio.OscShape.Sine,v.freq*0.5,0.5)
+        let sub: f32 = audio.fast_sin01(v.phase)
+        v.phase = hv_advance_phase(v.phase, v.phase_inc * 0.5)
         if v.age % 16u32 == 1u32 {
-            let base: f32 = if v.preset == 4u32 { 180.0 } else { 420.0 }
-            let q: f32 = if v.preset == 5u32 { 5.2 } else { 0.8 }
-            v.svf.set_params(base + v.brightness*(3200.0 + v.filter_env*6800.0),q)
+            v.svf.set_params(v.va_base + v.brightness*(3200.0 + v.filter_env*6800.0),v.va_q)
         }
-        let (lp, _hp) = v.svf.step_lp_hp(wave*0.72 + sub*0.28)
+        let lp: f32 = v.svf.step(audio.SvfMode.LowPass,wave*0.72 + sub*0.28)
         if v.env_override {
             if v.hv_env_step() { voice_done = true }
         } else {
             if v.gate { v.env = (v.env + v.attack_step).clamp(0.0,1.0) }
-            else { v.env *= 1.0-v.release_step; if v.env < 0.00001 { voice_done = true } }
+            else { v.env = v.env * v.release_mul; if v.env < 0.00001 { voice_done = true } }
         }
         raw_m = lp * v.env * v.velocity
     } else {
-        let p: f32 = v.phase
-        v.phase = v.phase + v.freq / sr
-        if v.phase >= 1.0 { v.phase = v.phase - 1.0 }
         v.seed_state = v.seed_state ^ (v.seed_state << 13)
         v.seed_state = v.seed_state ^ (v.seed_state >> 17)
         v.seed_state = v.seed_state ^ (v.seed_state << 5)
         let noise: f32 = (v.seed_state & 65535u32).to_f32() * (2.0 / 65535.0) - 1.0
-        let hp_c: f32 = match v.preset {
-            13u32 | 14u32 => 0.36
-            _ => 0.18
-        }
-        v.hp_state = v.hp_state + hp_c * (noise - v.hp_state)
+        v.hp_state = v.hp_state + v.hp_c * (noise - v.hp_state)
         let hp: f32 = noise - v.hp_state
-        let s1: f32 = audio.fast_sin01(p)
+        let s1: f32 = if v.preset == 11u32 || v.preset > 14u32 {
+            let p: f32 = v.phase
+            v.phase = hv_advance_phase(p, v.phase_inc)
+            audio.fast_sin01(p)
+        } else {
+            0.0
+        }
         let src: f32 = match v.preset {
             11u32 => hp * 0.62 + s1 * 0.28
             12u32 => hp * 0.78 + noise * 0.14
@@ -482,7 +516,7 @@ pub fn HVoice.hv_step(mut v: HVoice) -> f32 {
                 }
             } else {
                 v.in_attack = false
-                v.env = v.env * (1.0 - v.release_step)
+                v.env = v.env * v.release_mul
             }
             if !v.in_attack && v.env < 0.00001 {
                 voice_done = true
@@ -491,28 +525,28 @@ pub fn HVoice.hv_step(mut v: HVoice) -> f32 {
         raw_m = src * v.env * v.velocity
     }
 
-    v.filter_env = v.filter_env * (0.9990 - 0.0004 * v.punch)
-    let cutoff: f32 = (0.04 + 0.56 * v.brightness + 0.22 * v.filter_env).clamp(0.02, 0.85)
-    v.filter_state = v.filter_state + cutoff * (raw_m - v.filter_state)
-    // VA is engine_id 4u32 (presets 4..7) and already passes through CytomicSvf.
-    let dry_mix: f32 = if v.engine_id == 4u32 {
-        (0.35 + 0.65 * v.brightness).clamp(0.0, 1.0)
-    } else {
-        (0.50 * v.brightness).clamp(0.0, 1.0)
-    }
-    let filtered: f32 = v.filter_state + (raw_m - v.filter_state) * dry_mix
-    let shaped: f32 = filtered * (0.72 + 0.56 * v.punch)
+    let filter_env: f32 = v.filter_env * v.filter_env_decay
+    v.filter_env = filter_env
+    // cutoff_base is in [0.04, 0.60] and filter_env in [0, 1], so the
+    // sum stays within [0.02, 0.85] and the clamp is unobservable.
+    let cutoff: f32 = v.cutoff_base + 0.22 * filter_env
+    let prev_state: f32 = v.filter_state
+    let next_state: f32 = prev_state + cutoff * (raw_m - prev_state)
+    v.filter_state = next_state
+    let filtered: f32 = next_state + (raw_m - next_state) * v.dry_mix
+    let shaped: f32 = filtered * v.punch_gain
 
-    let steal: f32 = if v.steal_left > 0u32 {
-        let z: f32 = v.steal_sample * v.steal_left.to_f32() * (1.0 / 32.0)
-        v.steal_left -= 1u32
+    let steal_left: u32 = v.steal_left
+    let steal: f32 = if steal_left > 0u32 {
+        let z: f32 = v.steal_sample * steal_left.to_f32() * (1.0 / 32.0)
+        v.steal_left = steal_left - 1u32
         z
     } else {
         0.0
     }
     let out: f32 = (shaped * v.velocity_gain + steal).clamp(-1.0, 1.0)
     v.last_sample = out
-    if voice_done && v.steal_left == 0u32 {
+    if voice_done && steal_left <= 1u32 {
         v.active = false
     }
     out

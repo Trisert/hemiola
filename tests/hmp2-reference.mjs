@@ -298,3 +298,89 @@ test('nested bus, compressor, delay and ADSR affect existing fixture; cycles fai
     await changed(4,32+64*ch+28,200);
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('a voice ending on frame 41 frees its slot before the frame 42 trigger', async () => {
+  const wasm = process.env.HMP2_WASM || path.join(root, 'engine/engine.wasm');
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(wasm), {});
+  const voice = { preset:4, brightness:0.7, attack:0, decay:0, sustain:1, release:0 };
+  const channels = [voice, { ...voice, gain:0 }];
+  const note = (channel, startFrame, lengthFrames, freqHz, gain) =>
+    ({ channel, startFrame, lengthFrames, freqHz, gain, presetOverride:4, seed:1 });
+  const held = note(0, 0, 256, 220, 0.7);
+  const muted = [note(1, 0, 1, 300, 0.5), ...Array(1022).fill(note(1, 0, 256, 450, 0.5))];
+  const render = events => renderHmp2(instance, packHmp2({ frames:256, flags:2, channels, events }));
+  // Allocation precedes the final step on frame 41, so the oldest
+  // same-channel voice must still be stolen at this boundary.
+  const early = note(0, 41, 256, 500, 0.1);
+  const stolen = await render([held, ...muted, early]);
+  const full = await render([held, ...Array(1023).fill(muted[1]), early]);
+  assert.deepEqual(stolen, full);
+  for (const frame of [42, 43]) {
+    const next = note(0, frame, 256, 500, 0.1);
+    const expected = await render([held, next]);
+    const actual = await render([held, ...muted, next]);
+    assert.ok(expected.some(x => x !== 0));
+    assert.ok(actual.every((x, i) => Object.is(x, expected[i])), 'stolen voice at frame ' + frame);
+  }
+});
+
+test('reused VA and percussion slots start with fresh oscillator phases', async () => {
+  const wasm = process.env.HMP2_WASM || path.join(root, 'engine/engine.wasm');
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(wasm), {});
+  const voice = { attack:0, decay:0, sustain:1, release:0 };
+  const channels = [voice, { ...voice, gain:0 }];
+  const render = events => renderHmp2(instance, packHmp2({ frames:4097, flags:2, channels, events }));
+  for (const [from, to] of [[11, 7], [7, 11], [4, 6], [6, 5]]) {
+    const prior = { channel:1, startFrame:0, lengthFrames:37, freqHz:337, gain:1, presetOverride:from, seed:42 };
+    const next = { channel:0, startFrame:128, lengthFrames:3800, freqHz:1234, gain:0.6, presetOverride:to, seed:9 };
+    const fresh = await render([next]);
+    assert.ok(fresh.some(x => x !== 0));
+    assert.deepEqual(await render([prior, next]), fresh, `phase leaked from preset ${from} to ${to}`);
+  }
+});
+
+test('late filter, drive, send and pan automation leaves earlier samples and other channels unchanged', async () => {
+  const wasm = process.env.HMP2_WASM || path.join(root, 'engine/engine.wasm');
+  const { instance } = await WebAssembly.instantiate(fs.readFileSync(wasm), {});
+  const channels = [
+    {
+      flags:12, pan:-0.5, cutoffHz:900, resonance:-1, brightness:0.5,
+      space:0.5, punch:0.5, drive:0.2, sendReverb:0.2, sendDelay:0.15, sendChorus:0.15,
+    },
+    { flags:12, pan:0.5, cutoffHz:3500, resonance:0.2, drive:0.15, sendReverb:0.1 },
+  ];
+  const fx = {
+    reverbReturn:0.8, delayTimeMs:25, delayFeedback:0.3, delayReturn:0.8,
+    chorusRate:1.2, chorusDepth:0.6, chorusMix:0.5, chorusReturn:0.8,
+  };
+  const events = channels.map((_, channel) => ({
+    channel, startFrame:0, lengthFrames:8192, freqHz:220 + 110*channel,
+    gain:0.25, presetOverride:5, seed:channel + 1,
+  }));
+  const render = (automations, stem) => renderHmp2(instance,
+    packHmp2({ frames:8192, flags:2, channels, fx, events, automations }), { stem });
+  const fixed = await render([], 0);
+  const other = await render([], 1);
+  for (const [param, value] of [
+    [1, 0.8], [2, 4000], [3, 0.8], [4, 0.9], [5, 0.95],
+    [6, 1], [7, 0.85], [8, 0.9], [9, 0.9], [10, 0.9],
+  ]) {
+    const automation = [{ frame:4096, target:0, param, value }];
+    const changed = await render(automation, 0);
+    assert.deepEqual(changed.subarray(0, 8192), fixed.subarray(0, 8192));
+    assert.ok(changed.subarray(8192).some((x, i) => x !== fixed[8192 + i]), `ignored lane ${param}`);
+    assert.deepEqual(await render(automation, 1), other);
+  }
+  // Verify punch (param 6) independently affects filter-only (flags:4, resonance:-1)
+  // and drive-only (flags:8, drive>0) channels so neither mask bit can regress alone.
+  for (const flags of [4, 8]) {
+    const soloCh = [{ flags, pan:0, cutoffHz:900, resonance:-1, brightness:0.5, punch:0.2, drive:0.4 }];
+    const soloEv = [events[0]];
+    const soloRender = automations => renderHmp2(instance,
+      packHmp2({ frames:8192, flags:2, channels:soloCh, events:soloEv, automations }), { stem:0 });
+    const base = await soloRender([]);
+    const moved = await soloRender([{ frame:4096, target:0, param:6, value:1 }]);
+    assert.deepEqual(moved.subarray(0, 8192), base.subarray(0, 8192));
+    assert.ok(moved.subarray(8192).some((x, i) => x !== base[8192 + i]), `ignored punch lane for flags=${flags}`);
+  }
+});

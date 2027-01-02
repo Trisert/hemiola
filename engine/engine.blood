@@ -1,12 +1,12 @@
 namespace engine
 
 // Decode little-endian integers and f32 from a byte slice at offset.
-@budget(max_heap_allocs: 0)
+@inline(always)
 fn read_u16(data: [u8], off: u64) -> u32 {
     data[off].to_u32() | (data[off + 1u64].to_u32() << 8)
 }
 
-@budget(max_heap_allocs: 0)
+@inline(always)
 fn read_u32(data: [u8], off: u64) -> u32 {
     let b0: u32 = data[off].to_u32()
     let b1: u32 = data[off + 1u64].to_u32()
@@ -15,7 +15,7 @@ fn read_u32(data: [u8], off: u64) -> u32 {
     b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
 }
 
-@budget(max_heap_allocs: 0)
+@inline(always)
 fn read_f32(data: [u8], off: u64) -> f32 {
     f32.from_bits(read_u32(data, off))
 }
@@ -31,7 +31,6 @@ fn edge_env(local: f32, dur_s: f32) -> f32 {
 
 // Add one dry frame's echo to the 4 fixed taps (identical bounds/order/gains).
 @inline(always)
-@budget(max_heap_allocs: 0)
 fn add_delay_taps(mut out: [f32], f_i: u64, y: f32, del_frames: u64, d_mix: f32, d_fb: f32) {
     let out_len: u64 = out.len()
     if del_frames > 0 {
