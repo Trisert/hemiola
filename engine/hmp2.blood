@@ -309,10 +309,15 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
                     }
                 }
                 // Preset 10 (CinemaDrum) keeps internal polyphonic state that
-                // depends on cross-channel HVoice slot reuse in the sequential
-                // pool; keep such projects on the bit-exact sequential path.
+                // depends on cross-channel HVoice slot reuse, and overlapping
+                // notes on the same channel can change f32 voice summation
+                // order relative to the global slot pool; keep either case on
+                // the bit-exact sequential path.
                 let drum_risk: bool = false
+                let poly_risk: bool = false
                 if steal_safe {
+                    let ch_max_end: Vec<u64> = Vec.filled(chn, 0u64)
+                    let ch_has_ev: Vec<bool> = Vec.filled(chn, false)
                     let ei_d: u64 = 0u64
                     while ei_d < ec {
                         let edp: u64 = ev_off + ei_d * 32u64
@@ -323,11 +328,21 @@ pub fn render_staged(buf: [u8], mut out: [f32], sample_rate: u32, stem: i32, mod
                             if epp == 10u32 || (epp == 65535u32 && ch_preset[edu] == 10u32) {
                                 drum_risk = true
                             }
+                            let es0: u64 = read_u32(buf, edp).to_u64()
+                            let el0: u64 = read_u32(buf, edp + 4u64).to_u64()
+                            let eend: u64 = es0 + el0 + 480000u64
+                            if ch_has_ev[edu] && es0 <= ch_max_end[edu] {
+                                poly_risk = true
+                            }
+                            if !ch_has_ev[edu] || eend > ch_max_end[edu] {
+                                ch_max_end[edu] = eend
+                                ch_has_ev[edu] = true
+                            }
                         }
                         ei_d += 1u64
                     }
                 }
-                if steal_safe && !drum_risk {
+                if steal_safe && !drum_risk && !poly_risk {
                 // Partition audible events once into channel CSR arrays.
                 let ch_ev_count: Vec<u64> = Vec.filled(chn, 0u64)
                 let pei: u64 = 0u64

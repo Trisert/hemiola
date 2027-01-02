@@ -441,7 +441,7 @@ fn join_pair<A: Send, B: Send>(
     a: impl FnOnce() -> A + Send,
     b: impl FnOnce() -> B + Send,
 ) -> (A, B) {
-    crate::engine::worker_pool().join(a, b)
+    crate::engine::join_pair(a, b)
 }
 
 struct ChannelDsp {
