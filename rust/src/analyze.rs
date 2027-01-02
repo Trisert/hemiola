@@ -441,14 +441,7 @@ fn join_pair<A: Send, B: Send>(
     a: impl FnOnce() -> A + Send,
     b: impl FnOnce() -> B + Send,
 ) -> (A, B) {
-    std::thread::scope(|scope| {
-        let ha = scope.spawn(a);
-        let hb = scope.spawn(b);
-        (
-            ha.join().expect("analysis worker panicked"),
-            hb.join().expect("analysis worker panicked"),
-        )
-    })
+    crate::engine::worker_pool().join(a, b)
 }
 
 struct ChannelDsp {
