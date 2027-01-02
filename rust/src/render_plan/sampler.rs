@@ -1,4 +1,5 @@
 use super::RenderPlan;
+use rayon::prelude::*;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -833,9 +834,6 @@ pub(super) fn prepare(
         return Err("sampler playback work limit exceeded".into());
     }
     // Only Rust resampling runs concurrently; Blood and LRU stay on their owner thread.
-    let workers = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(4);
     let run =
         |(i, s, sfz, key): &(usize, Sampler, bool, Option<blake3::Hash>)| -> Result<_, String> {
             let mut pages = Pages::new(frames);
@@ -848,31 +846,15 @@ pub(super) fn prepare(
             })?;
             Ok((*i as u16, pages.finish(&budget)?, cost, *key))
         };
-    for batch in jobs.chunks(workers) {
-        let results = std::thread::scope(|scope| -> Result<Vec<_>, String> {
-            let mut handles = Vec::new();
-            for job in &batch[1..] {
-                let f = &run;
-                handles.push(
-                    std::thread::Builder::new()
-                        .spawn_scoped(scope, move || f(job))
-                        .map_err(|e| e.to_string())?,
-                );
-            }
-            let mut results = vec![run(&batch[0])?];
-            for h in handles {
-                results.push(h.join().map_err(|_| "sample worker failed")??);
-            }
-            Ok(results)
-        })?;
-        for (ch, pcm, cost, key) in results {
-            work += cost;
-            if work > MAX_WORK {
-                return Err("sampler playback work limit exceeded".into());
-            }
-            reuse::put(key, &pcm, cost);
-            out.push((ch, pcm));
+    let results = crate::engine::worker_pool()
+        .install(|| jobs.par_iter().map(run).collect::<Result<Vec<_>, String>>())?;
+    for (ch, pcm, cost, key) in results {
+        work += cost;
+        if work > MAX_WORK {
+            return Err("sampler playback work limit exceeded".into());
         }
+        reuse::put(key, &pcm, cost);
+        out.push((ch, pcm));
     }
     out.sort_by_key(|x| x.0);
     plan.events

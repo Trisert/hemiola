@@ -1,7 +1,9 @@
 //! Native Blood engine bridge (links libhem_engine from build.rs).
+use rayon::prelude::*;
 use serde_json::Value;
 use std::fs;
 use std::io::{BufWriter, Write};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::path::Path;
 use std::time::Instant;
@@ -14,6 +16,8 @@ const MAX_EVENTS: usize = 65_536;
 
 unsafe extern "C" {
     fn render_staged(buf:*const u8,len:usize,out:*mut f32,samples:usize,sr:u32,stem:i32,mode:u32)->u32;
+    fn blood_thread_enter() -> i32;
+    fn blood_thread_leave();
     fn blood_last_trap_code() -> i32;
     #[link_name = "render_project"]
     fn render_project_ffi(buf: *const u8, len: usize, out: *mut f32, samples: usize, sr: u32, stem: i32) -> u32;
@@ -98,6 +102,45 @@ pub fn render_project(ir: &Value, stem: i32) -> Result<Rendered, String> {
 
 pub fn render_packed(bytes: &[u8], stem: i32) -> Result<Rendered, String> {
     render_cached(bytes,stem,None)
+}
+
+/// Shared bounded worker pool. Every worker registers with the Blood runtime
+/// so native engine calls made from pool tasks enter a valid thread context.
+pub(crate) fn worker_pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(
+                std::thread::available_parallelism()
+                    .map_or(1, usize::from)
+                    .min(16),
+            )
+            .thread_name(|i| format!("hem-worker-{i}"))
+            .start_handler(|_| {
+                // SAFETY: Blood runtime thread hook; failure only leaves the
+                // worker on the runtime's fallback path.
+                unsafe {
+                    let _ = blood_thread_enter();
+                }
+            })
+            .exit_handler(|_| {
+                // SAFETY: balanced after a start handler on the same worker.
+                unsafe { blood_thread_leave(); }
+            })
+            .build()
+            .expect("build hemiola worker pool")
+    })
+}
+
+/// Render several stems (and the master mix with -1) in parallel through
+/// `worker_pool`, preserving input order and exact per-stem validation.
+pub fn render_stems(bytes: &[u8], stems: &[i32]) -> Result<Vec<Rendered>, String> {
+    worker_pool().install(|| {
+        stems
+            .par_iter()
+            .map(|&s| render_packed(bytes, s))
+            .collect()
+    })
 }
 
 #[derive(Default)]
@@ -273,6 +316,57 @@ pub fn round2(v: f64) -> f64 { (v * 100.0).round() / 100.0 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_stems_project() -> Vec<u8> {
+        let ir = serde_json::json!({
+            "irVersion": 1,
+            "meta": {"title": "stems", "tempo": 120, "bars": 1, "durationSec": 0.25},
+            "channels": [
+                {"id": "a", "synth": "bell", "gainDb": -3, "pan": -0.2},
+                {"id": "b", "synth": "pluck", "gainDb": -6, "pan": 0.35}
+            ],
+            "patterns": {"p": {"bars": 1, "notes": [
+                {"ch": "a", "beat": 0, "dur": 0.25, "midi": 60, "freq": 0, "vel": 0.8},
+                {"ch": "b", "beat": 0.125, "dur": 0.25, "midi": 67, "freq": 0, "vel": 0.6}
+            ]}},
+            "playlist": [{"pattern": "p", "bar": 0, "repeat": 1}],
+            "automation": []
+        });
+        crate::render_plan::pack_project(&ir).unwrap()
+    }
+
+    #[test]
+    fn render_stems_matches_sequential_render_packed_bit_exact() {
+        let bytes = test_stems_project();
+        let stems = [-1i32, 0, 1, 0, -1, 1];
+        let sequential: Vec<Rendered> = stems
+            .iter()
+            .map(|&s| render_packed(&bytes, s).unwrap())
+            .collect();
+        let parallel = render_stems(&bytes, &stems).unwrap();
+        assert_eq!(parallel.len(), sequential.len());
+        for (p, s) in parallel.iter().zip(&sequential) {
+            assert_eq!((p.channels, p.frames, p.sr), (s.channels, s.frames, s.sr));
+            assert_eq!(p.channels, 2);
+            assert!(p.peak > 0.0);
+            let p_bits: Vec<u32> = p.pcm.iter().map(|v| v.to_bits()).collect();
+            let s_bits: Vec<u32> = s.pcm.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(p_bits, s_bits);
+        }
+        // Master and individual stems must carry distinct audio.
+        assert_ne!(parallel[0].pcm, parallel[1].pcm);
+        assert_ne!(parallel[1].pcm, parallel[2].pcm);
+        assert!(render_stems(&bytes, &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn render_stems_rejects_invalid_stem_indices() {
+        let bytes = test_stems_project();
+        assert!(render_stems(&bytes, &[0, 2]).is_err());
+        assert!(render_stems(&bytes, &[-2, 0]).is_err());
+        assert!(render_stems(&bytes, &[0, i32::MIN]).is_err());
+        assert!(render_stems(&[0; 31], &[-1, 0]).is_err());
+    }
 
     #[test]
     fn rejects_invalid_lengths_before_rendering() {
